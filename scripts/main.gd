@@ -8,7 +8,7 @@ extends Node3D
 ## Sample screen lives in data/sample_town.json.
 
 const WALL_H := 1.55
-const WALL_PARTS := ["wall", "door", "locked_door", "secret_door_metal",
+const WALL_PARTS := ["wall", "metal_wall", "door", "locked_door", "secret_door_metal",
 	"secret_door_brick", "window_wall", "rock_wall", "cliff",
 	"glass_wall", "bars"]
 
@@ -1032,7 +1032,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			# against ground top 0), with a wet bank strip where
 			# the water meets land.
 			_water_surface(p, x, y, true)
-		"wall", "door", "locked_door", "secret_door_metal", \
+		"wall", "metal_wall", "door", "locked_door", "secret_door_metal", \
 				"secret_door_brick", "door_open", "window_wall":
 			_ground_tile(p, Color(0.55, 0.50, 0.44))
 			_wall_cell(p, x, y, part)
@@ -1396,18 +1396,29 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	elif part == "secret_door_brick":
 		pal_x = -1
 		secret_entry = _wall_pal_entry
-	var plaster := _vary(_pal(pal_x, pal_y, Color(0.88, 0.79, 0.63), 0, 0.85)
-		if pal_x >= 0 else _pal_entry(secret_entry, Color(0.88, 0.79, 0.63), 0, 0.85), x, y, 0.03)
-	_box(holder, p + Vector3(0, 0.14, 0), Vector3(1.0, 0.28, 1.0), Color(0.55, 0.52, 0.50))
+	# Metal wall (H) is grey like the original chip (user
+	# decision 2026-12-22); the secret metal door (Z) uses the
+	# exact same greys so it cannot be told apart.
+	var is_metal := part in ["metal_wall", "secret_door_metal"]
+	# Non-metal walls are brick (user decision 2026-12-22): the
+	# body is pale mortar and individual bricks with staggered
+	# joints and colour variation sit on the exposed faces. The
+	# secret brick door ($) uses the exact same formula.
+	var plaster := _vary(Color(0.58, 0.60, 0.64), x, y, 0.03) if is_metal \
+		else _vary(_pal(pal_x, pal_y, Color(0.76, 0.68, 0.58), 0, 0.55)
+		if pal_x >= 0 else _pal_entry(secret_entry, Color(0.76, 0.68, 0.58), 0, 0.55), x, y, 0.03)
+	_box(holder, p + Vector3(0, 0.14, 0), Vector3(1.0, 0.28, 1.0),
+		Color(0.38, 0.40, 0.44) if is_metal else Color(0.55, 0.52, 0.50))
 	_box(holder, p + Vector3(0, wall_h / 2.0 + 0.1, 0), Vector3(1.0, wall_h, 1.0), plaster)
 	# Wall-top cap in the chip's dark tone: thick/shared walls would
 	# otherwise show a wide white slab where the roof would be.
 	_box(holder, p + Vector3(0, wall_h + 0.12, 0), Vector3(1.0, 0.05, 1.0),
-		_pal(pal_x, pal_y, Color(0.66, 0.57, 0.45), -1, 0.55) if pal_x >= 0
+		Color(0.40, 0.42, 0.46) if is_metal
+		else _pal(pal_x, pal_y, Color(0.66, 0.57, 0.45), -1, 0.55) if pal_x >= 0
 		else _pal_entry(secret_entry, Color(0.66, 0.57, 0.45), -1, 0.55))
 	# Timber frame band under the eaves on exposed faces, plus a
 	# storey band so multi-storey facades read as stacked floors.
-	var timber := Color(0.42, 0.30, 0.20)
+	var timber := Color(0.32, 0.34, 0.38) if is_metal else Color(0.42, 0.30, 0.20)
 	var bands := [wall_h - 0.02]
 	if stories > 1:
 		bands.append(WALL_H + 0.1)
@@ -1425,7 +1436,8 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# deterministic speckle blocks, and a dark base strip (AO) so
 	# the wall meets the ground with weight. Flat plaster alone read
 	# as untextured card.
-	var course := _pal(pal_x, pal_y, plaster.darkened(0.13), -1, 0.5) if pal_x >= 0 \
+	var course := plaster.darkened(0.16) if is_metal \
+		else _pal(pal_x, pal_y, plaster.darkened(0.13), -1, 0.5) if pal_x >= 0 \
 		else _pal_entry(secret_entry, plaster.darkened(0.13), -1, 0.5)
 	for dir_v2 in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var dir2: Vector2i = dir_v2
@@ -1433,7 +1445,31 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			continue
 		var face_off := Vector3(dir2.x * 0.5, 0, dir2.y * 0.5)
 		var tang := Vector3(dir2.y, 0, dir2.x)
-		for row in range(1, 4):
+		if not is_metal:
+			# Brick courses: staggered joints, per-brick colour
+			# variation, mortar gaps showing the pale body.
+			var brick_base := _pal(pal_x, pal_y, Color(0.60, 0.34, 0.24), 0, 0.35) \
+				if pal_x >= 0 else _pal_entry(secret_entry, Color(0.60, 0.34, 0.24), 0, 0.35)
+			var rows := 7
+			for row in rows:
+				var by := 0.20 + (float(row) + 0.5) * (wall_h - 0.12) / float(rows)
+				var bh := (wall_h - 0.12) / float(rows) - 0.035
+				var centers: Array = [-0.375, -0.125, 0.125, 0.375] \
+					if row % 2 == 0 else [-0.44, -0.25, 0.0, 0.25, 0.44]
+				for ci in centers.size():
+					var off: float = centers[ci]
+					var bw := 0.11 if absi(int(off * 100.0)) == 44 else 0.215
+					var hv := float(_hash2(x * 7 + ci * 13 + dir2.x * 3,
+						y * 11 + row * 17 + dir2.y * 5, 97) % 100) / 100.0
+					var bcol := brick_base.lightened(hv * 0.16 - 0.05)
+					if hv > 0.82:
+						bcol = bcol.darkened(0.18)
+					var bp: Vector3 = p + face_off * 1.02 + tang * off + Vector3(0, by, 0)
+					if dir2.y != 0:
+						_box(holder, bp, Vector3(bw, bh, 0.03), bcol)
+					else:
+						_box(holder, bp, Vector3(0.03, bh, bw), bcol)
+		for row in range(1, 4) if is_metal else []:
 			var ly := 0.28 + float(row) * (wall_h - 0.28) / 4.0
 			if dir2.y != 0:
 				_box(holder, p + face_off + Vector3(0, ly, 0),
@@ -1466,6 +1502,8 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			# Eave tone from the wall chip itself, not a candy palette.
 			eave_col = _pal(pal_x, pal_y, eave_col, -1, 0.7) if pal_x >= 0 \
 				else _pal_entry(secret_entry, eave_col, -1, 0.7)
+	if is_metal:
+		eave_col = Color(0.45, 0.47, 0.51)
 	for dir_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var dir: Vector2i = dir_v
 		var nx := x + dir.x
@@ -1546,57 +1584,57 @@ func _register_wall_holder(holder: Node3D, x: int, y: int) -> void:
 
 
 func _rock_wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
-	# Dungeon rock / field cliff: no eave, no window, irregular top.
-	# Height jitters per cell so a wall mass reads as rock, not as a
-	# row of identical house walls. Registered as a wall node so the
-	# camera-facing side can ghost while the player is in a pocket
-	# (dungeon corridor visibility).
+	# Dungeon rock / field cliff: no eave, no window. The mass
+	# reads as one continuous rock face (user request
+	# 2026-12-22: no vertical seams): height varies smoothly in
+	# world space instead of per-cell jitter, bodies are flush
+	# 1.0-wide blocks with no rotation, strata bands sit at
+	# absolute heights with a gentle wave so they run unbroken
+	# across cells, and the top is one flattened dome per cell
+	# at the smooth height. Registered as a wall node so the
+	# camera-facing side can ghost while the player is in a
+	# pocket (dungeon corridor visibility).
 	var holder := Node3D.new()
 	_register_wall_holder(holder, x, y)
 	var base_h := 2.3 if part == "cliff" else 1.9
-	var jitter := float(_hash2(x, y, 71) % 100) / 100.0 * 0.55
-	# Interior cells of a thick mass (all neighbours also rock) sit
-	# lower: they are filler, and a flat high plateau hides the
-	# corridor behind it.
 	var exposed := false
 	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 		if not (_part_at(x + d.x, y + d.y) in ["rock_wall", "cliff"]):
 			exposed = true
-	var h := base_h + jitter if exposed else base_h - 0.45 + jitter * 0.4
-	var col := _vary(_pal(x, y, Color(0.45, 0.42, 0.40), 0, 0.8), x, y, 0.10)
+	var wave := 0.5 + 0.5 * sin(float(x) * 0.37 + 1.3) * cos(float(y) * 0.31 - 0.8) \
+		+ 0.25 * sin(float(x + y) * 0.21 + 2.0)
+	var h := base_h + wave * 0.38
+	if not exposed:
+		h -= 0.30
+	var col := _vary(_pal(x, y, Color(0.45, 0.42, 0.40), 0, 0.8), x, y, 0.05)
 	if part == "cliff":
-		col = _vary(_pal(x, y, Color(0.52, 0.47, 0.42), 0, 0.8), x, y, 0.10)
-	var body := _box(holder, p + Vector3(0, h / 2.0, 0), Vector3(1.03, h, 1.03), col)
-	body.rotation_degrees.y = float(_hash2(x, y, 83) % 7) - 3.0
-	# Rounded, uneven top instead of a flat cap slab.
-	var rng2 := RandomNumberGenerator.new()
-	rng2.seed = _hash2(x, y, 87)
-	for i in 2:
-		var lump := _sphere(holder,
-			p + Vector3(rng2.randf_range(-0.24, 0.24), h - 0.13,
-				rng2.randf_range(-0.24, 0.24)),
-			rng2.randf_range(0.32, 0.48), col.darkened(rng2.randf_range(0.0, 0.06)),
-			Vector3(1.1, 0.45, 1.1))
-		lump.rotation_degrees.y = rng2.randf_range(0.0, 180.0)
-	# Rock strata bands on exposed faces, in the chip's dark tone.
+		col = _vary(_pal(x, y, Color(0.52, 0.47, 0.42), 0, 0.8), x, y, 0.05)
+	# Flush body extending below ground so slopes never gap.
+	_box(holder, p + Vector3(0, (h - 0.3) / 2.0, 0), Vector3(1.0, h + 0.3, 1.0), col)
+	# Rounded top at the smooth height.
+	var dome := _sphere(holder, p + Vector3(0, h - 0.06, 0), 0.56,
+		col.darkened(0.03), Vector3(1.0, 0.38, 1.0))
+	dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Strata bands at absolute heights, gently waved in world
+	# space, so a band runs continuously across the whole face
+	# instead of stepping at every cell.
 	if exposed:
+		var band_col := _pal(x, y, col.darkened(0.22), -1, 0.7)
 		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 			var d: Vector2i = d_v
 			if _part_at(x + d.x, y + d.y) in WALL_PARTS:
 				continue
-			for band_y in [h * 0.38, h * 0.68]:
+			for level in [0.55, 1.05, 1.55]:
+				var along := float(x) if d.y != 0 else float(y)
+				var band_y: float = level + sin(along * 0.45 + level * 2.0) * 0.05
+				if band_y > h - 0.18:
+					continue
 				if d.y != 0:
 					_box(holder, p + Vector3(0, band_y, d.y * 0.5),
-						Vector3(0.98, 0.09, 0.04),
-						_pal(x, y, col.darkened(0.25), -1, 0.8))
+						Vector3(1.0, 0.07, 0.03), band_col)
 				else:
 					_box(holder, p + Vector3(d.x * 0.5, band_y, 0),
-						Vector3(0.04, 0.09, 0.98),
-						_pal(x, y, col.darkened(0.25), -1, 0.8))
-	if exposed and _hash2(x, y, 73) % 3 == 0:
-		var rock := _sphere(holder, p + Vector3(0.28, h + 0.16, -0.2), 0.24,
-			col.darkened(0.08), Vector3(1.0, 0.75, 0.9))
-		rock.rotation_degrees.y = float(_hash2(x, y, 79) % 180)
+						Vector3(0.03, 0.07, 1.0), band_col)
 
 
 func _glass_wall_cell(p: Vector3, x: int, y: int) -> void:
