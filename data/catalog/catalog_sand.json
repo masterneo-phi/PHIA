@@ -2053,6 +2053,32 @@
    "h": 2.6
   }
  ],
+ "circle_items": [
+  {
+   "x": 23,
+   "y": 9,
+   "items": [
+    {
+     "name": "Iron Sword",
+     "kind": "sword"
+    },
+    {
+     "name": "Potion",
+     "kind": "potion"
+    }
+   ]
+  },
+  {
+   "x": 26,
+   "y": 9,
+   "items": [
+    {
+     "name": "Potion",
+     "kind": "potion"
+    }
+   ]
+  }
+ ],
  "chip_sheet": "Desert.bmp",
  "palette": {
   "0": {
@@ -2495,6 +2521,23 @@
     0.0,
     0.0,
     0.0
+   ]
+  },
+  "27": {
+   "base": [
+    0.827,
+    0.71,
+    0.474
+   ],
+   "dark": [
+    0.792,
+    0.666,
+    0.425
+   ],
+   "light": [
+    0.864,
+    0.753,
+    0.52
    ]
   },
   "ground": {

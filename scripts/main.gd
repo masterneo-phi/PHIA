@@ -58,6 +58,8 @@ var _chip_id_grid: Array = []
 var _map_style := ""
 var _cell_pocket: Array = []   # interior pocket id per cell, -1 = none
 var _pocket_serial := 0
+var _circle_items: Dictionary = {}  # cell index -> top item in the circle
+var _rock_depth: Array = []  # distance into a rock mass per cell
 
 
 func _ready() -> void:
@@ -296,6 +298,23 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	_water_pal_entry = _palette.get("15", {})
 	_space_part = String((table.get("0", {}) as Dictionary).get("part", "cobble"))
 	_map_style = String(sample.get("style", ""))
+	# Circle contents: board data may carry "circle_items", a list of
+	# {x, y, items: [{name, graphic, kind, color}, ...]} (or a single
+	# "item"). As in the original, what shows in an open circle is
+	# the item on top of the pile, i.e. items[0]; a circle with no
+	# entry (or an empty list) is an empty chest.
+	_circle_items.clear()
+	for entry_v in sample.get("circle_items", []):
+		var entry: Dictionary = entry_v
+		var items: Array = entry.get("items", [])
+		if items.is_empty() and entry.has("item"):
+			items = [entry["item"]]
+		if items.is_empty():
+			continue
+		var cx := int(entry.get("x", -1))
+		var cy := int(entry.get("y", -1))
+		if cx >= 0 and cy >= 0 and cx < _map_w and cy < _map_h:
+			_circle_items[cy * _map_w + cx] = items[0]
 	for i in cells.size():
 		var entry: Dictionary = table.get(str(int(cells[i])), fallback)
 		_part_grid.append(String(entry.get("part", "grass")))
@@ -303,6 +322,7 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 		_chip_id_grid.append(int(cells[i]))
 		_ground_h.append(0.0)
 	_compute_terrain_heights()
+	_compute_rock_depth()
 	_roof_config = _load_json("res://data/roof_parts.json")
 	if _focus_cell.x >= 0:
 		_focus = _cell_pos(_focus_cell.x, _focus_cell.y) + Vector3(0, 0.55, 0)
@@ -1135,9 +1155,8 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 		"lava":
 			_box(self, p + Vector3(0, -0.16, 0), Vector3(1.0, 0.2, 1.0),
 				Color(0.30, 0.08, 0.04))
-			var lv := _box(self, p + Vector3(0, -0.04, 0),
+			_box(self, p + Vector3(0, -0.04, 0),
 				Vector3(1.0, 0.05, 1.0), Color(0.92, 0.36, 0.08), 0.85)
-			_water_nodes.append(lv)
 			var lrng := RandomNumberGenerator.new()
 			lrng.seed = _hash2(x, y, 167)
 			for i in 4:
@@ -1194,19 +1213,43 @@ func _ground_tile(p: Vector3, color: Color) -> void:
 
 # ---------------------------------------------------------------- parts
 
+func _water_mat(col: Color) -> StandardMaterial3D:
+	# Smooth water material: no grain texture (its repeat lattice
+	# read as a grid on the flat surface) and no per-cell bobbing.
+	# One shared colour for every water cell, so neighbouring cells
+	# meet with no visible seam.
+	var key := "__water|" + col.to_html()
+	if _mats.has(key):
+		return _mats[key]
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = 0.35
+	_mats[key] = m
+	return m
+
+
 func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
 	# Water surface a little below the surrounding ground: ground
-	# top is y=0, water top is y=-0.12. A dark wet strip along
-	# land-facing edges makes the step read as a shoreline.
-	_box(self, p + Vector3(0, -0.30, 0), Vector3(1.0, 0.2, 1.0),
+	# top is y=0, water top is y=-0.12. Every cell uses the same
+	# smooth material and colour (deep water included, so the two
+	# stay indistinguishable), hence no lattice seams. A dark wet
+	# strip along land-facing edges makes the step read as a
+	# shoreline.
+	_box(self, p + Vector3(0, -0.32, 0), Vector3(1.0, 0.2, 1.0),
 		Color(0.16, 0.30, 0.42))
-	var wcol := Color(0.14, 0.42, 0.72, 0.9)
+	var wcol := Color(0.14, 0.42, 0.72)
 	var warr: Array = _water_pal_entry.get("base", [])
 	if warr.size() >= 3:
 		wcol = wcol.lerp(Color(float(warr[0]), float(warr[1]),
-			float(warr[2]), 0.9).srgb_to_linear(), 0.85)
-	var w := _box(self, p + Vector3(0, -0.15, 0), Vector3(1.0, 0.06, 1.0), wcol)
-	_water_nodes.append(w)
+			float(warr[2])).srgb_to_linear(), 0.85)
+	var mi := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(1.0, 0.06, 1.0)
+	mi.mesh = mesh
+	mi.position = p + Vector3(0, -0.15, 0)
+	mi.material_override = _water_mat(wcol)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
 	if bank:
 		var wet := _vary(_pal_ground(Color(0.42, 0.38, 0.30)), x, y, 0.04)
 		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
@@ -1218,14 +1261,12 @@ func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
 						0.12 if d.y != 0 else 1.0), wet)
 				strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-
 func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 	# Protection circle (x) / locked circle (%): a treasure chest
-	# (user decision 2026-12-22). The locked circle is the closed
-	# chest with a red seal cross over the lid and a large lock.
-	# The plain (open) circle is the same chest with its lid
-	# thrown back, gold and gems visible inside, so the two read
-	# apart at a glance.
+	# (user decision 2026-12-22). The locked circle is the plain
+	# closed chest, no seal or lock decoration. The plain (open)
+	# circle is the same chest with its lid thrown back; inside is
+	# the top item from the board data, or nothing when empty.
 	var wood := _pal(x, y, Color(0.52, 0.38, 0.24), 0, 0.65)
 	var wood_dark := wood.darkened(0.22)
 	var metal := Color(0.45, 0.47, 0.52)
@@ -1242,41 +1283,19 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 	for dx in [-0.27, 0.27]:
 		_box(holder, Vector3(dx, 0.21, 0), Vector3(0.09, 0.44, 0.60), metal)
 	if not locked:
-		# Open chest: dark cavity, a mound of gold coins and gems
-		# heaped above the rim, and a soft glow from inside.
-		_box(holder, Vector3(0, 0.415, 0), Vector3(0.68, 0.05, 0.48),
+		# Open chest: dark cavity with rim frame. The contents are
+		# whatever the board data says is on top of the circle pile
+		# (user instruction 2026-12-22): no fixed gold/gems. With no
+		# item the chest is simply empty.
+		_box(holder, Vector3(0, 0.40, 0), Vector3(0.68, 0.06, 0.48),
 			Color(0.16, 0.11, 0.07))
-		# Rim frame around the opening.
 		for dz in [-0.26, 0.26]:
 			_box(holder, Vector3(0, 0.435, dz), Vector3(0.80, 0.05, 0.07), wood_dark)
 		for dx in [-0.365, 0.365]:
 			_box(holder, Vector3(dx, 0.435, 0), Vector3(0.07, 0.05, 0.46), wood_dark)
-		var coin_gold := Color(0.98, 0.80, 0.32)
-		var mound := _sphere(holder, Vector3(0, 0.40, 0), 0.30, coin_gold,
-			Vector3(1.15, 0.42, 0.80), 0.35)
-		mound.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var rng := RandomNumberGenerator.new()
-		rng.seed = _hash2(x, y, 211)
-		for i in 14:
-			var coin := _cylinder(holder,
-				Vector3(rng.randf_range(-0.30, 0.30),
-					0.50 + rng.randf_range(0.0, 0.05),
-					rng.randf_range(-0.17, 0.17)),
-				0.045, 0.016, coin_gold.lightened(rng.randf_range(0.0, 0.15)))
-			coin.rotation_degrees = Vector3(rng.randf_range(-25.0, 25.0),
-				rng.randf_range(0.0, 180.0), rng.randf_range(-25.0, 25.0))
-			coin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var gem_cols := [Color(0.85, 0.25, 0.30), Color(0.30, 0.55, 0.95),
-			Color(0.35, 0.85, 0.55)]
-		for i in 5:
-			var gem := _sphere(holder,
-				Vector3(rng.randf_range(-0.26, 0.26), 0.53,
-					rng.randf_range(-0.14, 0.14)),
-				0.04, gem_cols[i % gem_cols.size()], Vector3(1.0, 0.75, 1.0), 0.8)
-			gem.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var glow := _sphere(holder, Vector3(0, 0.55, 0), 0.34,
-			Color(1.0, 0.85, 0.45, 0.13), Vector3(1.15, 0.55, 0.85), 0.6)
-		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var top_item: Dictionary = _circle_items.get(y * _map_w + x, {})
+		if not top_item.is_empty():
+			_circle_item(holder, top_item)
 	# Rounded lid on a hinge at the back (north) edge: closed for
 	# the locked chest, thrown back past vertical for the open one.
 	var hinge := Node3D.new()
@@ -1294,25 +1313,119 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 		var band := _cylinder(hinge, Vector3(dx, 0, 0.29), 0.305, 0.09, metal)
 		band.rotation_degrees = Vector3(0, 0, 90)
 		band.scale = Vector3(1.0, 1.0, 0.72)
-	if locked:
-		# Lock plate + keyhole on the south face, red seal cross
-		# over the lid and a wax seal disc at the lock.
-		_box(holder, Vector3(0, 0.40, 0.305), Vector3(0.18, 0.30, 0.05), gold)
-		var keyhole := _cylinder(holder, Vector3(0, 0.45, 0.335), 0.035, 0.03,
-			Color(0.12, 0.10, 0.08))
-		keyhole.rotation_degrees = Vector3(90, 0, 0)
-		_box(holder, Vector3(0, 0.38, 0.335), Vector3(0.035, 0.09, 0.03),
-			Color(0.12, 0.10, 0.08))
-		var seal := Color(0.85, 0.30, 0.22)
-		for rot in [38.0, -38.0]:
-			var bar := _box(holder, Vector3(0, 0.66, 0),
-				Vector3(0.86, 0.035, 0.13), seal, 0.35)
-			bar.rotation_degrees.y = rot
-		var disc := _cylinder(holder, Vector3(0, 0.40, 0.345), 0.075, 0.03, seal)
-		disc.rotation_degrees = Vector3(90, 0, 0)
-	else:
-		# Open chest: the empty latch plate hangs on the front face.
-		_box(holder, Vector3(0, 0.34, 0.305), Vector3(0.16, 0.20, 0.04), gold)
+	# Locked circle: a plain closed chest with no decoration (user
+	# instruction 2026-12-22: no red seal, no big lock). Open vs
+	# locked reads from the lid alone.
+
+func _circle_item(holder: Node3D, item: Dictionary) -> void:
+	# The top item of an open circle, as a small solid resting in
+	# the chest mouth. Kind comes from item.kind, else is guessed
+	# from the name/graphic keywords; unknown items get a parcel
+	# plus the name label, so filled never reads as empty.
+	var name := String(item.get("name", ""))
+	var graphic := String(item.get("graphic", ""))
+	var kind := String(item.get("kind", "")).to_lower()
+	if kind == "":
+		var probe := (name + " " + graphic).to_lower()
+		for pair in [["sword", "sword"], ["blade", "sword"],
+				["shield", "shield"], ["potion", "potion"],
+				["bottle", "potion"], ["elixir", "potion"],
+				["gem", "gem"], ["jewel", "gem"], ["crystal", "gem"],
+				["coin", "coin"], ["gold", "coin"], ["book", "book"],
+				["tome", "book"], ["key", "key"], ["armor", "armor"],
+				["armour", "armor"], ["mail", "armor"], ["bow", "bow"],
+				["staff", "staff"], ["wand", "staff"], ["ring", "ring"]]:
+			if probe.contains(pair[0]):
+				kind = pair[1]
+				break
+	var col := Color(0.72, 0.60, 0.42)
+	if item.has("color"):
+		col = Color.html(String(item["color"]))
+	var metal := Color(0.72, 0.75, 0.80)
+	var gold := Color(0.88, 0.70, 0.32)
+	match kind:
+		"sword":
+			var blade := _box(holder, Vector3(0.02, 0.58, 0),
+				Vector3(0.62, 0.035, 0.10), metal)
+			blade.rotation_degrees = Vector3(0, -18, 14)
+			var guard := _box(holder, Vector3(-0.24, 0.50, 0.08),
+				Vector3(0.05, 0.05, 0.24), gold)
+			guard.rotation_degrees.y = -18
+			var grip := _cylinder(holder, Vector3(-0.33, 0.47, 0.11),
+				0.035, 0.16, Color(0.35, 0.24, 0.16))
+			grip.rotation_degrees = Vector3(0, -18, 104)
+		"shield":
+			var sh := _cylinder(holder, Vector3(0, 0.52, 0), 0.24, 0.06, col)
+			sh.rotation_degrees = Vector3(72, 0, 0)
+			var boss := _sphere(holder, Vector3(0, 0.56, 0.05), 0.08, gold,
+				Vector3(1, 0.7, 1))
+			boss.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		"potion":
+			_sphere(holder, Vector3(0, 0.50, 0), 0.15,
+				Color(0.35, 0.65, 0.95) if not item.has("color") else col,
+				Vector3(1, 0.92, 1))
+			_cylinder(holder, Vector3(0, 0.66, 0), 0.055, 0.14,
+				Color(0.55, 0.75, 0.90))
+			_cylinder(holder, Vector3(0, 0.75, 0), 0.065, 0.06,
+				Color(0.62, 0.48, 0.30))
+		"gem":
+			var gem := _cone(holder, Vector3(0, 0.56, 0), 0.17, 0.30,
+				Color(0.85, 0.30, 0.38) if not item.has("color") else col)
+			gem.rotation_degrees.x = 180
+		"coin":
+			for i in 5:
+				_cylinder(holder, Vector3(-0.14 + float(i % 3) * 0.14,
+					0.46 + float(i / 3) * 0.05,
+					-0.08 + float(i % 2) * 0.16), 0.085, 0.035, gold)
+		"book":
+			var bk := _box(holder, Vector3(0, 0.50, 0),
+				Vector3(0.42, 0.11, 0.32),
+				Color(0.45, 0.22, 0.20) if not item.has("color") else col)
+			bk.rotation_degrees.y = -14
+			var pages := _box(holder, Vector3(0.015, 0.505, 0),
+				Vector3(0.40, 0.07, 0.30), Color(0.92, 0.88, 0.78))
+			pages.rotation_degrees.y = -14
+		"key":
+			var ring := _sphere(holder, Vector3(-0.16, 0.52, 0), 0.11, gold,
+				Vector3(1, 1, 0.35))
+			ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_box(holder, Vector3(0.08, 0.52, 0), Vector3(0.38, 0.05, 0.05), gold)
+			_box(holder, Vector3(0.22, 0.46, 0), Vector3(0.05, 0.12, 0.05), gold)
+		"armor":
+			_box(holder, Vector3(0, 0.55, 0), Vector3(0.44, 0.34, 0.26), metal)
+			for dx in [-0.30, 0.30]:
+				_sphere(holder, Vector3(dx, 0.68, 0), 0.13, metal)
+		"bow", "staff":
+			var shaft := _cylinder(holder, Vector3(0, 0.58, 0), 0.03, 0.78,
+				Color(0.48, 0.36, 0.22))
+			shaft.rotation_degrees.z = 68
+			_sphere(holder, Vector3(0.34, 0.72, 0), 0.07,
+				Color(0.55, 0.80, 0.95) if kind == "staff" else gold)
+		"ring":
+			_sphere(holder, Vector3(0, 0.52, 0), 0.13, gold, Vector3(1, 1, 0.4))
+			_sphere(holder, Vector3(0, 0.64, 0.03), 0.055,
+				Color(0.85, 0.30, 0.38))
+		_:
+			# Unknown item: a wrapped parcel, distinct from empty.
+			var parcel := _box(holder, Vector3(0, 0.52, 0),
+				Vector3(0.44, 0.24, 0.34), col)
+			parcel.rotation_degrees.y = -10
+			var ribbon := _box(holder, Vector3(0, 0.53, 0),
+				Vector3(0.46, 0.25, 0.08), Color(0.75, 0.32, 0.30))
+			ribbon.rotation_degrees.y = -10
+	var label_text := name if name != "" else graphic
+	if label_text != "":
+		var lab := Label3D.new()
+		lab.text = label_text
+		lab.font_size = 48
+		lab.pixel_size = 0.0042
+		lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lab.no_depth_test = true
+		lab.modulate = Color(1, 0.96, 0.85)
+		lab.outline_size = 10
+		lab.outline_modulate = Color(0.05, 0.05, 0.08)
+		lab.position = Vector3(0, 1.02, 0)
+		holder.add_child(lab)
 
 
 func _mist_cell(p: Vector3, x: int, y: int) -> void:
@@ -1583,58 +1696,196 @@ func _register_wall_holder(holder: Node3D, x: int, y: int) -> void:
 		(_buildings[bid]["wall_nodes"] as Dictionary)[y * _map_w + x] = holder
 
 
+func _compute_rock_depth() -> void:
+	# Distance (in cells) from each rock-mass cell to the nearest
+	# non-rock cell, by BFS. The mountain profile falls off toward
+	# the rim using this, so a rock range reads as a mountain mass
+	# with slopes and a rounded ridge, not a flat-topped block
+	# (user request 2026-12-22).
+	_rock_depth.clear()
+	_rock_depth.resize(_map_w * _map_h)
+	var queue: Array = []
+	for y in _map_h:
+		for x in _map_w:
+			var i: int = y * _map_w + x
+			if _part_grid[i] in ["rock_wall", "cliff", "rock"]:
+				_rock_depth[i] = 999
+			else:
+				_rock_depth[i] = 0
+				queue.append(Vector2i(x, y))
+	var head := 0
+	while head < queue.size():
+		var c: Vector2i = queue[head]
+		head += 1
+		var cd: int = int(_rock_depth[c.y * _map_w + c.x])
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var nx: int = c.x + d.x
+			var ny: int = c.y + d.y
+			if nx < 0 or ny < 0 or nx >= _map_w or ny >= _map_h:
+				continue
+			var ni: int = ny * _map_w + nx
+			if int(_rock_depth[ni]) > cd + 1:
+				_rock_depth[ni] = cd + 1
+				queue.append(Vector2i(nx, ny))
+
+
+func _rock_depth_at(wx: float, wz: float) -> float:
+	# Bilinear depth at a world point (cell-centre coordinates), so
+	# the profile is smooth across cell boundaries.
+	if _rock_depth.size() != _map_w * _map_h:
+		return 3.0
+	var x0 := clampi(int(floor(wx)), 0, _map_w - 1)
+	var y0 := clampi(int(floor(wz)), 0, _map_h - 1)
+	var x1 := mini(x0 + 1, _map_w - 1)
+	var y1 := mini(y0 + 1, _map_h - 1)
+	var fx := clampf(wx - float(x0), 0.0, 1.0)
+	var fz := clampf(wz - float(y0), 0.0, 1.0)
+	var top := lerpf(float(_rock_depth[y0 * _map_w + x0]),
+		float(_rock_depth[y0 * _map_w + x1]), fx)
+	var bot := lerpf(float(_rock_depth[y1 * _map_w + x0]),
+		float(_rock_depth[y1 * _map_w + x1]), fx)
+	return lerpf(top, bot, fz)
+
+
+func _rock_height(wx: float, wz: float, part: String) -> float:
+	# Continuous height field for a rock mass, in cell coordinates.
+	# Neighbouring cells sample the same function along their shared
+	# edge, so the top surface joins up with no step and no per-cell
+	# dome sitting on the mass (user request 2026-12-22: the top
+	# read as round stones piled on the mountain; make it one
+	# continuous rock from face to top).
+	var base_h := 2.3 if part == "cliff" else 1.9
+	var wave := 0.5 + 0.5 * sin(wx * 0.37 + 1.3) * cos(wz * 0.31 - 0.8) \
+		+ 0.25 * sin((wx + wz) * 0.21 + 2.0)
+	var fine := 0.035 * sin(wx * 1.63 + wz * 1.21 + 0.7) \
+		+ 0.025 * sin(wz * 2.11 - wx * 0.83)
+	# Mountain profile: shave the flat top down toward the rim.
+	# Height rises with depth into the mass and levels into a
+	# rounded ridge, instead of a plateau ending in a block edge.
+	var depth := _rock_depth_at(wx, wz)
+	var f := 1.0 - exp(-maxf(depth - 0.35, 0.0) / 1.35)
+	return 0.85 + (base_h + wave * 0.36 - 0.85) * f + fine * f
+
+
+func _rock_color(base: Color, wx: float, wy: float, wz: float) -> Color:
+	# Vertex colour for the rock mass: gentle world-space tone drift
+	# plus strata bands keyed to absolute height (gently waved), so
+	# a band runs unbroken across cells and continues from the face
+	# up over the top surface instead of stopping at the rim.
+	var drift := 1.0 + 0.05 * sin(wx * 0.53 + wz * 0.31) \
+		+ 0.03 * sin(wz * 0.47 - wx * 0.23 + 1.7)
+	var c := Color(base.r * drift, base.g * drift, base.b * drift, base.a)
+	var phase := (wy + 0.06 * sin(wx * 0.9) + 0.04 * sin(wz * 1.1)) / 0.5
+	var frac := phase - floorf(phase)
+	if frac < 0.16:
+		c = c.lerp(c.darkened(0.30), 0.75 * (1.0 - frac / 0.16))
+	# Vertex colours are read as sRGB, while the palette colours
+	# here are linear; convert back or the rock renders near-black.
+	return c.linear_to_srgb()
+
+
+func _rock_mat() -> StandardMaterial3D:
+	if _mats.has("__rock"):
+		return _mats["__rock"]
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.albedo_texture = _grain_texture()
+	m.uv1_triplanar = true
+	m.uv1_scale = Vector3(0.6, 0.6, 0.6)
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	m.roughness = 1.0
+	_mats["__rock"] = m
+	return m
+
+
 func _rock_wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
-	# Dungeon rock / field cliff: no eave, no window. The mass
-	# reads as one continuous rock face (user request
-	# 2026-12-22: no vertical seams): height varies smoothly in
-	# world space instead of per-cell jitter, bodies are flush
-	# 1.0-wide blocks with no rotation, strata bands sit at
-	# absolute heights with a gentle wave so they run unbroken
-	# across cells, and the top is one flattened dome per cell
-	# at the smooth height. Registered as a wall node so the
-	# camera-facing side can ghost while the player is in a
-	# pocket (dungeon corridor visibility).
+	# Dungeon rock / field cliff: no eave, no window. One continuous
+	# rock mass per cell, built as a height-field top whose edge
+	# heights come from the shared world-space height function, so
+	# adjacent cells join into a single mountain surface; exposed
+	# sides drop from that same top edge to below ground, with the
+	# strata vertex colours continuing from face to top. No dome,
+	# no cap stone, no flush block underneath. Registered as a wall
+	# node so the camera-facing side can ghost while the player is
+	# in a pocket (dungeon corridor visibility).
 	var holder := Node3D.new()
 	_register_wall_holder(holder, x, y)
-	var base_h := 2.3 if part == "cliff" else 1.9
-	var exposed := false
-	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-		if not (_part_at(x + d.x, y + d.y) in ["rock_wall", "cliff"]):
-			exposed = true
-	var wave := 0.5 + 0.5 * sin(float(x) * 0.37 + 1.3) * cos(float(y) * 0.31 - 0.8) \
-		+ 0.25 * sin(float(x + y) * 0.21 + 2.0)
-	var h := base_h + wave * 0.38
-	if not exposed:
-		h -= 0.30
-	var col := _vary(_pal(x, y, Color(0.45, 0.42, 0.40), 0, 0.8), x, y, 0.05)
+	var col := _pal(x, y, Color(0.45, 0.42, 0.40), 0, 0.8)
 	if part == "cliff":
-		col = _vary(_pal(x, y, Color(0.52, 0.47, 0.42), 0, 0.8), x, y, 0.05)
-	# Flush body extending below ground so slopes never gap.
-	_box(holder, p + Vector3(0, (h - 0.3) / 2.0, 0), Vector3(1.0, h + 0.3, 1.0), col)
-	# Rounded top at the smooth height.
-	var dome := _sphere(holder, p + Vector3(0, h - 0.06, 0), 0.56,
-		col.darkened(0.03), Vector3(1.0, 0.38, 1.0))
-	dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# Strata bands at absolute heights, gently waved in world
-	# space, so a band runs continuously across the whole face
-	# instead of stepping at every cell.
-	if exposed:
-		var band_col := _pal(x, y, col.darkened(0.22), -1, 0.7)
-		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
-			var d: Vector2i = d_v
-			if _part_at(x + d.x, y + d.y) in WALL_PARTS:
-				continue
-			for level in [0.55, 1.05, 1.55]:
-				var along := float(x) if d.y != 0 else float(y)
-				var band_y: float = level + sin(along * 0.45 + level * 2.0) * 0.05
-				if band_y > h - 0.18:
-					continue
-				if d.y != 0:
-					_box(holder, p + Vector3(0, band_y, d.y * 0.5),
-						Vector3(1.0, 0.07, 0.03), band_col)
-				else:
-					_box(holder, p + Vector3(d.x * 0.5, band_y, 0),
-						Vector3(0.03, 0.07, 1.0), band_col)
+		col = _pal(x, y, Color(0.52, 0.47, 0.42), 0, 0.8)
+	var n := 8  # top grid subdivisions per cell edge
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# Top surface: subdivided height field over the cell footprint.
+	for j in n:
+		for i in n:
+			var quad: Array = []
+			for corner in [Vector2i(i, j), Vector2i(i + 1, j),
+					Vector2i(i, j + 1), Vector2i(i + 1, j + 1)]:
+				var u := float(corner.x) / float(n) - 0.5
+				var v := float(corner.y) / float(n) - 0.5
+				var wx := float(x) + u
+				var wz := float(y) + v
+				var hy := _rock_height(wx, wz, part)
+				var dhx := (_rock_height(wx + 0.05, wz, part)
+					- _rock_height(wx - 0.05, wz, part)) / 0.1
+				var dhz := (_rock_height(wx, wz + 0.05, part)
+					- _rock_height(wx, wz - 0.05, part)) / 0.1
+				quad.append([Vector3(u, hy, v),
+					_rock_color(col, wx, hy, wz),
+					Vector3(-dhx, 1.0, -dhz).normalized()])
+			for idx in [0, 2, 1, 1, 2, 3]:
+				st.set_color(quad[idx][1])
+				st.set_normal(quad[idx][2])
+				st.add_vertex(quad[idx][0])
+	# Exposed sides: strips from the top edge down below ground.
+	# Traversal direction per side keeps the outward normal facing
+	# away from the mass; rows at absolute heights carry the strata
+	# colours down the face.
+	var sides := [
+		[Vector2i(0, 1), Vector2(-0.5, 0.5), Vector2(1, 0)],
+		[Vector2i(0, -1), Vector2(0.5, -0.5), Vector2(-1, 0)],
+		[Vector2i(1, 0), Vector2(0.5, 0.5), Vector2(0, -1)],
+		[Vector2i(-1, 0), Vector2(-0.5, -0.5), Vector2(0, 1)],
+	]
+	var levels := [99.0, 1.85, 1.6, 1.35, 1.1, 0.85, 0.6, 0.35, 0.1, -0.35]
+	for side in sides:
+		var d: Vector2i = side[0]
+		if _part_at(x + d.x, y + d.y) in ["rock_wall", "cliff"]:
+			continue
+		var start: Vector2 = side[1]
+		var step: Vector2 = side[2]
+		for i in n:
+			var cols: Array = []
+			for k in 2:
+				var t := float(i + k) / float(n)
+				var ex := start.x + step.x * t
+				var ez := start.y + step.y * t
+				var wx := float(x) + ex
+				var wz := float(y) + ez
+				var top := _rock_height(wx, wz, part)
+				var column: Array = []
+				for level in levels:
+					var vy := minf(level, top)
+					column.append([Vector3(ex, vy, ez),
+						_rock_color(col, wx, vy, wz),
+						Vector3(d.x, 0, d.y)])
+				cols.append(column)
+			for r in levels.size() - 1:
+				var quad := [cols[0][r], cols[0][r + 1],
+					cols[1][r], cols[1][r + 1]]
+				for idx in [0, 1, 2, 2, 1, 3]:
+					st.set_color(quad[idx][1])
+					st.set_normal(quad[idx][2])
+					st.add_vertex(quad[idx][0])
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.position = p
+	mi.material_override = _rock_mat()
+	# No self-shadowing: the height-field top shadowed itself into
+	# a near-black slab under the directional light.
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(mi)
 
 
 func _glass_wall_cell(p: Vector3, x: int, y: int) -> void:
@@ -3235,7 +3486,7 @@ func _grain_texture() -> ImageTexture:
 			var v11: float = coarse[((y0 + 1) % 16) * 16 + (x0 + 1) % 16]
 			var smooth: float = lerpf(lerpf(v00, v10, fx), lerpf(v01, v11, fx), fy)
 			var fine := float(_hash2(xx, yy, 167) % 100) / 100.0
-			var v: float = 0.87 + smooth * 0.10 + fine * 0.03
+			var v: float = 0.93 + smooth * 0.055 + fine * 0.015
 			img.set_pixel(xx, yy, Color(v, v, v))
 	img.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(img)
@@ -3251,7 +3502,7 @@ func _mat(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 	m.albedo_color = color
 	m.albedo_texture = _grain_texture()
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(1.35, 1.35, 1.35)
+	m.uv1_scale = Vector3(0.6, 0.6, 0.6)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	m.roughness = 1.0
 	if color.a < 1.0:

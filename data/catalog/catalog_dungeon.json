@@ -2053,6 +2053,32 @@
    "h": 2.6
   }
  ],
+ "circle_items": [
+  {
+   "x": 23,
+   "y": 9,
+   "items": [
+    {
+     "name": "Iron Sword",
+     "kind": "sword"
+    },
+    {
+     "name": "Potion",
+     "kind": "potion"
+    }
+   ]
+  },
+  {
+   "x": 26,
+   "y": 9,
+   "items": [
+    {
+     "name": "Potion",
+     "kind": "potion"
+    }
+   ]
+  }
+ ],
  "chip_sheet": "Dun.bmp",
  "palette": {
   "0": {
@@ -2495,6 +2521,23 @@
     0.0,
     0.0,
     0.0
+   ]
+  },
+  "27": {
+   "base": [
+    0.413,
+    0.396,
+    0.344
+   ],
+   "dark": [
+    0.34,
+    0.3,
+    0.263
+   ],
+   "light": [
+    0.489,
+    0.481,
+    0.418
    ]
   },
   "ground": {

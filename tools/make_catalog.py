@@ -48,7 +48,7 @@ def build(name, mapset, style, sheet):
     rows = (len(TERRAINS) + COLS - 1) // COLS
     W, H = COLS * BW + 1, rows * BH + 1
     cells = [0] * (W * H)
-    labels, actors = [], []
+    labels, actors, circle_items = [], [], []
 
     def put(x, y, cid):
         if 0 <= x < W and 0 <= y < H:
@@ -67,6 +67,15 @@ def build(name, mapset, style, sheet):
         for dx in range(6):                    # boundary strip
             put(bx + dx, by + 4, cid if dx % 2 == 0 else gap)
         labels.append({'x': bx + 1, 'y': by + 1, 'text': label, 'h': 2.6})
+        if cid == 19:
+            # Open circle contents: the centre chest holds a sword
+            # (top of the pile), the single cell a potion; the rest
+            # of the block stays empty, as in game.
+            circle_items.append({'x': bx + 1, 'y': by + 1, 'items': [
+                {'name': 'Iron Sword', 'kind': 'sword'},
+                {'name': 'Potion', 'kind': 'potion'}]})
+            circle_items.append({'x': bx + 4, 'y': by + 1, 'items': [
+                {'name': 'Potion', 'kind': 'potion'}]})
         if cid in (22, 19, 15, 5, 6, 12):
             actors.append({'name': label.split()[-1], 'x': bx + 1,
                            'y': by + 2, 'color': '#d64541', 'dir': 'S',
@@ -75,7 +84,8 @@ def build(name, mapset, style, sheet):
             'label': name, 'mapset': mapset, 'width': W, 'height': H,
             'cells': cells, 'actors': actors, 'objects': [],
             'player': 'Neo', 'style': style,
-            'labels': labels, 'chip_sheet': sheet,
+            'labels': labels, 'circle_items': circle_items,
+            'chip_sheet': sheet,
             'palette': sample_palette(os.path.join(CHIP_DIR, sheet))}
     os.makedirs(OUT, exist_ok=True)
     path = os.path.join(OUT, name + '.json')

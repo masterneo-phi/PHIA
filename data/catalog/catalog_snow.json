@@ -2053,6 +2053,32 @@
    "h": 2.6
   }
  ],
+ "circle_items": [
+  {
+   "x": 23,
+   "y": 9,
+   "items": [
+    {
+     "name": "Iron Sword",
+     "kind": "sword"
+    },
+    {
+     "name": "Potion",
+     "kind": "potion"
+    }
+   ]
+  },
+  {
+   "x": 26,
+   "y": 9,
+   "items": [
+    {
+     "name": "Potion",
+     "kind": "potion"
+    }
+   ]
+  }
+ ],
  "chip_sheet": "Snow_field.bmp",
  "palette": {
   "0": {
@@ -2495,6 +2521,23 @@
     0.0,
     0.0,
     0.0
+   ]
+  },
+  "27": {
+   "base": [
+    0.937,
+    0.923,
+    0.997
+   ],
+   "dark": [
+    0.886,
+    0.87,
+    0.984
+   ],
+   "light": [
+    0.984,
+    0.974,
+    1.0
    ]
   },
   "ground": {

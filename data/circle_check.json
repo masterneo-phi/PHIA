@@ -1,0 +1,104 @@
+{
+ "comment": "Circle chest check: empty / filled (top item) / locked plain",
+ "label": "circle_check",
+ "mapset": "RealTown",
+ "width": 11,
+ "height": 5,
+ "cells": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  19,
+  0,
+  0,
+  19,
+  0,
+  0,
+  20,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "actors": [],
+ "objects": [],
+ "player": "Neo",
+ "style": "town",
+ "labels": [
+  {
+   "x": 2,
+   "y": 2,
+   "text": "x empty",
+   "h": 1.7
+  },
+  {
+   "x": 5,
+   "y": 2,
+   "text": "x item",
+   "h": 1.7
+  },
+  {
+   "x": 8,
+   "y": 2,
+   "text": "% locked",
+   "h": 1.7
+  }
+ ],
+ "circle_items": [
+  {
+   "x": 5,
+   "y": 2,
+   "items": [
+    {
+     "name": "Iron Sword",
+     "kind": "sword"
+    },
+    {
+     "name": "Potion",
+     "kind": "potion"
+    }
+   ]
+  }
+ ]
+}
