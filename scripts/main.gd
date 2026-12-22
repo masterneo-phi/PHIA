@@ -48,6 +48,7 @@ var _alpha_mats: Dictionary = {}
 var _map_path := "res://data/sample_town.json"
 var _focus_cell := Vector2i(-1, -1)
 var _palette: Dictionary = {}   # chip id -> {base,dark,light} sampled from chip BMP
+var _wall_pal_entry: Dictionary = {}  # palette of the plain wall chip (secret doors)
 var _chip_id_grid: Array = []
 var _map_style := ""
 var _cell_pocket: Array = []   # interior pocket id per cell, -1 = none
@@ -281,6 +282,11 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	_chip_opts_grid.clear()
 	_chip_id_grid.clear()
 	_palette = sample.get("palette", {})
+	_wall_pal_entry = {}
+	for chip_key in table:
+		if String((table[chip_key] as Dictionary).get("part", "")) == "wall":
+			_wall_pal_entry = _palette.get(String(chip_key), {})
+			break
 	_map_style = String(sample.get("style", ""))
 	for i in cells.size():
 		var entry: Dictionary = table.get(str(int(cells[i])), fallback)
@@ -792,6 +798,18 @@ func _pal_ground(fallback: Color) -> Color:
 	return fallback.lerp(Color(float(arr[0]), float(arr[1]), float(arr[2])).srgb_to_linear(), 0.85)
 
 
+func _pal_wall(fallback: Color, shade: int = 0, blend: float = 0.85) -> Color:
+	# Palette colour of the plain wall chip itself. Secret doors
+	# use this when no plain wall neighbour is adjacent, so their
+	# colour matches a wall exactly instead of their own chip.
+	var key := "base" if shade == 0 else ("dark" if shade < 0 else "light")
+	var arr: Array = _wall_pal_entry.get(key, [])
+	if arr.size() < 3:
+		return fallback
+	var c := Color(float(arr[0]), float(arr[1]), float(arr[2]), fallback.a).srgb_to_linear()
+	return fallback.lerp(c, blend)
+
+
 func _joint_lines(p: Vector3, x: int, y: int, col: Color) -> void:
 	# Cobble / stone-tile joints: a paving pattern in world space,
 	# offset so no joint falls on a cell boundary. The pattern is
@@ -1166,13 +1184,31 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	var stories := 1
 	if bid >= 0:
 		stories = int(_buildings[bid]["stories"])
-	var plaster := _vary(_pal(x, y, Color(0.88, 0.79, 0.63), 0, 0.85), x, y, 0.03)
+	# Secret doors (Z metal / $ brick) must look exactly like a
+	# plain wall, with no clue at all (user decision 2026-12-22):
+	# no door panel, no seam, and even the palette is borrowed
+	# from a neighbouring plain wall cell so the colour cannot
+	# give it away either.
+	var pal_x := x
+	var pal_y := y
+	if part in ["secret_door_metal", "secret_door_brick"]:
+		pal_x = -1
+		for d_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+				Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
+			var d: Vector2i = d_v
+			if _part_at(x + d.x, y + d.y) in ["wall", "window_wall"]:
+				pal_x = x + d.x
+				pal_y = y + d.y
+				break
+	var plaster := _vary(_pal(pal_x, pal_y, Color(0.88, 0.79, 0.63), 0, 0.85)
+		if pal_x >= 0 else _pal_wall(Color(0.88, 0.79, 0.63), 0, 0.85), x, y, 0.03)
 	_box(holder, p + Vector3(0, 0.14, 0), Vector3(1.0, 0.28, 1.0), Color(0.55, 0.52, 0.50))
 	_box(holder, p + Vector3(0, wall_h / 2.0 + 0.1, 0), Vector3(1.0, wall_h, 1.0), plaster)
 	# Wall-top cap in the chip's dark tone: thick/shared walls would
 	# otherwise show a wide white slab where the roof would be.
 	_box(holder, p + Vector3(0, wall_h + 0.12, 0), Vector3(1.0, 0.05, 1.0),
-		_pal(x, y, Color(0.66, 0.57, 0.45), -1, 0.55))
+		_pal(pal_x, pal_y, Color(0.66, 0.57, 0.45), -1, 0.55) if pal_x >= 0
+		else _pal_wall(Color(0.66, 0.57, 0.45), -1, 0.55))
 	# Timber frame band under the eaves on exposed faces, plus a
 	# storey band so multi-storey facades read as stacked floors.
 	var timber := Color(0.42, 0.30, 0.20)
@@ -1193,7 +1229,8 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# deterministic speckle blocks, and a dark base strip (AO) so
 	# the wall meets the ground with weight. Flat plaster alone read
 	# as untextured card.
-	var course := _pal(x, y, plaster.darkened(0.13), -1, 0.5)
+	var course := _pal(pal_x, pal_y, plaster.darkened(0.13), -1, 0.5) if pal_x >= 0 \
+		else _pal_wall(plaster.darkened(0.13), -1, 0.5)
 	for dir_v2 in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var dir2: Vector2i = dir_v2
 		if _part_at(x + dir2.x, y + dir2.y) in WALL_PARTS:
@@ -1231,7 +1268,8 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			eave_col = Color.html(ec)
 		else:
 			# Eave tone from the wall chip itself, not a candy palette.
-			eave_col = _pal(x, y, eave_col, -1, 0.7)
+			eave_col = _pal(pal_x, pal_y, eave_col, -1, 0.7) if pal_x >= 0 \
+				else _pal_wall(eave_col, -1, 0.7)
 	for dir_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var dir: Vector2i = dir_v
 		var nx := x + dir.x
@@ -1255,19 +1293,12 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# Plain wall cells get no invented windows: in real data the
 	# window terrain (|) is the window.
 	var face := _exposed_face(x, y, bid)
-	if part in ["door", "door_open", "locked_door", "secret_door_metal",
-			"secret_door_brick"]:
+	if part in ["door", "door_open", "locked_door"]:
 		var dh := Node3D.new()
 		dh.position = p
 		dh.rotation_degrees.y = face
 		holder.add_child(dh)
 		var door_col := _pal(x, y, Color(0.45, 0.30, 0.18), 0, 0.6)
-		if part == "secret_door_metal":
-			door_col = _pal(x, y, Color(0.52, 0.54, 0.58), 0, 0.75)
-		elif part == "secret_door_brick":
-			# Displayed as plain brick wall (##) in 2D: keep the panel
-			# flush and wall-coloured, only a hairline seam shows.
-			door_col = plaster.darkened(0.05)
 		if part == "door_open":
 			var leaf := _box(dh, Vector3(-0.42, 0.62, 0.72),
 				Vector3(0.52, 1.24, 0.06), door_col)
@@ -1276,16 +1307,10 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 				Color(0.10, 0.08, 0.07))
 		else:
 			_box(dh, Vector3(0, 0.62, 0.5), Vector3(0.52, 1.24, 0.07), door_col)
-		if part == "secret_door_brick":
-			_box(dh, Vector3(-0.27, 0.62, 0.54), Vector3(0.02, 1.24, 0.02),
-				plaster.darkened(0.35))
-			_box(dh, Vector3(0.27, 0.62, 0.54), Vector3(0.02, 1.24, 0.02),
-				plaster.darkened(0.35))
-		else:
-			_box(dh, Vector3(0, 1.28, 0.52), Vector3(0.66, 0.1, 0.06), timber)
-			for py in [0.32, 0.62, 0.92]:
-				_box(dh, Vector3(0, py, 0.545), Vector3(0.44, 0.03, 0.02),
-					door_col.darkened(0.30))
+		_box(dh, Vector3(0, 1.28, 0.52), Vector3(0.66, 0.1, 0.06), timber)
+		for py in [0.32, 0.62, 0.92]:
+			_box(dh, Vector3(0, py, 0.545), Vector3(0.44, 0.03, 0.02),
+				door_col.darkened(0.30))
 		if part == "locked_door":
 			# Keyhole plate + padlock body so locked reads at a glance.
 			_box(dh, Vector3(0.17, 0.62, 0.55), Vector3(0.12, 0.20, 0.04),
@@ -1293,7 +1318,7 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			_box(dh, Vector3(0.17, 0.50, 0.58), Vector3(0.16, 0.16, 0.07),
 				Color(0.42, 0.43, 0.47))
 			_sphere(dh, Vector3(0.17, 0.64, 0.58), 0.035, Color(0.10, 0.09, 0.08))
-		elif part != "secret_door_brick":
+		else:
 			_sphere(dh, Vector3(0.17, 0.62, 0.56), 0.045,
 				Color(0.85, 0.70, 0.30))
 		_box(dh, Vector3(0, 0.04, 0.62), Vector3(0.7, 0.08, 0.3), Color(0.62, 0.60, 0.58))
@@ -1303,8 +1328,9 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 		wh.rotation_degrees.y = face
 		holder.add_child(wh)
 		_window_panel(wh, Vector3(0, 0.95, 0.5), 0.0)
-	if stories > 1 and not (part in ["door", "door_open", "locked_door",
-			"secret_door_metal", "secret_door_brick"]):
+	# Secret doors also get the upper windows a plain wall would:
+	# any difference at all would be a clue.
+	if stories > 1 and not (part in ["door", "door_open", "locked_door"]):
 		var uy := wall_h - 0.52
 		if not (_part_at(x, y + 1) in WALL_PARTS):
 			_window_panel(holder, p + Vector3(0, uy, 0.5), 0.0)
