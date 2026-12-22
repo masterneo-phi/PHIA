@@ -45,13 +45,15 @@ var _appr_lines: Array = []
 var _appr_heading := ""
 var _appr_heading_pending := false
 var appr_world := ""
+var appraisal_dir := "user://Appraisal"
 var appr_area := ""
 var _appr_capture_world := ""
 var _appr_capture_area := ""
 
 
-func _init(kind: String = "item") -> void:
+func _init(kind: String = "item", dir: String = "user://Appraisal") -> void:
 	_appr_kind = kind
+	appraisal_dir = dir
 
 
 static func sanitize_name(name: String) -> String:
@@ -66,8 +68,9 @@ func appraisal_bind(char_name: String) -> void:
 	if char_name.is_empty() or char_name == _appr_char:
 		return
 	_appr_char = char_name
-	var path := _appraisal_path()
-	if FileAccess.file_exists(path):
+	for path in [_appraisal_path(), "user://Appraisal/%s_%s.json" % [sanitize_name(_appr_char), _appr_kind]]:
+		if not FileAccess.file_exists(path):
+			continue
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
 		if parsed is Dictionary:
 			var entries: Variant = (parsed as Dictionary).get("entries", {})
@@ -79,7 +82,7 @@ func appraisal_bind(char_name: String) -> void:
 
 
 func _appraisal_path() -> String:
-	return "user://Appraisal/%s_%s.json" % [
+	return appraisal_dir.path_join("%s_%s.json") % [
 		sanitize_name(_appr_char), _appr_kind]
 
 
@@ -87,7 +90,7 @@ func _appraisal_save() -> void:
 	if _appr_char.is_empty():
 		return
 	DirAccess.make_dir_recursive_absolute(
-		ProjectSettings.globalize_path("user://Appraisal"))
+		ProjectSettings.globalize_path(appraisal_dir) if appraisal_dir.begins_with("user://") else appraisal_dir)
 	var f := FileAccess.open(_appraisal_path(), FileAccess.WRITE)
 	if f != null:
 		f.store_string(JSON.stringify({

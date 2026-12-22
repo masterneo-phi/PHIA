@@ -229,12 +229,80 @@
   },
   "carddes": {
    "part": "counter"
+  },
+  "kb-set01:B": {
+   "part": "sign_inn",
+   "color": "#c8a878"
+  },
+  "kb-set01:R": {
+   "part": "sign_weapon",
+   "color": "#c8a878"
+  },
+  "kb-set01:F": {
+   "part": "sign_armor",
+   "color": "#c8a878"
+  },
+  "kb-set01:L": {
+   "part": "sign_magic",
+   "color": "#e8c878"
+  },
+  "kb-set02:B": {
+   "part": "bed_red"
+  },
+  "kb-set02:R": {
+   "part": "stool_red"
+  },
+  "kb-set02:F": {
+   "part": "grave_cross"
+  },
+  "kb-set02:L": {
+   "part": "shield_sword"
+  },
+  "kb-set03:B": {
+   "part": "altar_cross"
+  },
+  "kb-set03:R": {
+   "part": "altar_front"
+  },
+  "kb-set03:F": {
+   "part": "stairs_down_obj"
+  },
+  "kb-set03:L": {
+   "part": "stairs_up_obj"
+  },
+  "kb-set04:B": {
+   "part": "book_red"
+  },
+  "kb-set04:R": {
+   "part": "scroll"
+  },
+  "kb-set04:F": {
+   "part": "crown"
+  },
+  "kb-set04:L": {
+   "part": "flames"
+  },
+  "kb-set06:B": {
+   "part": "sign_weapon",
+   "color": "#7a5a38"
+  },
+  "kb-set06:R": {
+   "part": "sign_potion",
+   "color": "#7a5a38"
+  },
+  "kb-set06:F": {
+   "part": "sign_shield",
+   "color": "#7a5a38"
+  },
+  "kb-set06:L": {
+   "part": "sign_inn",
+   "color": "#7a5a38"
   }
  },
  "patterns": [
   {
    "match": "mc_body*",
-   "part": "person"
+   "part": "corpse"
   },
   {
    "match": "mc_c*",

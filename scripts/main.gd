@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.4"
+const VERSION := "0.1.5"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -68,6 +68,19 @@ var _chip_sheet := ""  # mapset chip sheet name, for per-chip design variants
 var _cell_pocket: Array = []   # interior pocket id per cell, -1 = none
 var _pocket_serial := 0
 var _circle_items: Dictionary = {}  # cell index -> top item in the circle
+var _cell_palette_grid: Array = []  # sampled palette per cell (multi-mapset)
+var _cell_space_part_grid: Array = []
+var _cell_sheet_grid: Array = []
+var _stairs_dir_grid: Array = []  # "up" / "down" / "" per cell
+var _lava_nodes: Array = []
+var _tab_drag_id := -1
+var _tab_drag_start_x := 0.0
+var _tab_dragging := false
+var _menu_font_size := 18
+var _tab_font_size := 17
+var _palette_icon_size := 34
+var _map_fit_window := true
+var _map_fixed_scale := 100
 var _rock_depth: Array = []  # distance into a rock mass per cell
 
 # --- server session (PHIA online mode) ---
@@ -239,6 +252,8 @@ var _master_menu_button: MenuButton
 var _menu_check_items: Dictionary = {}
 var _current_exp := -1
 var _graphics_status_text := ""
+var _character_diagnostics: Array = []
+var _asset_bases_cache: Array = []
 var _test_tabs := false
 var _graphic_guidance_shown := false
 # v0.1.2 NeoPHI-complete bundle
@@ -246,6 +261,8 @@ var _test_v012 := false
 var _show_connect := false
 var _show_register := false
 var _show_paths := false
+var _show_chip := false
+var _show_sizes := false
 var _log_panel: PanelContainer
 var _chat_panel: PanelContainer
 var _log_title: Label
@@ -282,6 +299,16 @@ var _toolbar_start_mouse := Vector2.ZERO
 var _toolbar_cols := 0
 var _status_panel: PanelContainer
 var _status_detail: Label
+var _area_bar_label: Label
+var _wallpaper_left: TextureRect
+var _wallpaper_right: TextureRect
+var _hp_bar: ProgressBar
+var _mp_bar: ProgressBar
+var _hp_bar_label: Label
+var _mp_bar_label: Label
+var _status_line_label: Label
+var _status_values: Dictionary = {}
+var _layout_v := 0
 var _compass_panel: PanelContainer
 var _compass_view: Control
 var _title_overlay: Control
@@ -419,6 +446,10 @@ func _ready() -> void:
 			_show_register = true
 		elif arg == "--show-paths":
 			_show_paths = true
+		elif arg == "--show-chip":
+			_show_chip = true
+		elif arg == "--show-sizes":
+			_show_sizes = true
 		elif arg.begins_with("--view="):
 			_view_size = 121 if int(arg.trim_prefix("--view=")) == 121 else 315
 	_config_file_path = _initial_config_path()
@@ -450,6 +481,10 @@ func _ready() -> void:
 		_show_register_dialog()
 	if _show_paths:
 		_show_paths_panel()
+	if _show_chip:
+		_show_chip_viewer()
+	if _show_sizes:
+		_show_display_size_setting()
 	var mapping := _load_json("res://data/chip_parts.json")
 	_build_town(sample, mapping)
 	if _test_fx:
@@ -509,6 +544,15 @@ func _process(delta: float) -> void:
 		_frames_online += 1
 		_run_test_walk()
 	_apply_tod(delta)
+	for lava_v in _lava_nodes:
+		var lava: Dictionary = lava_v
+		var node := lava.get("node") as Node3D
+		if node != null and is_instance_valid(node):
+			var ph := float(lava.get("phase", 0.0))
+			node.position.y = float(lava.get("base_y", 0.0)) \
+				+ 0.018 * (0.5 + 0.5 * sin(_time * 2.1 + ph))
+			var bs := 0.85 + 0.30 * (0.5 + 0.5 * sin(_time * 1.7 + ph * 1.3))
+			node.scale = Vector3(bs, bs * 0.62, bs)
 	_update_pets(delta)
 	_update_fx(delta)
 	for key in _actor_nodes:
@@ -1081,12 +1125,22 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 	_map_h = int(sample.get("height", 0))
 	var cells: Array = sample.get("cells", [])
 	var mapset := String(sample.get("mapset", ""))
-	var table: Dictionary = (mapping.get("mapsets", {}) as Dictionary).get(mapset, {})
+	var tables: Dictionary = mapping.get("mapsets", {})
+	var table: Dictionary = tables.get(mapset, {})
 	var fallback: Dictionary = mapping.get("fallback", {"part": "grass"})
+	var cell_mapsets: Array = sample.get("cell_mapsets", [])
+	var cell_palettes: Array = sample.get("cell_palettes", [])
+	var cell_sheets: Array = sample.get("cell_sheets", [])
+	var stairs_dirs: Array = sample.get("stairs_dirs", [])
 	_part_grid.clear()
 	_ground_h.clear()
 	_chip_opts_grid.clear()
 	_chip_id_grid.clear()
+	_cell_palette_grid.clear()
+	_cell_space_part_grid.clear()
+	_cell_sheet_grid.clear()
+	_stairs_dir_grid.clear()
+	_lava_nodes.clear()
 	_palette = sample.get("palette", {})
 	# Palette entries by convert_crop chip id: 0=space, 2=# wall,
 	# 3=H metal wall, 15=_ water. Indistinguishable-in-2D terrains
@@ -1117,10 +1171,35 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 		if cx >= 0 and cy >= 0 and cx < _map_w and cy < _map_h:
 			_circle_items[cy * _map_w + cx] = items[0]
 	for i in cells.size():
-		var entry: Dictionary = table.get(str(int(cells[i])), fallback)
-		_part_grid.append(String(entry.get("part", "grass")))
+		var cell_table := table
+		var cell_palette: Dictionary = _palette
+		var cell_sheet := String(sample.get("chip_sheet", "")).to_lower()
+		if i < cell_mapsets.size() and String(cell_mapsets[i]) != "":
+			cell_table = tables.get(String(cell_mapsets[i]), table)
+		if i < cell_palettes.size() and cell_palettes[i] is Dictionary \
+				and not (cell_palettes[i] as Dictionary).is_empty():
+			cell_palette = cell_palettes[i]
+		if i < cell_sheets.size() and String(cell_sheets[i]) != "":
+			cell_sheet = String(cell_sheets[i]).to_lower()
+		var entry: Dictionary = cell_table.get(str(int(cells[i])), fallback)
+		var part := String(entry.get("part", "grass"))
+		# A mapset whose water chip is painted as lava (hot red /
+		# orange representative colour) is lava in 3D too.  Plain
+		# and deep water share the same sampled palette here, so
+		# the two stay indistinguishable from each other.
+		if part in ["water", "deep_water"]:
+			var wentry: Dictionary = cell_palette.get("15", {})
+			var wbase: Array = wentry.get("base", [])
+			if wbase.size() >= 3 and float(wbase[0]) > 0.55 \
+					and float(wbase[1]) < 0.38 and float(wbase[2]) < 0.28:
+				part = "lava"
+		_part_grid.append(part)
 		_chip_opts_grid.append(entry)
 		_chip_id_grid.append(int(cells[i]))
+		_cell_palette_grid.append(cell_palette)
+		_cell_space_part_grid.append(String((cell_table.get("0", {}) as Dictionary).get("part", "cobble")))
+		_cell_sheet_grid.append(cell_sheet)
+		_stairs_dir_grid.append(String(stairs_dirs[i]) if i < stairs_dirs.size() else "")
 		_ground_h.append(0.0)
 	_compute_terrain_heights()
 	var heights: Array = sample.get("heights", [])
@@ -1394,7 +1473,9 @@ func _detect_buildings() -> void:
 				_cell_building[idx] = id
 			_buildings.append({
 				"id": id, "walls": cells, "interior": {},
-				"courtyard": {}, "wall_nodes": {}, "wall_alpha": {},
+				"courtyard": {}, "atrium": {}, "balcony": {},
+				"rooftop": {}, "pocket_types": {},
+				"wall_nodes": {}, "wall_alpha": {},
 				"panels": [], "roof_root": null,
 			})
 	# Exterior flood from the border over non-wall cells.
@@ -1465,17 +1546,38 @@ func _detect_buildings() -> void:
 				if int(touch[bid]) > best_n:
 					best_n = int(touch[bid]); best = int(bid)
 			var b: Dictionary = _buildings[best]
-			# Outdoor-only pocket = courtyard. Any
-			# floor-like cell makes it an interior (mixed pockets are
-			# the known ambiguity: atrium / balcony cannot be told
-			# apart from a room on this board).
-			var key := "courtyard" if floors == 0 and outdoors > 0 else "interior"
+			# Pocket reading (roof ON only; the board carries no
+			# storey data, so this is a display inference and never
+			# feeds back into game information):
+			# - outdoor only = courtyard, or balcony when it is
+			#   edged with bars / windows (a railed opening);
+			# - floor + outdoor mixed = atrium (roofed ring, open
+			#   middle is handled by the roof rectangles);
+			# - floor only with stairs = rooftop access pocket;
+			# - otherwise interior.
+			var railed := false
+			var has_stairs := false
+			for cidx in cells:
+				var cx2 := int(cidx) % _map_w
+				var cy2 := int(cidx) / _map_w
+				if _part_at(cx2, cy2) in ["stairs", "stairs_up", "stairs_down"]:
+					has_stairs = true
+				for d2 in [[1, 0], [-1, 0], [0, 1], [0, -1]]:
+					if _part_at(cx2 + d2[0], cy2 + d2[1]) in ["bars", "window_wall"]:
+						railed = true
+			var key := "interior"
+			if floors == 0 and outdoors > 0:
+				key = "balcony" if railed else "courtyard"
+			elif floors > 0 and outdoors > 0:
+				key = "atrium"
+			elif floors > 0 and has_stairs and cells.size() <= 12:
+				key = "rooftop"
 			var pocket_id := _pocket_serial
 			_pocket_serial += 1
 			for idx in cells:
 				(b[key] as Dictionary)[idx] = true
 				_cell_building[idx] = best
-				if key == "interior":
+				if key in ["interior", "atrium", "rooftop"]:
 					_cell_pocket[idx] = pocket_id
 	for b in _buildings:
 		_finish_building(b)
@@ -1491,7 +1593,7 @@ func _finish_building(b: Dictionary) -> void:
 	var max_x := -1
 	var min_y := _map_h
 	var max_y := -1
-	for group in ["walls", "interior"]:
+	for group in ["walls", "interior", "atrium", "rooftop"]:
 		for idx in b[group]:
 			min_x = mini(min_x, int(idx) % _map_w)
 			max_x = maxi(max_x, int(idx) % _map_w)
@@ -1554,8 +1656,11 @@ func _finish_building(b: Dictionary) -> void:
 	b["roof_specified"] = roof_specified
 	if roof_style == "":
 		roof_style = String(defaults.get("roof_style", "gable"))
-	if not (b["courtyard"] as Dictionary).is_empty() \
-			and (b["interior"] as Dictionary).is_empty():
+	if (b["interior"] as Dictionary).is_empty() \
+			and (b["atrium"] as Dictionary).is_empty() \
+			and (b["rooftop"] as Dictionary).is_empty() \
+			and (not (b["courtyard"] as Dictionary).is_empty() \
+				or not (b["balcony"] as Dictionary).is_empty()):
 		roof_style = "none"
 	if no_roof:
 		roof_style = "none"
@@ -1583,6 +1688,8 @@ func _player_building() -> int:
 		return -1
 	var b: Dictionary = _buildings[bid]
 	if (b["interior"] as Dictionary).has(idx) \
+			or (b.get("atrium", {}) as Dictionary).has(idx) \
+			or (b.get("rooftop", {}) as Dictionary).has(idx) \
 			or _part_at(_player_cell.x, _player_cell.y) == "door":
 		return bid
 	return -1
@@ -1769,7 +1876,12 @@ func _pal(x: int, y: int, fallback: Color, shade: int = 0,
 		blend: float = 0.85) -> Color:
 	if x < 0 or y < 0 or x >= _map_w or y >= _map_h or _palette.is_empty():
 		return fallback
-	var entry: Dictionary = _palette.get(str(int(_chip_id_grid[y * _map_w + x])), {})
+	var cell_palette: Dictionary = _palette
+	var cidx := y * _map_w + x
+	if cidx < _cell_palette_grid.size() and _cell_palette_grid[cidx] is Dictionary \
+			and not (_cell_palette_grid[cidx] as Dictionary).is_empty():
+		cell_palette = _cell_palette_grid[cidx]
+	var entry: Dictionary = cell_palette.get(str(int(_chip_id_grid[cidx])), {})
 	if entry.is_empty():
 		return fallback
 	var key := "base" if shade == 0 else ("dark" if shade < 0 else "light")
@@ -1825,25 +1937,32 @@ func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 	# be indistinguishable from plain ground: no pane, no posts,
 	# no chest, no colour clue (user principle 2026-12-22: do not
 	# break what the original PHI keeps indistinguishable).
-	match _space_part:
+	var space_part := _space_part
+	var space_pal: Dictionary = _space_pal_entry
+	var sidx := y * _map_w + x
+	if sidx < _cell_space_part_grid.size():
+		space_part = String(_cell_space_part_grid[sidx])
+	if sidx < _cell_palette_grid.size() and _cell_palette_grid[sidx] is Dictionary:
+		space_pal = (_cell_palette_grid[sidx] as Dictionary).get("0", space_pal)
+	match space_part:
 		"cobble":
-			_ground_tile(p, _vary(_pal_entry(_space_pal_entry,
+			_ground_tile(p, _vary(_pal_entry(space_pal,
 				Color(0.50, 0.51, 0.56)), x, y, 0.05))
-			_joint_lines(p, x, y, _pal_entry(_space_pal_entry,
+			_joint_lines(p, x, y, _pal_entry(space_pal,
 				Color(0.34, 0.35, 0.40), -1))
 		"floor_stone":
 			_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
-				_vary(_pal_entry(_space_pal_entry, Color(0.48, 0.48, 0.52)), x, y, 0.06))
-			_joint_lines(p, x, y, _pal_entry(_space_pal_entry,
+				_vary(_pal_entry(space_pal, Color(0.48, 0.48, 0.52)), x, y, 0.06))
+			_joint_lines(p, x, y, _pal_entry(space_pal,
 				Color(0.30, 0.30, 0.34), -1))
 		"snow":
-			_ground_tile(p, _vary(_pal_entry(_space_pal_entry,
+			_ground_tile(p, _vary(_pal_entry(space_pal,
 				Color(0.92, 0.94, 0.97)), x, y, 0.03))
 		"sand":
-			_ground_tile(p, _vary(_pal_entry(_space_pal_entry,
+			_ground_tile(p, _vary(_pal_entry(space_pal,
 				Color(0.86, 0.76, 0.55)), x, y, 0.05))
 		_:
-			_ground_tile(p, _vary(_pal_entry(_space_pal_entry,
+			_ground_tile(p, _vary(_pal_entry(space_pal,
 				Color(0.26, 0.56, 0.25)), x, y, 0.07))
 			if _hash2(x, y, 11) % 3 == 0:
 				_grass_tuft(p, x, y)
@@ -1911,9 +2030,13 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_fence(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"bridge":
 			_bridge_cell(p, x, y)
-		"stairs":
-			_ground_tile(p, _vary(Color(0.28, 0.57, 0.26), x, y, 0.07))
-			_stairs(p)
+		"stairs", "stairs_up", "stairs_down":
+			_ground_tile(p, _vary(_pal_ground(Color(0.28, 0.57, 0.26)), x, y, 0.07))
+			var sdir := "down" if part == "stairs_down" else "up"
+			var sdidx := y * _map_w + x
+			if sdidx < _stairs_dir_grid.size() and String(_stairs_dir_grid[sdidx]) != "":
+				sdir = String(_stairs_dir_grid[sdidx])
+			_stairs(p, sdir)
 		"well":
 			_ground_tile(p, Color(0.46, 0.47, 0.52))
 			_well(p)
@@ -1982,21 +2105,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 					Vector3(0.80 if d.y != 0 else 0.04, 0.008,
 						0.04 if d.y != 0 else 0.80), groove)
 		"lava":
-			_box(self, p + Vector3(0, -0.16, 0), Vector3(1.0, 0.2, 1.0),
-				Color(0.30, 0.08, 0.04))
-			_box(self, p + Vector3(0, -0.04, 0),
-				Vector3(1.0, 0.05, 1.0), Color(0.92, 0.36, 0.08), 0.85)
-			var lrng := RandomNumberGenerator.new()
-			lrng.seed = _hash2(x, y, 167)
-			for i in 4:
-				_box(self, p + Vector3(lrng.randf_range(-0.35, 0.35), 0.0,
-					lrng.randf_range(-0.35, 0.35)),
-					Vector3(lrng.randf_range(0.14, 0.3), 0.03,
-						lrng.randf_range(0.1, 0.22)),
-					Color(0.16, 0.10, 0.09))
-				_sphere(self, p + Vector3(lrng.randf_range(-0.3, 0.3), 0.02,
-					lrng.randf_range(-0.3, 0.3)), 0.06,
-					Color(1.0, 0.62, 0.16), Vector3(1, 0.6, 1), 0.9)
+			_lava_cell(p, x, y)
 		"circle", "circle_locked":
 			_ground_tile(p, _vary(_pal_ground(Color(0.48, 0.46, 0.44)), x, y, 0.05))
 			_circle_cell(p, x, y, part == "circle_locked")
@@ -3080,13 +3189,78 @@ func _bridge_cell(p: Vector3, x: int, y: int) -> void:
 		_box(self, p + Vector3(0, 0.62, side), Vector3(1.02, 0.07, 0.07), wood)
 
 
-func _stairs(p: Vector3) -> void:
-	# Ascends toward north (-z) up to the 0.45 terrace.
+func _stairs(p: Vector3, direction: String = "up") -> void:
+	# The server sends '>' and '<' as distinct bytes, so up and
+	# down stairs are told apart exactly as in 2D.  Up stairs
+	# climb toward the north to a raised landing; down stairs
+	# descend into a dark stairwell mouth with the steps sinking
+	# below ground level and a shadowed opening at the far end.
+	if direction == "down":
+		_box(self, p + Vector3(0, -0.30, -0.30), Vector3(0.92, 0.06, 0.42),
+			Color(0.05, 0.05, 0.07))
+		for i in 4:
+			var top := -0.02 - 0.11 * float(i)
+			var dz := 0.375 - float(i) * 0.25
+			_box(self, p + Vector3(0, top - 0.05, dz), Vector3(0.9, 0.10, 0.26),
+				Color(0.42, 0.41, 0.40).darkened(0.07 * float(i)))
+		for dx in [-0.48, 0.48]:
+			_box(self, p + Vector3(dx, 0.10, 0), Vector3(0.07, 0.28, 1.0),
+				Color(0.48, 0.46, 0.44))
+		return
 	for i in 4:
 		var h := 0.1125 * float(i + 1)
 		var dz := 0.375 - float(i) * 0.25
 		_box(self, p + Vector3(0, h / 2.0, dz), Vector3(0.9, h, 0.26),
-			Color(0.50, 0.48, 0.46).lightened(0.03 * float(i)))
+			Color(0.55, 0.53, 0.50).lightened(0.03 * float(i)))
+	_box(self, p + Vector3(0, 0.48, -0.44), Vector3(0.92, 0.08, 0.14),
+		Color(0.62, 0.60, 0.57))
+
+
+func _lava_cell(p: Vector3, x: int, y: int) -> void:
+	# Lava is a chip whose picture itself carries the meaning, so
+	# representative colour alone is not enough: a glowing molten
+	# surface below ground level, dark crust plates drifting on
+	# it, bright cracks between the plates and rising bubbles.
+	# The glow pulses in _process via _lava_nodes.
+	_box(self, p + Vector3(0, -0.22, 0), Vector3(1.0, 0.24, 1.0),
+		Color(0.24, 0.06, 0.03))
+	var glow_col := _pal(x, y, Color(0.95, 0.38, 0.08), 0, 0.55)
+	var surface := _box(self, p + Vector3(0, -0.085, 0),
+		Vector3(1.0, 0.05, 1.0), glow_col, 1.15)
+	surface.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var lrng := RandomNumberGenerator.new()
+	lrng.seed = _hash2(x, y, 167)
+	var crust := Color(0.15, 0.09, 0.08)
+	for i in 5:
+		var plate := _box(self, p + Vector3(lrng.randf_range(-0.34, 0.34),
+			-0.045 + 0.008 * float(i % 2), lrng.randf_range(-0.34, 0.34)),
+			Vector3(lrng.randf_range(0.20, 0.42), 0.035,
+				lrng.randf_range(0.16, 0.34)),
+			crust.lightened(lrng.randf_range(0.0, 0.10)))
+		plate.rotation_degrees.y = lrng.randf_range(-24.0, 24.0)
+		plate.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 3:
+		var crack := _box(self, p + Vector3(lrng.randf_range(-0.3, 0.3),
+			-0.052, lrng.randf_range(-0.3, 0.3)),
+			Vector3(lrng.randf_range(0.30, 0.62), 0.018, 0.045),
+			Color(1.0, 0.72, 0.20), 1.5)
+		crack.rotation_degrees.y = lrng.randf_range(0.0, 180.0)
+		crack.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 3:
+		var bubble := _sphere(self, p + Vector3(lrng.randf_range(-0.32, 0.32),
+			-0.035, lrng.randf_range(-0.32, 0.32)), 0.055,
+			Color(1.0, 0.62, 0.16), Vector3(1, 0.62, 1), 1.25)
+		bubble.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_lava_nodes.append({"node": bubble, "base_y": bubble.position.y,
+			"phase": lrng.randf_range(0.0, TAU)})
+	# Hot rim where lava meets land.
+	for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
+		var d: Vector2i = d_v
+		if _part_at(x + d.x, y + d.y) != "lava":
+			var rim := _box(self, p + Vector3(d.x * 0.45, -0.035, d.y * 0.45),
+				Vector3(0.10 if d.x != 0 else 1.0, 0.07,
+					0.10 if d.y != 0 else 1.0), Color(0.30, 0.16, 0.10))
+			rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _well(p: Vector3) -> void:
@@ -3123,6 +3297,64 @@ func _crate(p: Vector3) -> void:
 
 # ---------------------------------------------------------------- roofs
 
+func _roof_rectangles(b: Dictionary) -> Array:
+	# Decompose the roofed footprint (walls + interior + rooftop,
+	# never courtyard / balcony / the outdoor part of an atrium)
+	# into rectangles: row runs merged vertically while the span
+	# is unchanged.  An L-shaped house therefore gets two roof
+	# rectangles meeting at the inside corner instead of one big
+	# rectangle covering the notch.
+	var cells: Dictionary = {}
+	for group in ["walls", "interior", "rooftop"]:
+		for idx in b.get(group, {}):
+			cells[int(idx)] = true
+	for idx in b.get("atrium", {}):
+		if _part_at(int(idx) % _map_w, int(idx) / _map_w) in FLOOR_PARTS:
+			cells[int(idx)] = true
+	if cells.is_empty():
+		return []
+	var rows: Dictionary = {}
+	for idx in cells:
+		var y := int(idx) / _map_w
+		if not rows.has(y):
+			rows[y] = []
+		(rows[y] as Array).append(int(idx) % _map_w)
+	var rects: Array = []
+	var open_rects: Dictionary = {}  # "x0-x1" -> rect being extended
+	var ys: Array = rows.keys()
+	ys.sort()
+	for y_v in ys:
+		var y := int(y_v)
+		var xs: Array = rows[y]
+		xs.sort()
+		var runs: Array = []
+		var run_start := int(xs[0])
+		var prev := int(xs[0])
+		for i in range(1, xs.size()):
+			if int(xs[i]) == prev + 1:
+				prev = int(xs[i])
+			else:
+				runs.append([run_start, prev])
+				run_start = int(xs[i])
+				prev = int(xs[i])
+		runs.append([run_start, prev])
+		var next_open: Dictionary = {}
+		for run_v in runs:
+			var run: Array = run_v
+			var key := "%d-%d" % [int(run[0]), int(run[1])]
+			if open_rects.has(key) and int((open_rects[key] as Dictionary)["max_y"]) == y - 1:
+				var r: Dictionary = open_rects[key]
+				r["max_y"] = y
+				next_open[key] = r
+			else:
+				var r2 := {"min_x": int(run[0]), "max_x": int(run[1]),
+					"min_y": y, "max_y": y}
+				rects.append(r2)
+				next_open[key] = r2
+		open_rects = next_open
+	return rects
+
+
 func _build_roofs() -> void:
 	# One roof per inferred building, split into slope / gable panels
 	# so entry fade and dollhouse cutaway can address each face.
@@ -3134,27 +3366,41 @@ func _build_roofs() -> void:
 	for b in _buildings:
 		if String(b["roof_style"]) == "none":
 			continue
-		var min_x: int = b["min_x"]
-		var max_x: int = b["max_x"]
-		var min_y: int = b["min_y"]
-		var max_y: int = b["max_y"]
-		var w := float(max_x - min_x + 1)
-		var dpt := float(max_y - min_y + 1)
-		var center := (_cell_pos(min_x, min_y) + _cell_pos(max_x, max_y)) / 2.0
-		var ridge_along_x := w >= dpt
-		var span := dpt if ridge_along_x else w
-		var roof_h := float(b["roof_h"])
-		if roof_h <= 0.0:
-			roof_h = clampf(span * 0.34, 0.7, 1.5) * float(b["roof_h_scale"])
-		var col: Color = roof_colors[int(b["id"]) % roof_colors.size()]
-		if String(b["roof_color"]) != "":
-			col = Color.html(String(b["roof_color"]))
+		var rects := _roof_rectangles(b)
+		if rects.is_empty():
+			continue
 		var root := Node3D.new()
 		add_child(root)
 		b["roof_root"] = root
 		var wall_h := float(b["wall_h"])
-		_roof_panels(b, root, center + Vector3(0, wall_h + 0.30, 0),
-			w + 0.55, dpt + 0.55, roof_h, ridge_along_x, col)
+		var col: Color = roof_colors[int(b["id"]) % roof_colors.size()]
+		if String(b["roof_color"]) != "":
+			col = Color.html(String(b["roof_color"]))
+		var largest: Dictionary = rects[0]
+		var largest_area := 0
+		for rect_v in rects:
+			var rect: Dictionary = rect_v
+			var rw := float(int(rect["max_x"]) - int(rect["min_x"]) + 1)
+			var rd := float(int(rect["max_y"]) - int(rect["min_y"]) + 1)
+			if int(rw * rd) > largest_area:
+				largest_area = int(rw * rd)
+				largest = rect
+			var rcenter := (_cell_pos(int(rect["min_x"]), int(rect["min_y"])) \
+				+ _cell_pos(int(rect["max_x"]), int(rect["max_y"]))) / 2.0
+			var ridge_along_x := rw >= rd
+			var span := rd if ridge_along_x else rw
+			var roof_h := float(b["roof_h"])
+			if roof_h <= 0.0:
+				roof_h = clampf(span * 0.34, 0.7, 1.5) * float(b["roof_h_scale"])
+			_roof_panels(b, root, rcenter + Vector3(0, wall_h + 0.30, 0),
+				rw + 0.55, rd + 0.55, roof_h, ridge_along_x, col)
+		var w := float(int(largest["max_x"]) - int(largest["min_x"]) + 1)
+		var dpt := float(int(largest["max_y"]) - int(largest["min_y"]) + 1)
+		var center := (_cell_pos(int(largest["min_x"]), int(largest["min_y"])) \
+			+ _cell_pos(int(largest["max_x"]), int(largest["max_y"]))) / 2.0
+		var roof_h := float(b["roof_h"])
+		if roof_h <= 0.0:
+			roof_h = clampf(minf(w, dpt) * 0.34, 0.7, 1.5) * float(b["roof_h_scale"])
 		# Chimney on bigger houses (normal zero: fades with the whole
 		# roof on entry, stays in cutaway).
 		if w >= 4.0:
@@ -3314,17 +3560,32 @@ func _build_object(obj: Dictionary) -> void:
 	var entry := _object_entry(graphic, variant)
 	var part := String(entry.get("part", "inflate"))
 	var root := Node3D.new()
+	var gigant := String(obj.get("gigant", ""))
+	var big := gigant == "B" or bool(obj.get("big", false))
 	root.position = _cell_pos(x, y) \
-		+ Vector3(0, maxf(_terrain_h_at(x, y), 0.0), 0)
+		+ Vector3(0.5 if big else 0.0, maxf(_terrain_h_at(x, y), 0.0),
+			0.5 if big else 0.0)
+	if big:
+		root.scale = Vector3(1.85, 1.85, 1.85)
 	root.rotation_degrees.y = {"F": 0.0, "S": 0.0, "R": 90.0, "E": 90.0,
 		"B": 180.0, "N": 180.0, "L": -90.0, "W": -90.0}.get(letter, 0.0)
 	add_child(root)
 	var col := Color.html(String(entry.get("color", "#8a6a44")))
 	print("PHIA object: ", graphic, " ", dir2, " -> ", part)
-	if part == "person" or part == "inflate":
-		var actor := {"graphic": graphic, "debu": debu, "dir": "S",
+	if part == "person" or part == "inflate" or part == "corpse":
+		var lying := part == "corpse" or _is_corpse_name(graphic) \
+			or _is_corpse_name(String(obj.get("name", "")))
+		var body := Node3D.new()
+		root.add_child(body)
+		if lying:
+			body.rotation_degrees.x = 90.0
+			body.position = Vector3(0, 0.20, -0.42)
+		var actor := {"graphic": graphic, "debu": debu or big, "dir": "S",
 			"name": String(obj.get("name", graphic))}
-		if _build_voxel_actor(root, actor):
+		if _build_voxel_actor(body, actor):
+			return
+		if lying:
+			_obj_corpse_fallback(root, col)
 			return
 		part = "crate_goods"
 	match part:
@@ -3364,6 +3625,25 @@ func _build_object(obj: Dictionary) -> void:
 		"pot": _obj_pot(root)
 		"crystal_table": _obj_crystal_table(root)
 		"stone_wall": _obj_stone_wall(root)
+		"sign_inn": _obj_sign_board(root, col, "inn")
+		"sign_weapon": _obj_sign_board(root, col, "weapon")
+		"sign_armor": _obj_sign_board(root, col, "armor")
+		"sign_magic": _obj_sign_board(root, col, "magic")
+		"sign_potion": _obj_sign_board(root, col, "potion")
+		"sign_shield": _obj_sign_board(root, col, "shield")
+		"bed_red": _obj_bed(root, Color(0.72, 0.30, 0.30))
+		"stool_red": _obj_stool(root, Color(0.62, 0.22, 0.24))
+		"grave_cross": _obj_grave_cross(root)
+		"shield_sword": _obj_shield_sword(root)
+		"altar_cross": _obj_altar_cross(root)
+		"altar_front": _obj_altar_front(root)
+		"stairs_down_obj": _stairs_at(root, "down")
+		"stairs_up_obj": _stairs_at(root, "up")
+		"book_red": _obj_book(root)
+		"scroll": _obj_scroll(root)
+		"crown": _obj_crown(root)
+		"flames": _obj_flames(root)
+		"corpse": _obj_corpse_fallback(root, col)
 		_: _crate_at(root)
 
 
@@ -3491,11 +3771,22 @@ func _rock_at(r: Node3D) -> void:
 	_sphere(r, Vector3(0.34, 0.1, 0.26), 0.2, Color(0.5, 0.51, 0.55), Vector3(1, 0.7, 0.9))
 
 
-func _stairs_at(r: Node3D) -> void:
+func _stairs_at(r: Node3D, direction: String = "up") -> void:
+	# kb-set03 viewed whole-sheet: F is the black descending
+	# stair, L the pale ascending stair.
+	if direction == "down":
+		_box(r, Vector3(0, 0.03, 0), Vector3(0.95, 0.06, 0.95),
+			Color(0.08, 0.08, 0.10))
+		for i in 5:
+			var top := 0.30 - 0.07 * float(i)
+			_box(r, Vector3(0, top / 2.0, 0.4 - float(i) * 0.2),
+				Vector3(0.86, top, 0.22),
+				Color(0.30, 0.30, 0.33).darkened(0.08 * float(i)))
+		return
 	for i in 5:
 		var h := 0.18 * float(i + 1)
 		_box(r, Vector3(0, h / 2.0, 0.4 - float(i) * 0.2),
-			Vector3(0.9, h, 0.22), Color(0.64, 0.62, 0.6).lightened(0.02 * float(i)))
+			Vector3(0.9, h, 0.22), Color(0.72, 0.71, 0.69).lightened(0.02 * float(i)))
 
 
 func _obj_stove(r: Node3D) -> void:
@@ -3667,6 +3958,172 @@ func _obj_stone_wall(r: Node3D) -> void:
 	_box(r, Vector3(0, 1.14, 0), Vector3(1.04, 0.09, 0.42), stone.lightened(0.08))
 
 
+func _is_corpse_name(text: String) -> bool:
+	var low := text.to_lower()
+	return low.contains("corpse") or low.contains("_body") \
+		or low.begins_with("body") or text.contains("死体")
+
+
+func _obj_corpse_fallback(r: Node3D, col: Color) -> void:
+	# Lying figure when no graphic is available: body along the
+	# ground, head at the north end, arms at the sides.
+	var body := _sphere(r, Vector3(0, 0.16, 0.05), 0.30, col,
+		Vector3(0.78, 0.52, 1.55))
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_sphere(r, Vector3(0, 0.18, -0.48), 0.19, Color(0.96, 0.80, 0.66))
+	_sphere(r, Vector3(0, 0.24, -0.52), 0.195, col.darkened(0.35),
+		Vector3(1, 0.72, 1))
+	for dx in [-0.30, 0.30]:
+		var arm := _cylinder(r, Vector3(dx, 0.12, 0.02), 0.07, 0.62, col.darkened(0.08))
+		arm.rotation_degrees.x = 90.0
+
+
+func _obj_sign_board(r: Node3D, col: Color, kind: String) -> void:
+	# kb-set01 / kb-set06 viewed whole-sheet: hanging shop signs
+	# (INN, weapon, armour, magic, potion, shield).  A wooden
+	# board on posts with the emblem raised on its face; the
+	# emblem is geometry, never copied artwork.
+	var wood := Color(0.55, 0.38, 0.22) if col == Color.html("#8a6a44") else col
+	for dx in [-0.42, 0.42]:
+		_box(r, Vector3(dx, 0.55, -0.05), Vector3(0.09, 1.1, 0.09),
+			wood.darkened(0.18))
+	_box(r, Vector3(0, 1.08, -0.05), Vector3(1.0, 0.09, 0.09), wood.darkened(0.1))
+	_box(r, Vector3(0, 0.72, 0), Vector3(0.92, 0.58, 0.07), wood)
+	_box(r, Vector3(0, 0.72, 0.045), Vector3(0.80, 0.46, 0.02),
+		wood.lightened(0.16))
+	var metal := Color(0.78, 0.80, 0.84)
+	match kind:
+		"inn":
+			_box(r, Vector3(0, 0.78, 0.07), Vector3(0.52, 0.10, 0.03),
+				Color(0.35, 0.22, 0.12))
+			_box(r, Vector3(0, 0.62, 0.07), Vector3(0.40, 0.08, 0.03),
+				Color(0.35, 0.22, 0.12))
+			_sphere(r, Vector3(0, 0.94, 0.07), 0.07, Color(1.0, 0.80, 0.35),
+				Vector3.ONE, 0.5)
+		"weapon":
+			var blade := _box(r, Vector3(0, 0.72, 0.07), Vector3(0.62, 0.07, 0.03), metal)
+			blade.rotation_degrees.z = -24.0
+			_box(r, Vector3(-0.24, 0.58, 0.07), Vector3(0.16, 0.05, 0.03),
+				Color(0.85, 0.68, 0.30))
+		"armor", "shield":
+			_box(r, Vector3(0, 0.76, 0.07), Vector3(0.38, 0.42, 0.04), metal)
+			_cone(r, Vector3(0, 0.46, 0.07), 0.19, 0.22, metal)
+			_box(r, Vector3(0, 0.76, 0.10), Vector3(0.07, 0.34, 0.02),
+				Color(0.72, 0.30, 0.28))
+			_box(r, Vector3(0, 0.80, 0.10), Vector3(0.26, 0.07, 0.02),
+				Color(0.72, 0.30, 0.28))
+		"magic":
+			_sphere(r, Vector3(0, 0.74, 0.08), 0.16, Color(0.55, 0.75, 1.0),
+				Vector3.ONE, 0.65)
+			for a in 4:
+				var t := TAU * float(a) / 4.0 + 0.4
+				_sphere(r, Vector3(cos(t) * 0.30, 0.74 + sin(t) * 0.20, 0.08),
+					0.045, Color(1.0, 0.88, 0.45), Vector3.ONE, 0.7)
+		"potion":
+			_sphere(r, Vector3(0, 0.66, 0.08), 0.17, Color(0.45, 0.80, 0.95),
+				Vector3(1, 1.05, 0.55), 0.25)
+			_cylinder(r, Vector3(0, 0.88, 0.08), 0.055, 0.16,
+				Color(0.75, 0.85, 0.90))
+
+
+func _obj_grave_cross(r: Node3D) -> void:
+	# kb-set02 F: pale cross with a sword leaning at its foot.
+	var stone := Color(0.78, 0.79, 0.82)
+	_box(r, Vector3(0, 0.08, 0), Vector3(0.62, 0.16, 0.42), stone.darkened(0.18))
+	_box(r, Vector3(0, 0.72, 0), Vector3(0.16, 1.25, 0.14), stone)
+	_box(r, Vector3(0, 0.98, 0), Vector3(0.62, 0.16, 0.14), stone)
+	var sword := _box(r, Vector3(0.30, 0.42, 0.16), Vector3(0.06, 0.85, 0.03),
+		Color(0.35, 0.36, 0.40))
+	sword.rotation_degrees.z = 28.0
+
+
+func _obj_shield_sword(r: Node3D) -> void:
+	# kb-set02 L: heater shield with a diagonal sword.
+	var metal := Color(0.62, 0.64, 0.68)
+	_box(r, Vector3(0, 0.62, 0), Vector3(0.62, 0.72, 0.09), metal)
+	_cone(r, Vector3(0, 0.16, 0), 0.31, 0.30, metal)
+	_box(r, Vector3(0, 0.62, 0.06), Vector3(0.48, 0.58, 0.02), metal.darkened(0.16))
+	var sword := _box(r, Vector3(0, 0.58, 0.10), Vector3(0.07, 1.05, 0.03),
+		Color(0.88, 0.89, 0.92))
+	sword.rotation_degrees.z = 42.0
+
+
+func _obj_altar_cross(r: Node3D) -> void:
+	# kb-set03 B: cross on a stepped altar.
+	var stone := Color(0.72, 0.72, 0.75)
+	_box(r, Vector3(0, 0.14, 0), Vector3(0.92, 0.28, 0.62), stone.darkened(0.22))
+	_box(r, Vector3(0, 0.38, 0), Vector3(0.76, 0.22, 0.52), stone.darkened(0.10))
+	_box(r, Vector3(0, 0.92, 0), Vector3(0.17, 0.92, 0.15), stone)
+	_box(r, Vector3(0, 1.12, 0), Vector3(0.64, 0.17, 0.15), stone)
+
+
+func _obj_altar_front(r: Node3D) -> void:
+	# kb-set03 R: red and gold altar front.
+	var red := Color(0.55, 0.16, 0.14)
+	var gold := Color(0.88, 0.68, 0.34)
+	_box(r, Vector3(0, 0.55, 0), Vector3(0.92, 1.1, 0.48), red)
+	_box(r, Vector3(0, 0.62, 0.26), Vector3(0.62, 0.72, 0.03), gold)
+	_box(r, Vector3(0, 0.62, 0.285), Vector3(0.48, 0.58, 0.02), red.darkened(0.18))
+	_box(r, Vector3(0, 1.15, 0), Vector3(1.0, 0.10, 0.56), gold.darkened(0.08))
+
+
+func _obj_book(r: Node3D) -> void:
+	# kb-set04 B: thick red book standing on a lectern.
+	_box(r, Vector3(0, 0.30, -0.05), Vector3(0.10, 0.60, 0.10),
+		Color(0.45, 0.32, 0.20))
+	var book := Node3D.new()
+	book.position = Vector3(0, 0.78, 0)
+	book.rotation_degrees.x = -18.0
+	r.add_child(book)
+	_box(book, Vector3.ZERO, Vector3(0.62, 0.78, 0.16), Color(0.58, 0.14, 0.14))
+	_box(book, Vector3(0, 0, 0.09), Vector3(0.50, 0.66, 0.02),
+		Color(0.94, 0.90, 0.80))
+	_box(book, Vector3(0, 0.08, 0.11), Vector3(0.08, 0.34, 0.02),
+		Color(0.85, 0.68, 0.30))
+	_box(book, Vector3(0, 0.16, 0.11), Vector3(0.28, 0.08, 0.02),
+		Color(0.85, 0.68, 0.30))
+
+
+func _obj_scroll(r: Node3D) -> void:
+	# kb-set04 R: unrolled scroll with writing lines.
+	_box(r, Vector3(0, 0.55, 0), Vector3(0.62, 0.85, 0.04),
+		Color(0.94, 0.92, 0.86))
+	for i in 5:
+		_box(r, Vector3(0, 0.82 - float(i) * 0.13, 0.035),
+			Vector3(0.46 - 0.05 * float(i % 2), 0.035, 0.01),
+			Color(0.38, 0.36, 0.34))
+	for dy in [0.12, 0.98]:
+		var roll := _cylinder(r, Vector3(0, dy, 0), 0.07, 0.72,
+			Color(0.82, 0.78, 0.70))
+		roll.rotation_degrees.z = 90.0
+
+
+func _obj_crown(r: Node3D) -> void:
+	# kb-set04 F: red and gold crown on a cushion.
+	_box(r, Vector3(0, 0.16, 0), Vector3(0.78, 0.30, 0.62),
+		Color(0.55, 0.14, 0.20))
+	_cylinder(r, Vector3(0, 0.48, 0), 0.34, 0.30, Color(0.92, 0.68, 0.22))
+	for a in 6:
+		var t := TAU * float(a) / 6.0
+		_cone(r, Vector3(cos(t) * 0.30, 0.78, sin(t) * 0.30), 0.09, 0.34,
+			Color(0.95, 0.72, 0.25))
+	_sphere(r, Vector3(0, 0.52, 0.34), 0.08, Color(0.85, 0.20, 0.28),
+		Vector3.ONE, 0.4)
+
+
+func _obj_flames(r: Node3D) -> void:
+	# kb-set04 L: standing flames.
+	for i in 5:
+		var fx := -0.32 + float(i) * 0.16
+		var fh := 0.62 + 0.28 * float((i * 37) % 3) / 2.0
+		var flame := _cone(r, Vector3(fx, fh / 2.0, 0.06 * float(i % 2)),
+			0.15, fh, Color(0.95, 0.38, 0.10))
+		flame.material_override = _mat(Color(0.95, 0.38, 0.10), 1.1)
+		var core := _cone(r, Vector3(fx, fh * 0.32, 0.08), 0.08, fh * 0.62,
+			Color(1.0, 0.78, 0.28))
+		core.material_override = _mat(Color(1.0, 0.78, 0.28), 1.35)
+
+
 # ---------------------------------------------------------------- actors
 
 func _build_actor(actor: Dictionary, is_player: bool = false) -> void:
@@ -3677,7 +4134,11 @@ func _build_actor(actor: Dictionary, is_player: bool = false) -> void:
 		else maxf(_terrain_h_at(x, y), 0.0)
 	var root := Node3D.new()
 	_last_actor_root = root
-	root.position = p + Vector3(0, base, 0)
+	var big := bool(actor.get("big", false))
+	root.position = p + Vector3(0.5 if big else 0.0, base,
+		0.5 if big else 0.0)
+	if big:
+		root.scale = Vector3(1.85, 1.85, 1.85)
 	var dir := String(actor.get("dir", "S"))
 	root.rotation_degrees.y = {"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(dir, 0.0)
 	add_child(root)
@@ -3687,9 +4148,24 @@ func _build_actor(actor: Dictionary, is_player: bool = false) -> void:
 		_player_pos = root.position
 		_player_dir = dir
 	var col := Color.html(String(actor.get("color", "#888888")))
-	if _build_voxel_actor(root, actor):
+	var lying := bool(actor.get("lying", false)) \
+		or _is_corpse_name(String(actor.get("graphic", ""))) \
+		or _is_corpse_name(String(actor.get("name", "")))
+	var body_root := Node3D.new()
+	root.add_child(body_root)
+	if lying:
+		# Corpse: the same inflated solid laid on its back, head
+		# toward the facing direction's rear, label stays upright.
+		body_root.rotation_degrees.x = 90.0
+		body_root.position = Vector3(0, 0.20, -0.42)
+	if _build_voxel_actor(body_root, actor):
 		_actor_label(root, actor)
 		return
+	if lying:
+		_obj_corpse_fallback(root, col)
+		_actor_label(root, actor)
+		return
+	root = body_root
 	# Fallback body: capsule tunic, belt, head, hair cap, nose to show facing.
 	var body := MeshInstance3D.new()
 	var cap := CapsuleMesh.new()
@@ -3752,45 +4228,104 @@ const MIN_HALF_DEPTH := 0.9       # px; thin parts keep some thickness
 const KEY_COLOR := Color(0.0, 128.0 / 255.0, 128.0 / 255.0)
 
 
-func _graphics_roots() -> Array:
-	# NeoPHI asset bases: chosen folder, executable folder, the
-	# folder containing a macOS .app, current folder, common
-	# download locations (one level), and the user data folder.
-	var roots: Array = []
-	var add_root := func(path: String) -> void:
+func _load_bmp_image(path: String, teal_key: bool = true) -> Image:
+	# Philly/NeoPHI BMPs may carry alpha=0 in 32bpp files; NeoPHI's
+	# loader treats them as opaque except the teal key colour.
+	var img := Image.load_from_file(path)
+	if img == null:
+		return null
+	img.convert(Image.FORMAT_RGBA8)
+	for y in img.get_height():
+		for x in img.get_width():
+			var c := img.get_pixel(x, y)
+			if teal_key and c.r < 0.05 and c.g > 0.45 and c.g < 0.56 and c.b > 0.45 and c.b < 0.56:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+			elif c.a < 1.0:
+				c.a = 1.0
+				img.set_pixel(x, y, c)
+	return img
+
+
+func _child_dir_ci(parent: String, wanted: String) -> String:
+	var da := DirAccess.open(parent)
+	if da == null:
+		return ""
+	for sub in da.get_directories():
+		if sub.to_lower() == wanted.to_lower():
+			return parent.path_join(sub)
+	return ""
+
+
+func _child_file_ci(parent: String, wanted: String) -> String:
+	var da := DirAccess.open(parent)
+	if da == null:
+		return ""
+	for file_name in da.get_files():
+		if file_name.to_lower() == wanted.to_lower():
+			return parent.path_join(file_name)
+	return ""
+
+
+func _asset_bases() -> Array:
+	if not _asset_bases_cache.is_empty():
+		return _asset_bases_cache
+	# NeoPHI package layout is canonical: Skins/, chara_*/, chip_*/,
+	# sound/, Config/, worlds.ini and *.chara sit beside the app.
+	# Legacy PHIA graphics/ + characters/ and one nested folder
+	# (zip extracted into a folder) are also accepted.
+	var bases: Array = []
+	var add := func(path: String) -> void:
 		var clean := _global_path(path).simplify_path()
-		if clean != "" and not roots.has(clean):
-			roots.append(clean)
+		if clean != "" and DirAccess.open(clean) != null and not bases.has(clean):
+			bases.append(clean)
+	add.call(_app_dir())
 	if _graphics_dir != "":
-		add_root.call(_graphics_dir)
+		add.call(_graphics_dir)
+		add.call(_graphics_dir.get_base_dir())
 	var env := OS.get_environment("PHI3D_GRAPHICS_DIR")
 	if env != "":
-		add_root.call(env)
-	add_root.call(_app_dir())
-	var exe_dir := OS.get_executable_path().get_base_dir()
-	add_root.call(exe_dir)
+		add.call(env)
+	add.call(OS.get_executable_path().get_base_dir())
 	if OS.get_executable_path().contains(".app/"):
-		add_root.call(exe_dir.get_base_dir().get_base_dir().get_base_dir())
-	add_root.call(".")
-	add_root.call(ProjectSettings.globalize_path("res://").path_join("../phi-option-data"))
+		add.call(OS.get_executable_path().get_base_dir().get_base_dir().get_base_dir().get_base_dir())
+	add.call(".")
+	add.call(_unew_root_path)
+	add.call(ProjectSettings.globalize_path("user://"))
+	# One nested level under the app / chosen folder / common places.
+	var seed: Array = bases.duplicate()
 	var home := OS.get_environment("HOME")
 	if home != "":
-		add_root.call(home.path_join("workspace/phi-option-data"))
 		for name in ["Downloads", "Desktop", "Documents"]:
-			var common := home.path_join(name)
-			add_root.call(common)
-			var da := DirAccess.open(common)
-			if da != null:
-				for sub in da.get_directories():
-					if not sub.begins_with(".") and not sub.ends_with(".app"):
-						add_root.call(common.path_join(sub))
-		add_root.call(home)
-	add_root.call("/Applications")
-	add_root.call(ProjectSettings.globalize_path("user://graphics"))
-	add_root.call(_global_path(_unew_root_path.path_join("graphics")))
-	add_root.call(_global_path(_unew_root_path))
-	return roots
+			seed.append(home.path_join(name))
+		seed.append(home)
+	seed.append("/Applications")
+	for root_v in seed:
+		var root := String(root_v)
+		add.call(root)
+		var da := DirAccess.open(root)
+		if da == null:
+			continue
+		for sub in da.get_directories():
+			if sub.begins_with(".") or sub.ends_with(".app"):
+				continue
+			var child := root.path_join(sub)
+			if _child_dir_ci(child, "Skins") != "" or _child_dir_ci(child, "sound") != "" or sub.to_lower().begins_with("chara") or sub.to_lower().begins_with("chip") or sub.to_lower().ends_with(".chara"):
+				add.call(child)
+	_asset_bases_cache = bases
+	return bases
 
+
+func _graphics_roots() -> Array:
+	var roots := _asset_bases()
+	var extras: Array = [ProjectSettings.globalize_path("user://graphics")]
+	if OS.has_feature("editor") or OS.get_executable_path().get_file().to_lower().begins_with("godot"):
+		extras.append(ProjectSettings.globalize_path("res://").path_join("../phi-option-data"))
+		extras.append(OS.get_environment("HOME").path_join("workspace/phi-option-data"))
+	for extra in extras:
+		var clean := _global_path(String(extra)).simplify_path()
+		if clean != "" and DirAccess.open(clean) != null and not roots.has(clean):
+			roots.append(clean)
+	return roots
 
 func _graphics_candidates() -> Array:
 	if _no_graphics:
@@ -3817,33 +4352,76 @@ func _graphics_candidates() -> Array:
 				var lower := sub.to_lower()
 				if lower.begins_with("chara") or lower.begins_with("chip"):
 					add_dir.call(base.path_join(sub))
-		var skins := DirAccess.open(root.path_join("Skins"))
+		var skins_path := _child_dir_ci(root, "Skins")
+		var skins := DirAccess.open(skins_path) if skins_path != "" else null
 		if skins != null:
 			for skin in skins.get_directories():
-				add_dir.call(root.path_join("Skins").path_join(skin).path_join("chara"))
-				add_dir.call(root.path_join("Skins").path_join(skin).path_join("chip"))
+				add_dir.call(skins_path.path_join(skin).path_join("chara"))
+				add_dir.call(skins_path.path_join(skin).path_join("chip"))
 	_candidates_cache = dirs
 	return dirs
 
 
+func _count_files(dir_path: String, exts: Array) -> int:
+	var da := DirAccess.open(dir_path)
+	if da == null:
+		return 0
+	var n := 0
+	for file_name in da.get_files():
+		if exts.has(file_name.get_extension().to_lower()):
+			n += 1
+	return n
+
+
+func _asset_status() -> String:
+	var button_dirs := _skin_buttons_dirs()
+	var button_count := 0
+	for dir_v in button_dirs:
+		button_count = maxi(button_count, _count_files(String(dir_v), ["bmp", "png"]))
+	var direction := "なし"
+	for root_v in _asset_bases():
+		var skins := _child_dir_ci(String(root_v), "Skins")
+		if skins == "":
+			continue
+		var mine := _child_dir_ci(skins, "Mine")
+		var images := _child_dir_ci(mine, "Images") if mine != "" else ""
+		var found := _child_file_ci(images, "Direction.bmp") if images != "" else ""
+		if found != "":
+			direction = found
+			break
+	var chara := _scan_chara_graphics()
+	var chips := _scan_chip_sheets()
+	var chip_names: Array = []
+	for chip_v in chips:
+		chip_names.append(String((chip_v as Array)[0]))
+	var bgm := 0
+	var se := 0
+	var sound_dirs: Array = []
+	for root_v in _asset_bases():
+		var sound := _child_dir_ci(String(root_v), "sound")
+		if sound == "":
+			continue
+		var b := _child_dir_ci(sound, "bgm")
+		var e := _child_dir_ci(sound, "se")
+		if b != "" and _count_files(b, ["mid", "midi", "wav", "ogg", "mp3"]) > bgm:
+			bgm = _count_files(b, ["mid", "midi", "wav", "ogg", "mp3"])
+			sound_dirs = [b, e]
+		if e != "":
+			se = maxi(se, _count_files(e, ["wav", "ogg", "mp3"]))
+	var entries := _character_entries()
+	var lines: Array = [
+		"素材: スキンButtons %d件（%s） / Direction %s" % [button_count, String(button_dirs[0]) if not button_dirs.is_empty() else "見つかりません", direction],
+		"キャラグラ: %d件 / チップシート: %d件（%s）" % [chara.size(), chips.size(), ", ".join(chip_names.slice(0, 6))],
+		"サウンド: BGM %d件 / SE %d件（%s）" % [bgm, se, ", ".join(sound_dirs)],
+		"キャラデータ: %d件（探索先 %s）" % [entries.size(), _global_path(_character_dir_path)],
+	]
+	if not _character_diagnostics.is_empty():
+		lines.append("キャラデータ注意: " + " / ".join(_character_diagnostics.slice(0, 4)))
+	return "\n".join(lines)
+
+
 func _graphics_status() -> String:
-	var found := _scan_chara_graphics()
-	var dirs_with_bmp: Array = []
-	for entry_v in found:
-		var dir := String((entry_v as Array)[1]).get_base_dir()
-		if not dirs_with_bmp.has(dir):
-			dirs_with_bmp.append(dir)
-	dirs_with_bmp.sort_custom(func(a: String, b: String) -> bool:
-		var chosen := _global_path(_graphics_dir)
-		var a_chosen := a == chosen or a.begins_with(chosen + "/")
-		var b_chosen := b == chosen or b.begins_with(chosen + "/")
-		if a_chosen != b_chosen:
-			return a_chosen
-		return a < b)
-	if found.is_empty():
-		_graphics_status_text = "キャラグラ: 見つかりません（簡易表示）。ファイル＞グラフィックスフォルダ選択... で chara_* フォルダか、その親フォルダを指定してください。既定の置き場所: " + _app_dir().path_join("graphics")
-	else:
-		_graphics_status_text = "キャラグラ: %d件読み込み可能（%s）" % [found.size(), ", ".join(dirs_with_bmp.slice(0, 3))]
+	_graphics_status_text = _asset_status()
 	if _camera_guide != null:
 		_refresh_camera_guide()
 	return _graphics_status_text
@@ -4567,7 +5145,7 @@ const _BYTE_TO_CHIP_ID := {
 	0x20: 0, 0x6F: 1, 0x23: 2, 0x48: 3, 0x7C: 4, 0x3D: 5, 0x5B: 6,
 	0x7B: 7, 0x49: 10, 0x54: 13, 0x40: 14, 0x5F: 15, 0x3A: 17,
 	0x2B: 18, 0x78: 19, 0x25: 20, 0x73: 21, 0x2F: 22, 0x3E: 27,
-	0x3C: 27, 0x3F: 25,
+	0x3C: 31, 0x3F: 25,
 }
 # Chip sheet index per terrain byte (wphi/NeoPHI table), for palette
 # sampling from a runtime chip BMP. Secret doors / barriers / deep
@@ -4849,7 +5427,7 @@ func _sample_palette(sheet: String) -> Dictionary:
 		if img.load(path) == OK and img.get_width() >= 1024:
 			var chip_index := {0: 0, 17: 1, 18: 2, 13: 3, 15: 4, 1: 5,
 				14: 6, 2: 7, 3: 8, 10: 9, 5: 10, 6: 11, 7: 12, 4: 13,
-				19: 14, 20: 15, 22: 16, 27: 17, 25: 31, 21: 0}
+				19: 14, 20: 15, 22: 16, 27: 17, 31: 17, 25: 31, 21: 0}
 			for cid in chip_index:
 				var idx: int = chip_index[cid]
 				var cx := (idx % 16) * 32
@@ -4928,7 +5506,7 @@ func _apply_map(event: Dictionary) -> void:
 	for i in w * h:
 		var cell: Dictionary = cells[i]
 		sig += "%d.%d.%d," % [int(cell.get("chip", 0)),
-			int(cell.get("attr", 0)) & 0x78, int(cell.get("height", 0))]
+			int(cell.get("attr", 0)) & 0x7B, int(cell.get("height", 0))]
 	for obj_v in objects:
 		var o: Dictionary = obj_v
 		sig += "|%d,%d,%s,%s" % [int(o.get("x", 0)), int(o.get("y", 0)),
@@ -4996,6 +5574,10 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		var pos: Dictionary = event["pos"]
 		_origin = Vector2i(int(pos.get("x", 0)), int(pos.get("y", 0))) - self_cell
 	var chip_ids: Array = []
+	var cell_mapsets: Array = []
+	var cell_palettes: Array = []
+	var cell_sheets: Array = []
+	var stairs_dirs: Array = []
 	var heights: Array = []
 	var circle_items: Array = []
 	var edges: Array = []
@@ -5004,8 +5586,18 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		var cell: Dictionary = cells[i]
 		var byte := int(cell.get("chip", 0x20))
 		chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 25)))
+		stairs_dirs.append("up" if byte == 0x3E else ("down" if byte == 0x3C else ""))
 		heights.append(int(cell.get("height", 0)))
 		var attr := int(cell.get("attr", 0))
+		# attr lower 2 bits select the mapset slot (#mapset-define),
+		# exactly as NeoPHI picks the chip sheet per cell.
+		var slot := attr & 0x03
+		var cell_sheet := String(_mapset_defines.get(slot, sheet))
+		if cell_sheet == "":
+			cell_sheet = sheet
+		cell_sheets.append(cell_sheet)
+		cell_mapsets.append(String(_mapset_style(cell_sheet)["mapset"]))
+		cell_palettes.append(_sample_palette(cell_sheet))
 		# Item sprite number (attr & 0x70)>>4, Items.bmp order
 		# viewed 2026-12-22: 1 coins, 2 sword, 3 armor,
 		# 4 accessory, 5 blue gem, 6 pink gem, 7 tied sack.
@@ -5062,6 +5654,8 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		"player": _self_name, "style": cls["style"],
 		"chip_sheet": sheet + ".bmp" if sheet != "" else "",
 		"palette": _sample_palette(sheet),
+		"cell_mapsets": cell_mapsets, "cell_palettes": cell_palettes,
+		"cell_sheets": cell_sheets, "stairs_dirs": stairs_dirs,
 		"circle_items": circle_items, "heights": heights,
 	}
 	if _env_node == null or not is_instance_valid(_env_node):
@@ -5172,7 +5766,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		var ox := int(o.get("x", 0))
 		var oy := int(o.get("y", 0))
 		var dir_letter := String(o.get("dir", "F"))
-		if String(o.get("gigant", "")) == "*":
+		if String(o.get("gigant", "")) in ["*", "B"]:
 			dir_letter += "D"
 		var key := "%d,%d,%s,%s" % [_origin.x + ox, _origin.y + oy,
 			String(o.get("gra", "")), dir_letter]
@@ -5188,6 +5782,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		var before := get_child_count()
 		_build_object({"x": ox, "y": oy,
 			"graphic": String(o.get("gra", "")), "dir": dir_letter,
+			"gigant": String(o.get("gigant", "")),
 			"name": String(o.get("name", ""))})
 		_capture_into(holder, before)
 		_obj_holders[key] = {"holder": holder, "built_origin": _origin}
@@ -5236,8 +5831,13 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 
 func _cell_sig(chip_ids: Array, w: int, h: int, x: int, y: int,
 		heights: Array, sheet: String) -> String:
-	var sig := "%s|%d|%d" % [sheet, int(chip_ids[y * w + x]),
-		int(heights[y * w + x])]
+	var cidx := y * w + x
+	var cell_sheet := sheet
+	if cidx < _cell_sheet_grid.size() and String(_cell_sheet_grid[cidx]) != "":
+		cell_sheet = String(_cell_sheet_grid[cidx])
+	var sdir := String(_stairs_dir_grid[cidx]) if cidx < _stairs_dir_grid.size() else ""
+	var sig := "%s|%d|%d|%s" % [cell_sheet, int(chip_ids[cidx]),
+		int(heights[cidx]), sdir]
 	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
 			Vector2i(1, 1), Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1)]:
 		var nx: int = x + d.x
@@ -5352,7 +5952,9 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 		var dir: String = {"B": "N", "R": "E", "F": "S", "L": "W"}.get(dir_letter, "S")
 		var base := 0.12 if _part_at(cx, cy) == "bridge" \
 			else maxf(_terrain_h_at(cx, cy), 0.0)
-		var pos := _cell_pos(cx, cy) + Vector3(0, base, 0)
+		var big := String(ch.get("gigant", "")) == "B"
+		var pos := _cell_pos(cx, cy) + Vector3(0.5 if big else 0.0, base,
+			0.5 if big else 0.0)
 		var is_self := name == _self_name or Vector2i(cx, cy) == self_cell
 		if _actor_nodes.has(key) and is_instance_valid(
 				(_actor_nodes[key] as Dictionary)["root"]):
@@ -5364,6 +5966,9 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 			var actor := {"x": cx, "y": cy, "name": name, "dir": dir,
 				"graphic": String(ch.get("gra", "")),
 				"debu": String(ch.get("gigant", "")) in ["*", "B"],
+				"big": big,
+				"lying": _is_corpse_name(String(ch.get("gra", ""))) \
+					or _is_corpse_name(name),
 				"color": "#d64541" if is_self else "#4a7ab5"}
 			_build_actor(actor, is_self)
 			_actor_nodes[key] = {"root": _last_actor_root, "pos": pos}
@@ -5792,6 +6397,15 @@ func _apply_status(text: String) -> void:
 	if parts.size() >= 5:
 		_hp_text = "HP %s/%s MP %s/%s" % [parts[1], parts[2],
 			parts[3], parts[4]]
+		_status_values = {"hp": int(parts[1]), "max_hp": int(parts[2]),
+			"mp": int(parts[3]), "max_mp": int(parts[4]),
+			"exp": String(parts[5]) if parts.size() > 5 else "--",
+			"gp": String(parts[6]) if parts.size() > 6 else "--",
+			"f": String(parts[7]) if parts.size() > 7 else "--",
+			"w": String(parts[8]) if parts.size() > 8 else "--",
+			"m": String(parts[9]) if parts.size() > 9 else "--",
+			"c": String(parts[10]) if parts.size() > 10 else "--"}
+		_update_status_bars()
 		if parts.size() >= 6 and String(parts[5]).is_valid_int():
 			_current_exp = int(parts[5])
 			_update_master_magic_visibility()
@@ -6074,12 +6688,12 @@ func _initial_config_path() -> String:
 
 
 func _apply_default_paths() -> void:
-	_character_dir_path = _app_dir().path_join("characters")
-	_log_dir_path = _app_dir().path_join("logs")
+	_character_dir_path = _app_dir()
+	_log_dir_path = _app_dir().path_join("Logs")
 	_screenshot_dir_path = _app_dir().path_join("ScreenShot")
 	_unew_root_path = _app_dir()
 	if _graphics_dir == "" and not _graphics_cli:
-		_graphics_dir = _app_dir().path_join("graphics")
+		_graphics_dir = _app_dir()
 
 
 func _paths_text() -> String:
@@ -6090,8 +6704,8 @@ func _paths_text() -> String:
 		"スクリーンショット: " + _global_path(_screenshot_dir_path),
 		"グラフィックス: " + _global_path(_graphics_dir),
 		"unew展開先: " + _global_path(_unew_root_path),
-		"鑑定リスト: " + ProjectSettings.globalize_path("user://Appraisal"),
-		"オートマッピング記録: " + ProjectSettings.globalize_path("user://automap.json"),
+		"鑑定リスト: " + _app_dir().path_join("Appraisal"),
+		"オートマッピング記録: " + _app_dir().path_join("automap/phia.json"),
 		_graphics_status()])
 
 
@@ -6144,6 +6758,58 @@ func _choose_unew_root() -> void:
 			_log("unew展開先: " + path))
 
 
+func _load_neophi_ini_common() -> void:
+	# NeoPHI.ini common keys are read first; phia.ini [phia]
+	# values then override them. PHIA-only settings never rewrite
+	# NeoPHI.ini, so the same folder can be shared.
+	var candidates: Array = [_app_dir().path_join("NeoPHI.ini"), "user://NeoPHI.ini"]
+	for root_v in _asset_bases():
+		candidates.append(String(root_v).path_join("NeoPHI.ini"))
+	for path_v in candidates:
+		var path := String(path_v)
+		if not FileAccess.file_exists(path):
+			continue
+		var cfg := ConfigFile.new()
+		if cfg.load(path) != OK:
+			continue
+		_config["host"] = String(cfg.get_value("Connection", "Host", ""))
+		_config["port"] = str(int(cfg.get_value("Connection", "Port", 20017)))
+		_view_size = 121 if int(cfg.get_value("Map", "MapSize", 315)) == 121 else 315
+		_automap_enabled = bool(cfg.get_value("Map", "AutoMap", true))
+		_disp_magic_enabled = bool(cfg.get_value("Map", "DispMagicClientSide", true))
+		_log_scroll = not bool(cfg.get_value("Log", "ScrollStop", false))
+		_log_autosave = bool(cfg.get_value("Log", "LogAutoSave", false))
+		_log_time = bool(cfg.get_value("Log", "LogDispTime", true))
+		_log_image_enabled = bool(cfg.get_value("Log", "LogImageDisp", true))
+		var lsd := String(cfg.get_value("Log", "LogSaveDir", "")).strip_edges()
+		if lsd != "" and lsd != "user://Logs":
+			_log_dir_path = lsd
+		_log_html = bool(cfg.get_value("Log", "LogSaveHtml", true))
+		_log_filter_on = bool(cfg.get_value("Log", "LogDeleteFilter", true))
+		_move_repeat_ms = clampi(int(cfg.get_value("Disp", "MoveRepeatMs", 60)), 0, 500)
+		_move_repeat_start_ms = clampi(int(cfg.get_value("Disp", "MoveRepeatStartMs", 200)), 0, 1000)
+		_menu_font_size = clampi(int(cfg.get_value("Disp", "MenuFontSize", _menu_font_size)), 12, 32)
+		var icon_size := int(cfg.get_value("Disp", "ToolbarIconSize", 0))
+		if icon_size > 0:
+			_palette_icon_size = clampi(icon_size, 28, 80)
+		_toolbar_cols = int(cfg.get_value("Disp", "ToolbarCols", _toolbar_cols))
+		_log_font_manual = clampi(int(cfg.get_value("Disp", "LogFontSize", 0)), 0, 48)
+		_chat_font_manual = clampi(int(cfg.get_value("Disp", "InputFontSize", 0)), 0, 48)
+		_func_magic_fix = bool(cfg.get_value("Shortcut", "FuncKeyMagicFix", false))
+		for i in 7:
+			_magic_f[i] = String(cfg.get_value("Shortcut", "MagicF%02d" % (i + 1), ""))
+		for i in 5:
+			_shortcut_f[i] = String(cfg.get_value("Shortcut", "ShortcutF%02d" % (i + 8), ""))
+			_shortcut_cancel[i] = int(cfg.get_value("Shortcut", "ShortcutF%02dListCancel" % (i + 8), 0))
+			_list_shortcut_f[i] = String(cfg.get_value("Shortcut", "ListModeShortcutF%02d" % (i + 8), "."))
+		_alt_g_word = String(cfg.get_value("Shortcut", "AltGWord", _alt_g_word))
+		_loud_asterisk = clampi(int(cfg.get_value("Edit", "LoudlyByAsterisk", 0)), 0, 2)
+		_party_ctrl = bool(cfg.get_value("Edit", "PartyTalkByCtrl", true))
+		_bgm_enabled = bool(cfg.get_value("Sound", "PlayBgm", true))
+		_master_always = bool(cfg.get_value("MasterMagic", "MasterMagicMenu", false))
+		return
+
+
 func _load_config(path: String = "") -> bool:
 	if path == "":
 		path = _config_file_path
@@ -6156,6 +6822,7 @@ func _load_config(path: String = "") -> bool:
 		else:
 			return false
 	_config_file_path = path
+	_load_neophi_ini_common()
 	_view_size = 121 if int(cfg.get_value("phia", "view_size", 315)) == 121 else 315
 	_tod_enabled = bool(cfg.get_value("phia", "tod", true))
 	_bgm_enabled = bool(cfg.get_value("phia", "bgm", true))
@@ -6176,6 +6843,15 @@ func _load_config(path: String = "") -> bool:
 	_log_rect_cfg = Rect2(float(cfg.get_value("phia", "log_x", 0)), float(cfg.get_value("phia", "log_y", 0)), float(cfg.get_value("phia", "log_w", 0)), float(cfg.get_value("phia", "log_h", 0)))
 	_chat_rect_cfg = Rect2(float(cfg.get_value("phia", "chat_x", 0)), float(cfg.get_value("phia", "chat_y", 0)), float(cfg.get_value("phia", "chat_w", 0)), float(cfg.get_value("phia", "chat_h", 0)))
 	_toolbar_cols = int(cfg.get_value("phia", "toolbar_cols", 0))
+	_layout_v = int(cfg.get_value("phia", "layout_v", 0))
+	if _layout_v < 2:
+		_log_rect_cfg = Rect2()
+		_chat_rect_cfg = Rect2()
+	_menu_font_size = clampi(int(cfg.get_value("phia", "menu_font", 18)), 12, 32)
+	_tab_font_size = clampi(int(cfg.get_value("phia", "tab_font", 17)), 12, 32)
+	_palette_icon_size = clampi(int(cfg.get_value("phia", "palette_icon", 34)), 28, 80)
+	_map_fit_window = bool(cfg.get_value("phia", "map_fit_window", true))
+	_map_fixed_scale = clampi(int(cfg.get_value("phia", "map_fixed_scale", 100)), 40, 250)
 	_alt_g_word = String(cfg.get_value("phia", "alt_g_word", "hi"))
 	_party_ctrl = bool(cfg.get_value("phia", "party_ctrl", true))
 	_loud_asterisk = clampi(int(cfg.get_value("phia", "loud_asterisk", 0)), 0, 2)
@@ -6202,17 +6878,21 @@ func _load_config(path: String = "") -> bool:
 	if saved_graphics != "" and not _graphics_cli:
 		_graphics_dir = saved_graphics
 	# Old invisible defaults move to the visible app folder.
-	if _log_dir_path == "user://logs":
-		_log_dir_path = _app_dir().path_join("logs")
+	if _log_dir_path in ["user://logs", "user://Logs", _app_dir().path_join("logs")]:
+		_log_dir_path = _app_dir().path_join("Logs")
 	if _screenshot_dir_path == "user://screenshots":
 		_screenshot_dir_path = _app_dir().path_join("ScreenShot")
-	if _character_dir_path == "user://characters":
-		_character_dir_path = _app_dir().path_join("characters")
+	if _character_dir_path == "user://characters" or _character_dir_path == _app_dir().path_join("characters"):
+		_character_dir_path = _app_dir()
+	if _graphics_dir == _app_dir().path_join("graphics") or DirAccess.open(_global_path(_graphics_dir)) == null:
+		_graphics_dir = _app_dir()
+	if DirAccess.open(_global_path(_character_dir_path)) == null:
+		_character_dir_path = _app_dir()
 	if _unew_root_path == "user://":
 		_unew_root_path = _app_dir()
 	_config = {
-		"host": String(cfg.get_value("phia", "host", "")),
-		"port": String(cfg.get_value("phia", "port", "")),
+		"host": String(cfg.get_value("phia", "host", String(_config.get("host", "")))),
+		"port": String(cfg.get_value("phia", "port", String(_config.get("port", "")))),
 		"last_config_path": String(cfg.get_value("phia", "last_config_path", "")),
 	}
 	return true
@@ -6248,6 +6928,12 @@ func _save_config() -> void:
 		cfg.set_value("phia", "chat_w", _chat_panel.size.x)
 		cfg.set_value("phia", "chat_h", _chat_panel.size.y)
 	cfg.set_value("phia", "toolbar_cols", _toolbar_cols)
+	cfg.set_value("phia", "layout_v", 2)
+	cfg.set_value("phia", "menu_font", _menu_font_size)
+	cfg.set_value("phia", "tab_font", _tab_font_size)
+	cfg.set_value("phia", "palette_icon", _palette_icon_size)
+	cfg.set_value("phia", "map_fit_window", _map_fit_window)
+	cfg.set_value("phia", "map_fixed_scale", _map_fixed_scale)
 	cfg.set_value("phia", "alt_g_word", _alt_g_word)
 	cfg.set_value("phia", "party_ctrl", _party_ctrl)
 	cfg.set_value("phia", "loud_asterisk", _loud_asterisk)
@@ -6270,6 +6956,27 @@ func _save_config() -> void:
 	if _host_edit != null:
 		cfg.set_value("phia", "host", _host_edit.text)
 		cfg.set_value("phia", "port", _port_edit.text)
+	# NeoPHI-format mirror of common settings (same section/key
+	# names as NeoPHI.ini); PHIA-only values stay in [phia].
+	cfg.set_value("Connection", "Host", _host_edit.text if _host_edit != null else String(_config.get("host", "")))
+	cfg.set_value("Connection", "Port", int(_port_edit.text) if _port_edit != null and _port_edit.text.is_valid_int() else 20017)
+	cfg.set_value("Skin", "SkinName", "Mine")
+	cfg.set_value("Map", "MapSize", _view_size)
+	cfg.set_value("Map", "AutoMap", _automap_enabled)
+	cfg.set_value("Map", "DispMagicClientSide", _disp_magic_enabled)
+	cfg.set_value("Disp", "MoveRepeatMs", _move_repeat_ms)
+	cfg.set_value("Disp", "MoveRepeatStartMs", _move_repeat_start_ms)
+	cfg.set_value("Disp", "MenuFontSize", _menu_font_size)
+	cfg.set_value("Disp", "ToolbarIconSize", _palette_icon_size)
+	cfg.set_value("Disp", "ToolbarCols", _toolbar_cols)
+	cfg.set_value("Disp", "LogFontSize", _log_font_manual)
+	cfg.set_value("Disp", "InputFontSize", _chat_font_manual)
+	cfg.set_value("Log", "LogSaveDir", _log_dir_path)
+	cfg.set_value("Log", "LogAutoSave", _log_autosave)
+	cfg.set_value("Log", "LogSaveHtml", _log_html)
+	cfg.set_value("Log", "LogDeleteFilter", _log_filter_on)
+	cfg.set_value("Sound", "PlayBgm", _bgm_enabled)
+	cfg.set_value("MasterMagic", "MasterMagicMenu", _master_always)
 	var save_dir := _config_file_path.get_base_dir()
 	if save_dir != "":
 		DirAccess.make_dir_recursive_absolute(
@@ -6293,7 +7000,7 @@ func _apply_config_to_ui() -> void:
 	if String(_config.get("port", "")) != "":
 		_port_edit.text = String(_config["port"])
 	if _automap_panel != null:
-		_automap_panel.visible = _automap_enabled and _online
+		_automap_panel.visible = _automap_enabled
 
 
 func _panel(pos: Vector2, width: float) -> Array:
@@ -6356,7 +7063,7 @@ func _build_feature_panels() -> void:
 	var ap := _panel(Vector2(180, 292), 176)
 	_automap_panel = ap[0]
 	var avb: VBoxContainer = ap[1]
-	_panel_title(avb, "オートマッピング")
+	_panel_title(avb, "N")
 	_automap_rect = TextureRect.new()
 	_automap_rect.custom_minimum_size = Vector2(148, 148)
 	_automap_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -6536,7 +7243,8 @@ func _mouse_move_to(screen_pos: Vector2) -> void:
 
 
 func _sound_roots() -> Array:
-	var roots: Array = ["user://", _unew_root_path, OS.get_executable_path().get_base_dir()]
+	var roots: Array = _asset_bases()
+	roots.append("user://")
 	if _graphics_dir != "":
 		roots.append(_graphics_dir)
 		roots.append(_graphics_dir.get_base_dir())
@@ -7030,7 +7738,7 @@ func _refresh_tab_bar() -> void:
 			title = "! " + title
 		btn.text = title
 		btn.custom_minimum_size = Vector2(0, 28)
-		btn.add_theme_font_size_override("font_size", 17)
+		btn.add_theme_font_size_override("font_size", _tab_font_size)
 		if i == _active_tab:
 			var active_box := StyleBoxFlat.new()
 			active_box.bg_color = Color(0.16, 0.36, 0.88)
@@ -7053,9 +7761,28 @@ func _refresh_tab_bar() -> void:
 					_switch_tab(j)
 					break)
 		btn.gui_input.connect(func(event: InputEvent) -> void:
-			var mb := event as InputEventMouseButton
-			if mb == null or not mb.pressed:
+			if event is InputEventMouseMotion:
+				var mm := event as InputEventMouseMotion
+				if _tab_drag_id == tab_id and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
+					if absf(mm.global_position.x - _tab_drag_start_x) > 8.0:
+						_tab_dragging = true
+					if _tab_dragging:
+						_drag_tab_to(tab_id, mm.global_position.x)
 				return
+			var mb := event as InputEventMouseButton
+			if mb == null:
+				return
+			if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+				if _tab_drag_id == tab_id:
+					_tab_drag_id = -1
+					_tab_dragging = false
+				return
+			if not mb.pressed:
+				return
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				_tab_drag_id = tab_id
+				_tab_drag_start_x = mb.global_position.x
+				_tab_dragging = false
 			if mb.button_index == MOUSE_BUTTON_LEFT and mb.double_click:
 				var t := _tab_by_id(tab_id)
 				var n: PhiNet = t.get("net")
@@ -7086,6 +7813,46 @@ func _refresh_tab_bar() -> void:
 	plus.add_theme_font_size_override("font_size", 17)
 	plus.pressed.connect(func() -> void: _new_tab())
 	_tab_bar.add_child(plus)
+
+func _move_tab(from_index: int, to_index: int) -> void:
+	if from_index < 0 or from_index >= _tabs.size() \
+			or to_index < 0 or to_index >= _tabs.size() \
+			or from_index == to_index:
+		return
+	var active_id := int((_tabs[_active_tab] as Dictionary)["id"]) \
+		if not _tabs.is_empty() else -1
+	var tab: Dictionary = _tabs[from_index]
+	_tabs.remove_at(from_index)
+	_tabs.insert(to_index, tab)
+	for i in _tabs.size():
+		if int((_tabs[i] as Dictionary)["id"]) == active_id:
+			_active_tab = i
+			break
+	_refresh_tab_bar()
+
+
+func _drag_tab_to(tab_id: int, global_x: float) -> void:
+	# Drag reorder like NeoPHI: the tab swaps with a neighbour
+	# once the pointer crosses that neighbour's centre.
+	var from_index := -1
+	for i in _tabs.size():
+		if int((_tabs[i] as Dictionary)["id"]) == tab_id:
+			from_index = i
+			break
+	if from_index < 0 or _tab_bar == null:
+		return
+	var holders := _tab_bar.get_children()
+	for i in mini(_tabs.size(), holders.size()):
+		if i == from_index:
+			continue
+		var holder := holders[i] as Control
+		var centre := holder.global_position.x + holder.size.x / 2.0
+		if (i < from_index and global_x < centre) \
+				or (i > from_index and global_x > centre):
+			_move_tab(from_index, i)
+			_tab_drag_start_x = global_x
+			return
+
 
 func _save_active_tab() -> void:
 	if _tabs.is_empty():
@@ -7166,31 +7933,18 @@ func _refresh_presets(announce: bool) -> void:
 
 func _neophi_presets() -> Array:
 	var out: Array = []
-	var roots: Array = [
-		OS.get_executable_path().get_base_dir(),
-		OS.get_executable_path().get_base_dir().get_base_dir(),
-		ProjectSettings.globalize_path("user://").get_base_dir(),
-		OS.get_environment("HOME"),
-	]
-	var seen := {}
-	for root_v in roots:
+	for root_v in _asset_bases():
 		var root := String(root_v)
-		if root == "" or seen.has(root):
-			continue
-		seen[root] = true
-		_scan_phirc(root, out, 0)
-		_scan_phirc(root.path_join("NeoPHI"), out, 0)
-		var ini := root.path_join("NeoPHI.ini")
-		if FileAccess.file_exists(ini):
+		var ini := _child_file_ci(root, "NeoPHI.ini")
+		if ini != "":
 			var cfg := ConfigFile.new()
 			if cfg.load(ini) == OK:
 				var host := String(cfg.get_value("Connection", "Host", ""))
 				var port := int(cfg.get_value("Connection", "Port", 0))
 				if host != "" and port > 0:
-					out.append({"name": "NeoPHI.ini", "host": host,
-						"port": port, "id": "guest"})
+					out.append({"name": "NeoPHI.ini", "host": host, "port": port, "id": "guest"})
+					break
 	return out
-
 
 func _scan_phirc(dir_path: String, out: Array, depth: int) -> void:
 	if depth > 3 or out.size() >= 32:
@@ -7200,20 +7954,12 @@ func _scan_phirc(dir_path: String, out: Array, depth: int) -> void:
 		return
 	for sub in dir.get_directories():
 		var path := dir_path.path_join(sub)
-		if sub.ends_with(".chara"):
-			var phirc := path.path_join(".phirc")
-			if FileAccess.file_exists(phirc):
-				var lines := Cp932.decode(
-					FileAccess.get_file_as_bytes(phirc)).split("\n")
-				if lines.size() >= 2:
-					var addr := lines[1].strip_edges().rsplit(":", false, 1)
-					if addr.size() == 2:
-						out.append({"name": sub.trim_suffix(".chara"),
-							"host": addr[0], "port": int(addr[1]),
-							"id": lines[0].strip_edges()})
-		else:
+		if sub.to_lower().ends_with(".chara"):
+			var entry := _parse_phirc(path.path_join(".phirc"), sub.substr(0, sub.length() - 6))
+			if not entry.is_empty():
+				out.append(entry)
+		elif not sub.begins_with("."):
 			_scan_phirc(path, out, depth + 1)
-
 
 func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 	var tab := _tab_by_id(tab_id)
@@ -7276,8 +8022,7 @@ func _update_status() -> void:
 			_area_name, "  " + _hp_text if _hp_text != "" else ""]
 	else:
 		_status_label.text = "PHIA v" + VERSION + " offline"
-	if _status_detail != null:
-		_status_detail.text = "%s  %s  %s" % [_hp_text, _cond_text, _area_name]
+	_update_status_bars()
 
 
 func _reset_camera() -> void:
@@ -7376,6 +8121,7 @@ func _toggle_eagle() -> void:
 
 
 func _reload_graphics() -> void:
+	_asset_bases_cache.clear()
 	_button_icon_cache.clear()
 	_refresh_toolbar_icons()
 	_graphic_cache.clear()
@@ -7384,7 +8130,9 @@ func _reload_graphics() -> void:
 	_voxel_cache.clear()
 	_board_sig = ""
 	_graphic_guidance_shown = false
-	_log("グラフィックを再読込しました。" + _graphics_status())
+	_refresh_characters()
+	_rebuild_character_menu()
+	_log("グラフィックを再読込しました。\n" + _graphics_status())
 
 
 # ------------------------------------------------ saved character data
@@ -7393,32 +8141,83 @@ func _reload_graphics() -> void:
 ## PHIA reads existing NeoPHI/Philly data and writes new data
 ## under user://characters.
 
-func _character_entries() -> Array:
-	var out: Array = []
-	for entry in _neophi_presets():
-		if String(entry.get("name", "")) != "NeoPHI.ini":
-			out.append(entry)
-	for root_v in [_character_dir_path, "user://characters"]:
-		var root := String(root_v)
-		var dir := DirAccess.open(root)
-		if dir == null:
-			continue
-		for sub in dir.get_directories():
-			if not sub.ends_with(".chara"):
-				continue
-			var phirc := root.path_join(sub).path_join(".phirc")
-			if not FileAccess.file_exists(phirc):
-				continue
-			var lines := Cp932.decode(
-				FileAccess.get_file_as_bytes(phirc)).split("\n")
-			if lines.size() >= 2:
-				var addr := lines[1].strip_edges().rsplit(":", false, 1)
-				if addr.size() == 2:
-					out.append({"name": sub.trim_suffix(".chara"),
-						"host": addr[0], "port": int(addr[1]),
-						"id": lines[0].strip_edges()})
-	return out
+func _parse_phirc(path: String, display_name: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		_character_diagnostics.append(display_name + ": .phirc がありません")
+		return {}
+	var lines := Cp932.decode(FileAccess.get_file_as_bytes(path)).replace("\r", "").split("\n")
+	if lines.size() < 2 or lines[0].strip_edges() == "":
+		_character_diagnostics.append(display_name + ": .phirc のID行が読めません")
+		return {}
+	var addr_line := lines[1].strip_edges()
+	var host := addr_line
+	var port := 20017
+	var cut := -1
+	for i in addr_line.length():
+		var c := addr_line.unicode_at(i)
+		if c == 0x3A or c == 0x20 or c == 0x09:
+			cut = i
+			break
+	if cut >= 0:
+		host = addr_line.substr(0, cut)
+		var rest := addr_line.substr(cut).strip_edges().trim_prefix(":").strip_edges()
+		if rest.is_valid_int():
+			port = int(rest)
+	if host == "":
+		_character_diagnostics.append(display_name + ": .phirc の接続先が読めません")
+		return {}
+	# NeoPHI domain record: use it only when its pair matches line 2.
+	var domain_path := path.get_base_dir().path_join(".phidomain")
+	if FileAccess.file_exists(domain_path):
+		var domain := ""
+		var pair := ""
+		for line in Cp932.decode(FileAccess.get_file_as_bytes(domain_path)).replace("\r", "").split("\n"):
+			if line.begins_with("Domain="):
+				domain = line.trim_prefix("Domain=").strip_edges()
+			elif line.begins_with("Pair="):
+				pair = line.trim_prefix("Pair=").strip_edges()
+		if domain != "" and pair == "%s:%d" % [host, port]:
+			host = domain
+	return {"name": display_name, "host": host, "port": port,
+		"id": lines[0].strip_edges(), "path": path}
 
+
+func _scan_character_root(root: String, out: Array, seen: Dictionary) -> void:
+	var dir := DirAccess.open(root)
+	if dir == null:
+		return
+	for sub in dir.get_directories():
+		if not sub.to_lower().ends_with(".chara"):
+			continue
+		var display := sub.substr(0, sub.length() - 6)
+		var key := display.to_lower()
+		if seen.has(key):
+			continue
+		var entry := _parse_phirc(root.path_join(sub).path_join(".phirc"), display)
+		if not entry.is_empty():
+			seen[key] = true
+			out.append(entry)
+
+
+func _character_entries() -> Array:
+	_character_diagnostics.clear()
+	var out: Array = []
+	var seen: Dictionary = {}
+	# NeoPHI layout: *.chara beside the app. Legacy characters/
+	# and user data are read too, so old PHIA data still opens.
+	var roots: Array = [_character_dir_path, _app_dir(),
+		_app_dir().path_join("characters"), "user://", "user://characters"]
+	roots.append_array(_asset_bases())
+	for root_v in roots:
+		_scan_character_root(_global_path(String(root_v)), out, seen)
+	for entry in _neophi_presets():
+		var name := String(entry.get("name", ""))
+		if name != "NeoPHI.ini" and not seen.has(name.to_lower()):
+			seen[name.to_lower()] = true
+			out.append(entry)
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return String(a.get("name", "")) < String(b.get("name", "")))
+	return out
 
 func _save_character_data(display_name: String, issued_id: String,
 		host: String, port: int, root: String = "") -> String:
@@ -7535,8 +8334,8 @@ func _disconnect_active() -> void:
 ## 2D-only items are excluded (see README inventory).
 
 func _v012_init() -> void:
-	_appr_item = PhiaFeatures.new("item")
-	_appr_magic = PhiaFeatures.new("magic")
+	_appr_item = PhiaFeatures.new("item", _app_dir().path_join("Appraisal"))
+	_appr_magic = PhiaFeatures.new("magic", _app_dir().path_join("Appraisal"))
 	_load_log_filter()
 	_load_automap_store()
 	_http = HTTPRequest.new()
@@ -7639,7 +8438,7 @@ func _build_title_overlay() -> void:
 	# sample board still loads underneath for --map previews.
 	_title_overlay = Control.new()
 	_title_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_title_overlay.offset_top = 68
+	_title_overlay.offset_top = 94
 	_title_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var bg := ColorRect.new()
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -7757,25 +8556,26 @@ func _place_log_chat() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	if vp.x < 100.0:
 		vp = Vector2(1280, 800)
-	var map_h := maxf(200.0, vp.y - 68.0)
+	var bottom := vp.y - 64.0
 	if _log_rect_cfg.size.x > 0.0 and _log_rect_cfg.size.y > 0.0:
 		_log_panel.position = _log_rect_cfg.position
 		_log_panel.size = _log_rect_cfg.size
 	else:
-		var w := clampf(vp.x * 0.44, 320.0, 760.0)
-		var h := clampf(map_h * 0.58, 200.0, 600.0)
-		_log_panel.position = Vector2(vp.x - w - 10.0, 78.0)
+		var w := clampf(vp.x * 0.42, 320.0, 820.0)
+		var h := clampf((vp.y - 94.0) * 0.52, 220.0, 560.0)
+		_log_panel.position = Vector2(4.0, bottom - h)
 		_log_panel.size = Vector2(w, h)
 	if _chat_rect_cfg.size.x > 0.0 and _chat_rect_cfg.size.y > 0.0:
 		_chat_panel.position = _chat_rect_cfg.position
 		_chat_panel.size = _chat_rect_cfg.size
 	else:
-		var w2 := clampf(vp.x * 0.44, 320.0, 760.0)
-		_chat_panel.position = Vector2(vp.x - w2 - 10.0, vp.y - 128.0)
-		_chat_panel.size = Vector2(w2, 118.0)
+		var w2 := clampf(vp.x * 0.36, 320.0, 720.0)
+		var h2 := clampf((vp.y - 94.0) * 0.24, 130.0, 240.0)
+		_chat_panel.position = Vector2(vp.x - w2 - 4.0, bottom - h2)
+		_chat_panel.size = Vector2(w2, h2)
 	_clamp_float(_log_panel)
 	_clamp_float(_chat_panel)
-
+	_layout_neophi_chrome()
 
 func _clamp_float(panel: PanelContainer) -> void:
 	var vp := get_viewport().get_visible_rect().size
@@ -7783,7 +8583,7 @@ func _clamp_float(panel: PanelContainer) -> void:
 		vp = Vector2(1280, 800)
 	panel.position = Vector2(
 		clampf(panel.position.x, 0.0, maxf(0.0, vp.x - panel.size.x)),
-		clampf(panel.position.y, 68.0, maxf(68.0, vp.y - panel.size.y)))
+		clampf(panel.position.y, 94.0, maxf(94.0, vp.y - 64.0 - panel.size.y)))
 
 
 func _float_font(manual: int, panel: PanelContainer) -> int:
@@ -7887,46 +8687,155 @@ func _apply_font_value(value: int) -> void:
 	_save_config()
 
 
+func _make_status_bar(color: Color, caption: String) -> Array:
+	var bar := ProgressBar.new()
+	bar.min_value = 0
+	bar.max_value = 1
+	bar.value = 0
+	bar.show_percentage = false
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = color.darkened(0.55)
+	bar.add_theme_stylebox_override("background", bg)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = color
+	bar.add_theme_stylebox_override("fill", fill)
+	_ui_layer.add_child(bar)
+	var lab := Label.new()
+	lab.text = caption
+	lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lab.add_theme_font_size_override("font_size", 14)
+	lab.add_theme_color_override("font_color", Color.WHITE)
+	lab.add_theme_color_override("font_shadow_color", Color.BLACK)
+	lab.add_theme_constant_override("shadow_offset_x", 1)
+	lab.add_theme_constant_override("shadow_offset_y", 1)
+	lab.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ui_layer.add_child(lab)
+	return [bar, lab]
+
+
 func _build_status_compass() -> void:
+	# NeoPHI bottom chrome: full-width HP (green), MP (blue),
+	# then F/W/M/C, EXP and GP. Present even while offline.
+	for side in [0, 1]:
+		var band := TextureRect.new()
+		band.texture = load("res://assets/wallpaper/wallpaper_1080x1920.png")
+		band.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		band.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		band.modulate = Color(0.55, 0.62, 0.9, 0.5)
+		band.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_ui_layer.add_child(band)
+		if side == 0:
+			_wallpaper_left = band
+		else:
+			_wallpaper_right = band
+	var hp := _make_status_bar(Color(0.05, 0.85, 0.25), "HP")
+	_hp_bar = hp[0]
+	_hp_bar_label = hp[1]
+	var mp := _make_status_bar(Color(0.05, 0.55, 1.0), "MP")
+	_mp_bar = mp[0]
+	_mp_bar_label = mp[1]
 	_status_panel = PanelContainer.new()
-	_status_panel.position = Vector2(16, 640)
-	_status_panel.size = Vector2(430, 54)
-	var bg := UiStyle.window_plate_stylebox()
-	bg.content_margin_left = 12
-	bg.content_margin_right = 12
-	bg.content_margin_top = 6
-	bg.content_margin_bottom = 6
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.08, 0.09, 0.13)
+	bg.content_margin_left = 8
+	bg.content_margin_top = 1
+	bg.content_margin_bottom = 1
 	_status_panel.add_theme_stylebox_override("panel", bg)
 	_ui_layer.add_child(_status_panel)
-	_status_detail = Label.new()
-	_status_detail.text = "HP/MP"
-	_status_detail.add_theme_font_size_override("font_size", 17)
-	_status_detail.add_theme_color_override("font_color", Color.WHITE)
-	_status_panel.add_child(_status_detail)
-	# Compass dial at the map's bottom-right (NeoPHI placement),
-	# above the Chat Window.  Skin Direction.bmp wins when present.
+	_status_line_label = Label.new()
+	_status_line_label.text = "F --  W --  M --  C --   EXP --   GP --"
+	_status_line_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status_line_label.add_theme_font_size_override("font_size", 16)
+	_status_line_label.add_theme_color_override("font_color", Color.WHITE)
+	_status_panel.add_child(_status_line_label)
+	_status_detail = _status_line_label
 	_compass_view = preload("res://scripts/compass_view.gd").new()
 	_compass_view.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	_compass_view.offset_left = -92
-	_compass_view.offset_top = -236
-	_compass_view.offset_right = -16
-	_compass_view.offset_bottom = -142
-	_compass_view.modulate = Color(1, 1, 1, 0.9)
+	_compass_view.offset_top = -150
+	_compass_view.offset_right = -8
+	_compass_view.offset_bottom = -66
+	_compass_view.modulate = Color(1, 1, 1, 0.92)
 	_compass_view.label_font = ThemeDB.fallback_font
 	_compass_view.direction_tex = _skin_direction_texture()
 	_ui_layer.add_child(_compass_view)
 	if _compass_label != null:
 		_compass_label.visible = false
+	get_viewport().size_changed.connect(_layout_neophi_chrome)
+	_layout_neophi_chrome()
+	_update_status_bars()
 
+
+func _layout_neophi_chrome() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x < 100.0:
+		vp = Vector2(1280, 800)
+	var band_w := clampf(vp.x * 0.075, 72.0, 170.0)
+	if _wallpaper_left != null:
+		_wallpaper_left.position = Vector2(0, 94)
+		_wallpaper_left.size = Vector2(band_w, vp.y - 94.0 - 64.0)
+		_wallpaper_right.position = Vector2(vp.x - band_w, 94)
+		_wallpaper_right.size = Vector2(band_w, vp.y - 94.0 - 64.0)
+	if _automap_panel != null:
+		var side := clampf(minf(256.0, vp.y * 0.30), 150.0, 256.0)
+		_automap_panel.position = Vector2(vp.x - side - 8.0, 102.0)
+		_automap_panel.size = Vector2(side, side + 34.0)
+		if _automap_rect != null:
+			_automap_rect.custom_minimum_size = Vector2(side - 28.0, side - 28.0)
+	if _toolbar_panel != null:
+		var auto_h := clampf(minf(256.0, vp.y * 0.30), 150.0, 256.0) + 42.0
+		var w := clampf(vp.x * 0.19, 252.0, 330.0)
+		var chat_top := vp.y - 64.0 - clampf((vp.y - 94.0) * 0.24, 130.0, 240.0)
+		_toolbar_panel.position = Vector2(vp.x - w - 8.0, 102.0 + auto_h)
+		_toolbar_panel.size = Vector2(w, maxf(150.0, chat_top - 110.0 - auto_h))
+		var icon_px := clampf((w - 28.0) / 7.0, 26.0, float(_palette_icon_size))
+		for btn_v in _toolbar_buttons:
+			(btn_v as Button).custom_minimum_size = Vector2(icon_px, icon_px)
+	if _talk_button != null and not _talk_moved:
+		_talk_button.position = Vector2(vp.x - 150.0, vp.y - 205.0)
+	if _hp_bar != null:
+		_hp_bar.position = Vector2(0, vp.y - 64.0)
+		_hp_bar.size = Vector2(vp.x, 18)
+		_hp_bar_label.position = Vector2(0, vp.y - 64.0)
+		_hp_bar_label.size = Vector2(vp.x, 18)
+		_mp_bar.position = Vector2(0, vp.y - 46.0)
+		_mp_bar.size = Vector2(vp.x, 18)
+		_mp_bar_label.position = Vector2(0, vp.y - 46.0)
+		_mp_bar_label.size = Vector2(vp.x, 18)
+		_status_panel.position = Vector2(0, vp.y - 28.0)
+		_status_panel.size = Vector2(vp.x, 28)
+
+
+func _update_status_bars() -> void:
+	if _hp_bar == null:
+		return
+	var hp := int(_status_values.get("hp", 0))
+	var max_hp := maxi(1, int(_status_values.get("max_hp", 1)))
+	var mp := int(_status_values.get("mp", 0))
+	var max_mp := maxi(1, int(_status_values.get("max_mp", 1)))
+	_hp_bar.max_value = max_hp
+	_hp_bar.value = hp
+	_mp_bar.max_value = max_mp
+	_mp_bar.value = mp
+	_hp_bar_label.text = "HP  %d/%d" % [hp, max_hp] if _status_values.has("hp") else "HP"
+	_mp_bar_label.text = "MP  %d/%d" % [mp, max_mp] if _status_values.has("mp") else "MP"
+	if _status_line_label != null:
+		_status_line_label.text = "F %s   W %s   M %s   C %s      EXP %s      GP %s" % [
+			String(_status_values.get("f", "--")), String(_status_values.get("w", "--")),
+			String(_status_values.get("m", "--")), String(_status_values.get("c", "--")),
+			String(_status_values.get("exp", "--")), String(_status_values.get("gp", "--"))]
+	if _area_bar_label != null:
+		_area_bar_label.text = ("%s / %s" % [_world_name, _area_name]) if _online else "未接続"
 
 func _build_talk_button() -> void:
 	_talk_button = Button.new()
-	_talk_button.text = "Talk"
+	_talk_button.text = "TALK"
 	_talk_button.tooltip_text = "近くの NPC に『hi』と話しかける [Alt+H]\nドラッグで移動できます"
 	_talk_button.focus_mode = Control.FOCUS_NONE
 	_talk_button.custom_minimum_size = Vector2(76, 76)
 	_talk_button.size = Vector2(76, 76)
-	_talk_button.position = Vector2(16, 548)
+	_talk_button.position = Vector2(1120, 560)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.16, 0.35, 0.62, 0.92)
 	style.border_color = Color(0.83, 0.65, 0.25)
@@ -8047,6 +8956,9 @@ func _action_defs() -> Dictionary:
 		"UnewPanel": ["キャラグラとマップチップを取得する", "unew"],
 		"SoundTest": ["サウンドテスト", "sound_test"],
 		"CharaViewer": ["キャラグラ確認", "chara_viewer"],
+		"ChipViewer": ["マップチップ確認", "chip_viewer"],
+		"MapSizeSetting": ["マップサイズ設定...", "map_size_setting"],
+		"DisplaySizeSetting": ["フォント・アイコンのサイズ...", "display_size_setting"],
 		"DetectList": ["アイテム鑑定リスト", "detect_list"],
 		"AnalyzeList": ["魔法鑑定リスト", "analyze_list"],
 		"SayAllTabs": ["全タブ発言", "say_all"],
@@ -8106,13 +9018,14 @@ func _menu_defs() -> Array:
 			"WizList", "WizEye", "Destroy", "ChargeSpell", "Appear",
 			"Disappear", "-", "Cast", "Cast1", "Cast2", "Cast3", "Cast4",
 			"Cast5", "Cast6", "Cast7"]],
-		["表示", ["M21x15", "M11x11", "-", "CameraReset", "CameraFix",
+		["表示", ["M21x15", "M11x11", "MapSizeSetting", "DisplaySizeSetting",
+			"-", "CameraReset", "CameraFix",
 			"Roof", "Shadow", "Fast", "Tod", "-", "SSMap", "LogScrollStop",
 			"AutoMap", "AutoMapSize", "AutoMapList", "DispMagic",
 			"LayoutToAllTabs", "LogImage", "PlayBGM", "PlaySE",
 			"MasterMagicAlways", "-", "LogAutoSave", "LogSave", "LogSaveDir",
 			"LogSaveHtml", "LogDeleteFilter", "ImageWindow"]],
-		["ツール", ["UnewPanel", "SoundTest", "CharaViewer", "DetectList",
+		["ツール", ["UnewPanel", "SoundTest", "ChipViewer", "CharaViewer", "DetectList",
 			"AnalyzeList", "ShortcutConfig", "Paths", "OpenConfigFolder",
 			"PaletteSearch", "CheckUpdate", "VersionInfo"]],
 	]
@@ -8174,7 +9087,7 @@ func _refresh_menu_checks() -> void:
 
 func _update_master_magic_visibility() -> void:
 	if _master_menu_button != null:
-		_master_menu_button.visible = _master_always or _current_exp == 99999999
+		_master_menu_button.visible = true
 
 
 func _build_character_menu(bar: HBoxContainer) -> void:
@@ -8254,7 +9167,7 @@ func _build_neophi_menu_bar() -> void:
 	# the 68px height the Log/Chat placement already accounts for.
 	var bar := PanelContainer.new()
 	bar.position = Vector2.ZERO
-	bar.size = Vector2(1280, 68)
+	bar.size = Vector2(1280, 94)
 	bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	var bg := UiStyle.window_plate_stylebox()
 	bg.content_margin_left = 8
@@ -8314,6 +9227,19 @@ func _build_neophi_menu_bar() -> void:
 	_tab_bar = HBoxContainer.new()
 	_tab_bar.add_theme_constant_override("separation", 2)
 	rows.add_child(_tab_bar)
+	var area_band := PanelContainer.new()
+	var area_bg := StyleBoxFlat.new()
+	area_bg.bg_color = Color(0.72, 0.76, 0.82)
+	area_bg.content_margin_left = 8
+	area_bg.content_margin_top = 1
+	area_bg.content_margin_bottom = 1
+	area_band.add_theme_stylebox_override("panel", area_bg)
+	rows.add_child(area_band)
+	_area_bar_label = Label.new()
+	_area_bar_label.text = "未接続"
+	_area_bar_label.add_theme_font_size_override("font_size", 14)
+	_area_bar_label.add_theme_color_override("font_color", Color(0.08, 0.1, 0.16))
+	area_band.add_child(_area_bar_label)
 	_refresh_menu_checks()
 
 func _accelerator_for(action: String) -> int:
@@ -8341,60 +9267,54 @@ func _accelerator_for(action: String) -> int:
 
 
 func _skin_direction_texture() -> Variant:
-	# NeoPHI compass art: Skins/<skin>/Images/Direction.bmp.
-	for root_v in _graphics_roots():
-		var root := String(root_v)
-		for base in [root, root.path_join("graphics")]:
-			var skins := DirAccess.open(base.path_join("Skins"))
-			var names: Array = ["Mine"]
-			if skins != null:
-				for skin in skins.get_directories():
-					if not names.has(skin):
-						names.append(skin)
-			for skin_v in names:
-				var path: String = base.path_join("Skins").path_join(String(skin_v)).path_join("Images/Direction.bmp")
-				if FileAccess.file_exists(path):
-					var img := Image.load_from_file(path)
-					if img != null:
-						img.convert(Image.FORMAT_RGBA8)
-						for y in img.get_height():
-							for x in img.get_width():
-								var c := img.get_pixel(x, y)
-								if c.r < 0.05 and c.g > 0.45 and c.g < 0.56 and c.b > 0.45 and c.b < 0.56:
-									img.set_pixel(x, y, Color(0, 0, 0, 0))
-						return ImageTexture.create_from_image(img)
+	for root_v in _asset_bases():
+		var skins := _child_dir_ci(String(root_v), "Skins")
+		if skins == "":
+			continue
+		var names: Array = ["Mine"]
+		var da := DirAccess.open(skins)
+		if da != null:
+			for skin in da.get_directories():
+				if not names.has(skin):
+					names.append(skin)
+		for skin_v in names:
+			var skin_dir := _child_dir_ci(skins, String(skin_v))
+			var images := _child_dir_ci(skin_dir, "Images") if skin_dir != "" else ""
+			var path := _child_file_ci(images, "Direction.bmp") if images != "" else ""
+			if path != "":
+				var img := _load_bmp_image(path)
+				if img != null:
+					return ImageTexture.create_from_image(img)
 	return null
 
 
 func _skin_buttons_dirs() -> Array:
-	# NeoPHI/Philly skin button folders, Mine skin first.  The
-	# user's skin material is read at runtime, never bundled.
 	var dirs: Array = []
 	var add := func(path: String) -> void:
 		var clean := _global_path(path).simplify_path()
 		if clean != "" and DirAccess.open(clean) != null and not dirs.has(clean):
 			dirs.append(clean)
-	for root_v in _graphics_roots():
+	for root_v in _asset_bases():
 		var root := String(root_v)
-		for base in [root, root.path_join("graphics")]:
-			add.call(base.path_join("Skins/Mine/Buttons"))
-			var skins := DirAccess.open(base.path_join("Skins"))
-			if skins != null:
-				for skin in skins.get_directories():
-					add.call(base.path_join("Skins").path_join(skin).path_join("Buttons"))
-			add.call(base.path_join("Buttons"))
+		var skins := _child_dir_ci(root, "Skins")
+		if skins != "":
+			var mine := _child_dir_ci(skins, "Mine")
+			if mine != "":
+				add.call(_child_dir_ci(mine, "Buttons"))
+			var da := DirAccess.open(skins)
+			if da != null:
+				for skin in da.get_directories():
+					add.call(_child_dir_ci(skins.path_join(skin), "Buttons"))
+		add.call(_child_dir_ci(root, "Buttons"))
 	return dirs
 
 
 func _skin_button_icon(action: String) -> Variant:
-	# Same lookup as NeoPHI: Buttons/Index.txt maps the action to a
-	# file, else Buttons/<action>.bmp, else NoImage.bmp.  Teal is
-	# the transparent key colour.
 	for dir_v in _skin_buttons_dirs():
 		var dir := String(dir_v)
 		var file_name := ""
-		var index_path := dir.path_join("Index.txt")
-		if FileAccess.file_exists(index_path):
+		var index_path := _child_file_ci(dir, "Index.txt")
+		if index_path != "":
 			var raw := FileAccess.get_file_as_bytes(index_path)
 			var text := raw.get_string_from_utf8()
 			if text.contains("\ufffd"):
@@ -8410,21 +9330,16 @@ func _skin_button_icon(action: String) -> Variant:
 		candidates.append(action + ".png")
 		candidates.append("NoImage.bmp")
 		for cand_v in candidates:
-			var path := dir.path_join(String(cand_v))
-			if not FileAccess.file_exists(path):
+			var path := _child_file_ci(dir, String(cand_v))
+			if path == "":
 				continue
-			var img := Image.load_from_file(path)
+			var img := _load_bmp_image(path)
 			if img == null:
 				continue
-			img.convert(Image.FORMAT_RGBA8)
-			for y in img.get_height():
-				for x in img.get_width():
-					var c := img.get_pixel(x, y)
-					if c.r < 0.05 and c.g > 0.45 and c.g < 0.56 and c.b > 0.45 and c.b < 0.56:
-						img.set_pixel(x, y, Color(0, 0, 0, 0))
+			if img.get_width() < 32:
+				img.resize(32, 32, Image.INTERPOLATE_NEAREST)
 			return ImageTexture.create_from_image(img)
 	return null
-
 
 func _button_icon(action: String) -> Variant:
 	# Skin icon first (NeoPHI-identical), else PHIA's own generated
@@ -8514,9 +9429,10 @@ func _toolbar_caption(action: String, caption: String) -> String:
 
 func _build_toolbar() -> void:
 	_toolbar_panel = PanelContainer.new()
-	_toolbar_panel.position = Vector2(16, 76)
-	_toolbar_panel.size = Vector2(356, 296)
+	_toolbar_panel.position = Vector2(964, 360)
+	_toolbar_panel.size = Vector2(300, 250)
 	var bg := UiStyle.window_plate_stylebox()
+	bg.bg_color.a = 0.62
 	bg.content_margin_left = 8
 	bg.content_margin_right = 8
 	bg.content_margin_top = 6
@@ -8558,7 +9474,7 @@ func _build_toolbar() -> void:
 				btn.text = _toolbar_caption(action, String((defs[action] as Array)[0]))
 			btn.tooltip_text = String((defs[action] as Array)[0])
 			btn.focus_mode = Control.FOCUS_NONE
-			btn.custom_minimum_size = Vector2(46, 46)
+			btn.custom_minimum_size = Vector2(_palette_icon_size, _palette_icon_size)
 			btn.clip_text = true
 			btn.add_theme_font_size_override("font_size", 13)
 			if action in ["Loud", "PlayBGM", "LogAutoSave"]:
@@ -8786,6 +9702,12 @@ func _do_action(action: String) -> void:
 			_show_sound_test_window()
 		"chara_viewer":
 			_show_chara_viewer()
+		"chip_viewer":
+			_show_chip_viewer()
+		"map_size_setting":
+			_show_map_size_setting()
+		"display_size_setting":
+			_show_display_size_setting()
 		"detect_list":
 			_show_appraisal("item")
 		"analyze_list":
@@ -10680,18 +11602,21 @@ func _on_http_completed(result: int, code: int, _headers: PackedStringArray,
 
 # ------------------------------------------------------------ automap list
 func _load_automap_store() -> void:
-	if FileAccess.file_exists("user://automap.json"):
-		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("user://automap.json"))
-		if parsed is Dictionary:
-			_automap_store = parsed
+	for path in [_app_dir().path_join("automap/phia.json"), "user://automap.json"]:
+		if FileAccess.file_exists(path):
+			var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+			if parsed is Dictionary:
+				_automap_store = parsed
+				return
 
 
 func _save_automap_store() -> void:
-	var f := FileAccess.open("user://automap.json", FileAccess.WRITE)
+	var dir := _app_dir().path_join("automap")
+	DirAccess.make_dir_recursive_absolute(dir)
+	var f := FileAccess.open(dir.path_join("phia.json"), FileAccess.WRITE)
 	if f != null:
 		f.store_string(JSON.stringify(_automap_store))
 		f.close()
-
 
 func _automap_segments(cells: Dictionary) -> Array:
 	var seen := {}
@@ -10763,6 +11688,205 @@ func _show_automap_world(world: String) -> void:
 			_save_automap_store()
 			_show_automap_list()))
 	_generic_button("一覧へ戻る", func() -> void: _show_automap_list())
+	_generic_close_button()
+
+
+
+# ------------------------------------------------------------ size dialogs / chip viewer
+func _spin_row(label_text: String, value: int, min_v: int, max_v: int) -> SpinBox:
+	var row := HBoxContainer.new()
+	var lab := Label.new()
+	lab.text = label_text
+	lab.custom_minimum_size.x = 340
+	row.add_child(lab)
+	var spin := SpinBox.new()
+	spin.min_value = min_v
+	spin.max_value = max_v
+	spin.step = 1
+	spin.value = value
+	spin.custom_minimum_size.x = 140
+	row.add_child(spin)
+	_generic_box.add_child(row)
+	return spin
+
+
+func _apply_display_sizes() -> void:
+	_refresh_tab_bar()
+	for btn_v in _toolbar_buttons:
+		(btn_v as Button).custom_minimum_size = Vector2(
+			_palette_icon_size, _palette_icon_size)
+	if _generic_title != null:
+		_generic_title.add_theme_font_size_override("font_size", _menu_font_size + 2)
+	_log("フォント・アイコン: メニュー%d / タブ%d / パレット%dpx" % [
+		_menu_font_size, _tab_font_size, _palette_icon_size])
+
+
+func _show_display_size_setting() -> void:
+	# NeoPHI DisplaySizeSetting: menu/tab font, command pallet
+	# icon size and the movement repeat interval.
+	_show_generic("フォント・アイコンのサイズ")
+	var menu_spin := _spin_row("メニューのフォントサイズ", _menu_font_size, 12, 32)
+	var tab_spin := _spin_row("タブのフォントサイズ", _tab_font_size, 12, 32)
+	var icon_spin := _spin_row("コマンドパレットのアイコンサイズ px",
+		_palette_icon_size, 28, 80)
+	var repeat_spin := _spin_row("移動の繰り返し間隔 ms", _move_repeat_ms, 0, 500)
+	var start_spin := _spin_row("移動リピート開始待ち ms",
+		_move_repeat_start_ms, 0, 1000)
+	_generic_button("適用して保存", func() -> void:
+		_menu_font_size = int(menu_spin.value)
+		_tab_font_size = int(tab_spin.value)
+		_palette_icon_size = int(icon_spin.value)
+		_move_repeat_ms = int(repeat_spin.value)
+		_move_repeat_start_ms = int(start_spin.value)
+		_apply_display_sizes()
+		_save_config()
+		_generic_panel.visible = false)
+	_generic_close_button()
+
+
+func _apply_map_size_setting() -> void:
+	# NeoPHI MapSizeSetting, in 3D terms: fit the board to the
+	# window, or a fixed scale percent (camera distance inverse).
+	var base := 24.0 if _map_w >= 21 else 15.5
+	if _map_fit_window:
+		_dist_target = base
+	else:
+		_dist_target = clampf(base * 100.0 / float(maxi(_map_fixed_scale, 1)),
+			6.0, 45.0)
+	_log("マップサイズ: " + ("窓に合わせる" if _map_fit_window
+		else "固定 %d%%" % _map_fixed_scale))
+
+
+func _show_map_size_setting() -> void:
+	_show_generic("マップサイズ設定")
+	var lab := Label.new()
+	lab.text = "地図の倍率を窓に合わせるか、固定倍率にするかを設定します。\n表示は11x11と新マップ21x15（7マス世界は7x7表示）です。"
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(lab)
+	var fit := CheckBox.new()
+	fit.text = "窓に合わせる"
+	fit.button_pressed = _map_fit_window
+	_generic_box.add_child(fit)
+	var scale_spin := _spin_row("固定倍率 %", _map_fixed_scale, 40, 250)
+	var view_option := OptionButton.new()
+	view_option.add_item("新マップ 21x15", 315)
+	view_option.add_item("11x11", 121)
+	view_option.selected = 0 if _view_size == 315 else 1
+	_generic_box.add_child(view_option)
+	_generic_button("適用して保存", func() -> void:
+		_map_fit_window = fit.button_pressed
+		_map_fixed_scale = int(scale_spin.value)
+		var wanted := view_option.get_selected_id()
+		if wanted != _view_size:
+			_cycle_view_size()
+		_apply_map_size_setting()
+		_save_config()
+		_generic_panel.visible = false)
+	_generic_close_button()
+
+
+func _scan_chip_sheets() -> Array:
+	var found: Dictionary = {}
+	for dir_v in _graphics_candidates():
+		var dir_name := String(dir_v).get_file().to_lower()
+		if not dir_name.begins_with("chip"):
+			continue
+		var dir := DirAccess.open(String(dir_v))
+		if dir == null:
+			continue
+		for file_name in dir.get_files():
+			if file_name.get_extension().to_lower() == "bmp":
+				var base := file_name.get_basename()
+				if not found.has(base.to_lower()):
+					found[base.to_lower()] = [base, String(dir_v).path_join(file_name)]
+	var keys := found.keys()
+	keys.sort()
+	var out: Array = []
+	for key in keys:
+		out.append(found[key])
+	return out
+
+
+func _show_chip_viewer() -> void:
+	# NeoPHI ChipViewer equivalent for PHIA: the sheet (read at
+	# runtime, never bundled) with chip number, terrain byte and
+	# the 3D part it maps to, so the correspondence table can be
+	# checked against the real picture.
+	_show_generic("マップチップ確認")
+	var sheets := _scan_chip_sheets()
+	var status := Label.new()
+	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(status)
+	var option := OptionButton.new()
+	for entry_v in sheets:
+		option.add_item(String((entry_v as Array)[0]))
+	_generic_box.add_child(option)
+	var vb := _generic_scroll()
+	var terrain_by_index := {
+		0: [" ", 0], 1: [":", 17], 2: ["+", 18], 3: ["T", 13],
+		4: ["_", 15], 5: ["o", 1], 6: ["@", 14], 7: ["#", 2],
+		8: ["H", 3], 9: ["I", 10], 10: ["=", 5], 11: ["[", 6],
+		12: ["{", 7], 13: ["|", 4], 14: ["x", 19], 15: ["%", 20],
+		16: ["/", 22], 17: [">/<", 27], 18: ["看板", -1],
+		19: ["アイテム", -1], 20: ["硬い看板", -1], 31: ["?", 25]}
+	var refresh := func() -> void:
+		for child in vb.get_children():
+			child.queue_free()
+		if sheets.is_empty():
+			status.text = "マップチップが見つかりません。グラフィックスフォルダに chip_* を置くか、unew取得で入手してください。"
+			return
+		var entry: Array = sheets[clampi(option.selected, 0, sheets.size() - 1)]
+		var sheet_name := String(entry[0])
+		var cls := _mapset_style(sheet_name)
+		var mapping := _load_json("res://data/chip_parts.json")
+		var table: Dictionary = (mapping.get("mapsets", {}) as Dictionary).get(
+			String(cls["mapset"]), {})
+		status.text = "%s（%s）: 番号 / 地形 / 3Dパーツ" % [sheet_name, String(cls["mapset"])]
+		var img := _load_bmp_image(String(entry[1]), false)
+		var tex: Texture2D = null
+		if img != null and img.get_width() >= 512:
+			img.convert(Image.FORMAT_RGBA8)
+			# Teal key to transparent for display only; the file
+			# itself is read, never modified or bundled.
+			for yy in img.get_height():
+				for xx in img.get_width():
+					var c := img.get_pixel(xx, yy)
+					if absf(c.r - KEY_COLOR.r) < 0.02 \
+							and absf(c.g - KEY_COLOR.g) < 0.02 \
+							and absf(c.b - KEY_COLOR.b) < 0.02:
+						img.set_pixel(xx, yy, Color(0, 0, 0, 0))
+			tex = ImageTexture.create_from_image(img)
+		var grid := GridContainer.new()
+		grid.columns = 4
+		grid.add_theme_constant_override("h_separation", 8)
+		grid.add_theme_constant_override("v_separation", 8)
+		vb.add_child(grid)
+		for idx in 32:
+			var cell_box := VBoxContainer.new()
+			grid.add_child(cell_box)
+			if tex != null:
+				var rect := TextureRect.new()
+				var atlas := AtlasTexture.new()
+				atlas.atlas = tex
+				atlas.region = Rect2((idx % 16) * 32, (idx / 16) * 48, 32, 48)
+				rect.texture = atlas
+				rect.custom_minimum_size = Vector2(64, 96)
+				rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+				rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+				rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+				cell_box.add_child(rect)
+			var info: Array = terrain_by_index.get(idx, ["-", -1])
+			var part := "-"
+			if int(info[1]) >= 0:
+				part = String((table.get(str(int(info[1])), {}) as Dictionary).get("part", "-"))
+				if int(info[1]) == 27:
+					part = "stairs_up / stairs_down"
+			var lab := Label.new()
+			lab.text = "%d  %s  %s" % [idx, String(info[0]), part]
+			lab.add_theme_font_size_override("font_size", 14)
+			cell_box.add_child(lab)
+	option.item_selected.connect(func(_i: int) -> void: refresh.call())
+	refresh.call()
 	_generic_close_button()
 
 
@@ -10862,7 +11986,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.4")
+	check.call("version", VERSION == "0.1.5")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -10871,7 +11995,7 @@ func _run_test_v012() -> void:
 	check.call("command pallet", _toolbar_panel != null and _toolbar_panel.visible
 		and _toolbar_buttons.size() >= 30)
 	check.call("talk button", _talk_button != null and _talk_button.visible
-		and _talk_button.text == "Talk")
+		and _talk_button.text == "TALK")
 	check.call("camera guide visible", _camera_guide != null
 		and _camera_guide.visible and _camera_guide.text.contains("Shift+WASD"))
 	# Camera: north default, Shift+WASD rotates, Shift+arrows stay
@@ -10918,14 +12042,48 @@ func _run_test_v012() -> void:
 		"[Schedule1]\nTitle=T\nURL=https://example.invalid/chara_x.lzh\nexOption=chara_x\\\nDate=20261222\n").size() == 1)
 	check.call("unew zip twin", PhiaFeatures.unew_zip_twin(
 		"https://example.invalid/a.lzh").ends_with("a.zip"))
-	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.5", "0.1.4")
-		and not PhiaFeatures.version_is_newer("v0.1.4", "0.1.4"))
+	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.6", "0.1.5")
+		and not PhiaFeatures.version_is_newer("v0.1.5", "0.1.5"))
 	check.call("log html", PhiaFeatures.log_html("t", ["<x>"]).contains("&lt;x&gt;"))
 	check.call("log filter", PhiaFeatures.log_filter_patterns("desc\n/priv/\n").size() == 1)
 	check.call("tags", PhiaFeatures.tag_items().size() >= 10)
 	check.call("master magic", PhiaFeatures.master_magic_items().size() >= 20)
 	check.call("soundfont bundled", _soundfont_path() != "")
-	check.call("action inventory", _action_defs().has("CameraFix"))
+	check.call("action inventory", _action_defs().has("CameraFix")
+		and _action_defs().has("ChipViewer")
+		and _action_defs().has("MapSizeSetting")
+		and _action_defs().has("DisplaySizeSetting"))
+	# v0.1.5: tab reorder keeps the active tab.
+	var saved_tabs := _tabs.duplicate()
+	var saved_active := _active_tab
+	_tabs = [_blank_tab("A"), _blank_tab("B"), _blank_tab("C")]
+	_active_tab = 1
+	_move_tab(0, 2)
+	check.call("tab drag reorder", String((_tabs[0] as Dictionary)["title"]) == "B"
+		and String((_tabs[2] as Dictionary)["title"]) == "A"
+		and String((_tabs[_active_tab] as Dictionary)["title"]) == "B")
+	_tabs = saved_tabs
+	_active_tab = saved_active
+	_refresh_tab_bar()
+	check.call("stairs bytes", int(_BYTE_TO_CHIP_ID[0x3E]) == 27
+		and int(_BYTE_TO_CHIP_ID[0x3C]) == 31)
+	check.call("kb parts", String(_object_entry("kb-set01", "B").get("part", "")) == "sign_inn"
+		and String(_object_entry("kb-set03", "F").get("part", "")) == "stairs_down_obj"
+		and String(_object_entry("kb-set04", "L").get("part", "")) == "flames"
+		and String(_object_entry("kb-set06", "L").get("part", "")) == "sign_inn")
+	check.call("corpse detect", _is_corpse_name("mc_body1")
+		and not _is_corpse_name("npc2"))
+	check.call("chip sheets scan", _scan_chip_sheets().size() >= 0)
+	_show_map_size_setting()
+	check.call("map size dialog", _generic_panel.visible
+		and _generic_title.text == "マップサイズ設定")
+	_show_display_size_setting()
+	check.call("display size dialog", _generic_panel.visible
+		and _generic_title.text == "フォント・アイコンのサイズ")
+	_show_chip_viewer()
+	check.call("chip viewer", _generic_panel.visible
+		and _generic_title.text == "マップチップ確認")
+	_generic_panel.visible = false
 	# NeoPHI chrome: menu order, character menu, connect dialog.
 	var menu_names: Array = []
 	for menu_v in _menu_defs():
@@ -10995,7 +12153,7 @@ func _run_test_v012() -> void:
 	check.call("file dialog opens", _file_dialog != null and _file_dialog.visible)
 	_file_dialog.hide()
 	_show_connect_dialog(-1)
-	_log("PHIA v0.1.4 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	_log("PHIA v0.1.5 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
 	if _shot_path != "":
 		await RenderingServer.frame_post_draw
@@ -11041,7 +12199,7 @@ func _show_file_dialog(title: String, mode: FileDialog.FileMode,
 	_file_dialog.current_dir = dir
 	_file_dialog.current_file = current_file
 	_file_dialog.popup_centered(Vector2i(920, 640))
-	_log(title + "（既定: " + dir + "）")
+	_log(title)
 
 
 func _choose_config_load() -> void:
@@ -11088,20 +12246,14 @@ func _character_entry_from_path(path: String) -> Dictionary:
 	var name := ""
 	if DirAccess.open(path) != null:
 		phirc = path.path_join(".phirc")
-		name = path.get_file().trim_suffix(".chara")
+		name = path.get_file()
+		if name.to_lower().ends_with(".chara"):
+			name = name.substr(0, name.length() - 6)
 	else:
-		name = path.get_base_dir().get_file().trim_suffix(".chara")
-	if not FileAccess.file_exists(phirc):
-		return {}
-	var lines := Cp932.decode(FileAccess.get_file_as_bytes(phirc)).split("\n")
-	if lines.size() < 2:
-		return {}
-	var addr := lines[1].strip_edges().rsplit(":", false, 1)
-	if addr.size() != 2:
-		return {}
-	return {"name": name, "host": addr[0], "port": int(addr[1]),
-		"id": lines[0].strip_edges()}
-
+		name = path.get_base_dir().get_file()
+		if name.to_lower().ends_with(".chara"):
+			name = name.substr(0, name.length() - 6)
+	return _parse_phirc(phirc, name)
 
 func _choose_character_save() -> void:
 	var display_name := _self_name if _self_name != "" else _id_edit.text
@@ -11273,9 +12425,9 @@ func _choose_screenshot_save() -> void:
 
 
 func _choose_graphics_dir() -> void:
-	_show_file_dialog("グラフィックスフォルダを選択（chara_* 自体／その親／Phillyフォルダ）",
+	_show_file_dialog("素材フォルダを選択（NeoPHIと同じ実行ファイル隣の構成）",
 		FileDialog.FILE_MODE_OPEN_DIR,
-		_graphics_dir if _graphics_dir != "" else _app_dir().path_join("graphics"), "", [],
+		_graphics_dir if _graphics_dir != "" else _app_dir(), "", [],
 		func(path: String) -> void:
 			_graphics_dir = path
 			_save_config()

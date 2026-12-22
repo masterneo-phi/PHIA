@@ -168,6 +168,9 @@
    },
    "30": {
     "part": "door_open"
+   },
+   "31": {
+    "part": "stairs_down"
    }
   },
   "RealDungeon": {
@@ -275,6 +278,9 @@
    },
    "30": {
     "part": "door_open"
+   },
+   "31": {
+    "part": "stairs_down"
    }
   },
   "RealField": {
@@ -376,6 +382,9 @@
    },
    "30": {
     "part": "door_open"
+   },
+   "31": {
+    "part": "stairs_down"
    }
   },
   "RealFieldSnow": {
@@ -477,6 +486,9 @@
    },
    "30": {
     "part": "door_open"
+   },
+   "31": {
+    "part": "stairs_down"
    }
   },
   "RealFieldSand": {
@@ -578,6 +590,9 @@
    },
    "30": {
     "part": "door_open"
+   },
+   "31": {
+    "part": "stairs_down"
    }
   },
   "Catalog": {
@@ -677,6 +692,9 @@
    },
    "30": {
     "part": "door_open"
+   },
+   "31": {
+    "part": "stairs_down"
    }
   }
  }

@@ -32,7 +32,7 @@ func _draw() -> void:
 	if direction_tex != null and direction_tex.get_width() >= (idx + 1) * 50 \
 			and direction_tex.get_height() >= 50:
 		draw_texture_rect_region(direction_tex,
-			Rect2(Vector2.ZERO, size), Rect2(idx * 50, 0, 50, 50))
+			Rect2(Vector2((size.x - minf(size.x, size.y - 18.0)) * 0.5, 0), Vector2.ONE * minf(size.x, size.y - 18.0)), Rect2(idx * 50, 0, 50, 50))
 	else:
 		_draw_fallback()
 	# Mode plate (北固定 / 回転), opaque over the translucent dial.
