@@ -15,6 +15,7 @@ const WALL_PARTS := ["wall", "door", "locked_door", "secret_door_metal",
 var _mats: Dictionary = {}
 var _part_grid: Array = []        # part name per cell, row-major
 var _ground_h: Array = []         # walk surface height per cell
+var _terrain_h: Array = []        # natural terrain height per cell
 var _map_w := 0
 var _map_h := 0
 var _water_nodes: Array = []
@@ -301,6 +302,7 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 		_chip_opts_grid.append(entry)
 		_chip_id_grid.append(int(cells[i]))
 		_ground_h.append(0.0)
+	_compute_terrain_heights()
 	_roof_config = _load_json("res://data/roof_parts.json")
 	if _focus_cell.x >= 0:
 		_focus = _cell_pos(_focus_cell.x, _focus_cell.y) + Vector3(0, 0.55, 0)
@@ -319,8 +321,10 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	# Diorama base slab.
 	var slab_col := Color(0.16, 0.15, 0.17) if _map_style == "dungeon" else Color(0.36, 0.30, 0.22)
 	var rim_col := Color(0.22, 0.21, 0.24) if _map_style == "dungeon" else _pal_ground(Color(0.30, 0.52, 0.26))
-	_box(self, Vector3(0, -0.55, 0), Vector3(_map_w + 1.6, 0.9, _map_h + 1.6), slab_col)
-	_box(self, Vector3(0, -0.16, 0), Vector3(_map_w + 1.2, 0.14, _map_h + 1.2), rim_col)
+	_box(self, Vector3(0, -0.65, 0), Vector3(_map_w + 1.6, 0.9, _map_h + 1.6), slab_col)
+	# Slab tops at -0.20 / -0.18, below the lowered water surface
+	# (-0.12), so the diorama base never covers water cells.
+	_box(self, Vector3(0, -0.25, 0), Vector3(_map_w + 1.2, 0.14, _map_h + 1.2), rim_col)
 	for y in _map_h:
 		for x in _map_w:
 			_build_cell(x, y, _chip_opts_grid[y * _map_w + x])
@@ -362,6 +366,135 @@ func _part_at(x: int, y: int) -> String:
 func _near_part(x: int, y: int, part: String) -> bool:
 	return _part_at(x + 1, y) == part or _part_at(x - 1, y) == part \
 		or _part_at(x, y + 1) == part or _part_at(x, y - 1) == part
+
+
+# ------------------------------------------------------------- terrain
+## Natural height relief (user request 2026-12-22): the height
+## direction should give presence, with natural terrain. Fields
+## undulate gently, shores slope down to the water, and cliffs
+## read as a height difference. Roads, interiors and dungeon
+## floors stay flat, and building foundations never float or
+## sink: relief is flattened near flat / wall / water cells.
+## Heights are deterministic (same place, same height) and the
+## ground mesh shares corner heights between cells, so there are
+## no steps at cell boundaries. Indistinguishable terrain stays
+## indistinguishable: water and deep water share one surface
+## height, secret doors and barriers sit on flat ground like the
+## walls / blank ground they imitate.
+
+const NATURAL_PARTS := ["grass", "flower_grass", "dirt", "sand", "snow",
+	"tree", "rock", "fence", "signpost", "crate", "mist_floor"]
+
+
+func _compute_terrain_heights() -> void:
+	_terrain_h.clear()
+	var amp := 0.0
+	match _map_style:
+		"field":
+			amp = 0.38
+		"town":
+			amp = 0.20
+		_:
+			amp = 0.0   # dungeon floors stay flat
+	for y in _map_h:
+		for x in _map_w:
+			var part := _part_at(x, y)
+			if part in ["water", "deep_water"]:
+				_terrain_h.append(-0.12)
+				continue
+			if part in ["cliff", "rock_wall"]:
+				_terrain_h.append(0.55)
+				continue
+			if amp <= 0.0 or not (part in NATURAL_PARTS):
+				_terrain_h.append(0.0)
+				continue
+			var fx := float(x)
+			var fy := float(y)
+			var wave := 0.55 * sin(fx * 0.32 + 1.7) * cos(fy * 0.27 - 0.6) \
+				+ 0.30 * sin(fx * 0.13 - fy * 0.19 + 4.0) \
+				+ 0.15 * sin((fx + fy) * 0.51)
+			var h := amp * wave
+			# Flatten near roads / floors / walls / water so
+			# foundations and paths meet the relief smoothly.
+			var flat_near := 99
+			var shore := false
+			var cliff_near := false
+			for dy in range(-2, 3):
+				for dx in range(-2, 3):
+					var np := _part_at(x + dx, y + dy)
+					if np == "":
+						continue
+					var dist := maxi(absi(dx), absi(dy))
+					if np in ["water", "deep_water"]:
+						if dist <= 1:
+							shore = true
+						flat_near = mini(flat_near, dist)
+					elif np in ["cliff", "rock_wall"]:
+						if dist <= 1:
+							cliff_near = true
+					elif not (np in NATURAL_PARTS):
+						flat_near = mini(flat_near, dist)
+			if flat_near <= 1:
+				h *= 0.25
+			elif flat_near == 2:
+				h *= 0.6
+			if shore:
+				h = minf(h, 0.0) - 0.02
+			if cliff_near:
+				h += 0.12
+			_terrain_h.append(h)
+
+
+func _terrain_h_at(x: int, y: int) -> float:
+	if x < 0 or y < 0 or x >= _map_w or y >= _map_h \
+			or _terrain_h.size() != _map_w * _map_h:
+		return 0.0
+	return float(_terrain_h[y * _map_w + x])
+
+
+func _corner_h(x: int, y: int, cx: int, cy: int) -> float:
+	# Height of cell (x,y)'s corner (cx,cy in -1/+1): the average
+	# of the cells sharing that corner, so neighbouring terrain
+	# tiles meet without a step.
+	var sum := 0.0
+	var n := 0
+	for oy: int in [0, cy]:
+		for ox: int in [0, cx]:
+			var nx: int = x + ox
+			var ny: int = y + oy
+			if nx < 0 or ny < 0 or nx >= _map_w or ny >= _map_h:
+				sum += _terrain_h_at(x, y)
+			else:
+				sum += _terrain_h_at(nx, ny)
+			n += 1
+	return sum / float(n)
+
+
+func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
+	# Sloped ground quad with shared corner heights, plus a skirt
+	# box underneath so slopes never show a gap from the side.
+	var corners := [
+		Vector3(-0.5, _corner_h(x, y, -1, -1), -0.5),
+		Vector3(0.5, _corner_h(x, y, 1, -1), -0.5),
+		Vector3(0.5, _corner_h(x, y, 1, 1), 0.5),
+		Vector3(-0.5, _corner_h(x, y, -1, 1), 0.5),
+	]
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for idx in [0, 2, 1, 0, 3, 2]:
+		st.add_vertex(corners[idx])
+	st.generate_normals()
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.position = p
+	mi.material_override = _mat(color)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	var lowest := minf(minf(corners[0].y, corners[1].y),
+		minf(corners[2].y, corners[3].y))
+	var skirt := _box(self, p + Vector3(0, lowest - 0.14, 0),
+		Vector3(1.0, 0.28, 1.0), color.darkened(0.18))
+	skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 # ------------------------------------------------------------- buildings
@@ -635,7 +768,8 @@ func _move_player(dx: int, dy: int, dir: String) -> void:
 	if not (_part_at(nx, ny) in passable):
 		return
 	_player_cell = Vector2i(nx, ny)
-	var base := 0.12 if _part_at(nx, ny) == "bridge" else 0.0
+	var base := 0.12 if _part_at(nx, ny) == "bridge" \
+		else maxf(_terrain_h_at(nx, ny), 0.0)
 	_player_pos = _cell_pos(nx, ny) + Vector3(0, base, 0)
 	if not _focus_locked:
 		_focus_target = _player_pos + Vector3(0, 0.55, 0)
@@ -871,16 +1005,16 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 	var p := _cell_pos(x, y)
 	match part:
 		"grass":
-			_ground_tile(p, _vary(_pal(x, y, Color(0.26, 0.56, 0.25)), x, y, 0.07))
+			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.26, 0.56, 0.25)), x, y, 0.07))
 			if _hash2(x, y, 11) % 3 == 0:
-				_grass_tuft(p, x, y)
+				_grass_tuft(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"flower_grass":
-			_ground_tile(p, _vary(_pal(x, y, Color(0.29, 0.59, 0.27)), x, y, 0.07))
-			_flowers(p, x, y)
+			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.29, 0.59, 0.27)), x, y, 0.07))
+			_flowers(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"dirt":
-			_ground_tile(p, _vary(_pal(x, y, Color(0.62, 0.48, 0.34)), x, y, 0.08))
+			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.62, 0.48, 0.34)), x, y, 0.08))
 		"sand":
-			_ground_tile(p, _vary(_pal(x, y, Color(0.86, 0.76, 0.55)), x, y, 0.05))
+			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.86, 0.76, 0.55)), x, y, 0.05))
 		"cobble":
 			_ground_tile(p, _vary(_pal(x, y, Color(0.50, 0.51, 0.56)), x, y, 0.05))
 			_joint_lines(p, x, y, _pal(x, y, Color(0.34, 0.35, 0.40), -1))
@@ -893,15 +1027,11 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			# Deep water (^) must look exactly like plain water (_),
 			# with no depth or colour clue (user decision
 			# 2026-12-22): same geometry, same height, and the
-			# plain water chip's palette for both.
-			_box(self, p + Vector3(0, -0.22, 0), Vector3(1.0, 0.2, 1.0), Color(0.16, 0.30, 0.42))
-			var wcol := Color(0.14, 0.42, 0.72, 0.9)
-			var warr: Array = _water_pal_entry.get("base", [])
-			if warr.size() >= 3:
-				wcol = wcol.lerp(Color(float(warr[0]), float(warr[1]),
-					float(warr[2]), 0.9).srgb_to_linear(), 0.85)
-			var w := _box(self, p + Vector3(0, -0.06, 0), Vector3(1.0, 0.06, 1.0), wcol)
-			_water_nodes.append(w)
+			# plain water chip's palette for both. The surface sits
+			# a little below the surrounding ground (top at -0.12
+			# against ground top 0), with a wet bank strip where
+			# the water meets land.
+			_water_surface(p, x, y, true)
 		"wall", "door", "locked_door", "secret_door_metal", \
 				"secret_door_brick", "door_open", "window_wall":
 			_ground_tile(p, Color(0.55, 0.50, 0.44))
@@ -911,7 +1041,8 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			if base > 0.0:
 				_box(self, p + Vector3(0, 0.225, 0), Vector3(1.0, 0.45, 1.0), Color(0.62, 0.60, 0.58))
 			else:
-				_ground_tile(p, _vary(_pal_ground(Color(0.26, 0.56, 0.25)), x, y, 0.07))
+				_terrain_tile(p, x, y, _vary(_pal_ground(Color(0.26, 0.56, 0.25)), x, y, 0.07))
+				base = _terrain_h_at(x, y)
 			_tree(p + Vector3(0, base, 0), x, y)
 		"rock":
 			# A rock cell inside a rock/wall mass is mountain, not a
@@ -924,11 +1055,11 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				_ground_tile(p, Color(0.40, 0.38, 0.36))
 				_rock_wall_cell(p, x, y, "cliff")
 			else:
-				_ground_tile(p, _vary(_pal_ground(Color(0.30, 0.56, 0.27)), x, y, 0.07))
-				_rock(p, x, y)
+				_terrain_tile(p, x, y, _vary(_pal_ground(Color(0.30, 0.56, 0.27)), x, y, 0.07))
+				_rock(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"fence":
-			_ground_tile(p, _vary(_pal_ground(Color(0.26, 0.56, 0.25)), x, y, 0.07))
-			_fence(p, x, y)
+			_terrain_tile(p, x, y, _vary(_pal_ground(Color(0.26, 0.56, 0.25)), x, y, 0.07))
+			_fence(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"bridge":
 			_bridge_cell(p, x, y)
 		"stairs":
@@ -941,11 +1072,11 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_ground_tile(p, Color(0.46, 0.47, 0.52))
 			_lamp(p)
 		"signpost":
-			_ground_tile(p, _vary(Color(0.28, 0.57, 0.26), x, y, 0.07))
-			_signpost(p)
+			_terrain_tile(p, x, y, _vary(Color(0.28, 0.57, 0.26), x, y, 0.07))
+			_signpost(p + Vector3(0, _terrain_h_at(x, y), 0))
 		"crate":
-			_ground_tile(p, _vary(Color(0.28, 0.57, 0.26), x, y, 0.07))
-			_crate(p)
+			_terrain_tile(p, x, y, _vary(Color(0.28, 0.57, 0.26), x, y, 0.07))
+			_crate(p + Vector3(0, _terrain_h_at(x, y), 0))
 		"wood_floor":
 			_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
 				_vary(_pal(x, y, Color(0.68, 0.52, 0.34)), x, y, 0.05))
@@ -971,9 +1102,9 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				_vary(_pal(x, y, Color(0.48, 0.48, 0.52)), x, y, 0.06))
 			_joint_lines(p, x, y, _pal(x, y, Color(0.30, 0.30, 0.34), -1))
 		"snow":
-			_ground_tile(p, _vary(_pal(x, y, Color(0.92, 0.94, 0.97)), x, y, 0.03))
+			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.92, 0.94, 0.97)), x, y, 0.03))
 		"mist_floor":
-			_ground_tile(p, _vary(_pal(x, y, Color(0.55, 0.58, 0.62)), x, y, 0.06))
+			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.55, 0.58, 0.62)), x, y, 0.06))
 		"rock_wall", "cliff":
 			_ground_tile(p, Color(0.40, 0.38, 0.36))
 			_rock_wall_cell(p, x, y, part)
@@ -1062,6 +1193,31 @@ func _ground_tile(p: Vector3, color: Color) -> void:
 
 
 # ---------------------------------------------------------------- parts
+
+func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
+	# Water surface a little below the surrounding ground: ground
+	# top is y=0, water top is y=-0.12. A dark wet strip along
+	# land-facing edges makes the step read as a shoreline.
+	_box(self, p + Vector3(0, -0.30, 0), Vector3(1.0, 0.2, 1.0),
+		Color(0.16, 0.30, 0.42))
+	var wcol := Color(0.14, 0.42, 0.72, 0.9)
+	var warr: Array = _water_pal_entry.get("base", [])
+	if warr.size() >= 3:
+		wcol = wcol.lerp(Color(float(warr[0]), float(warr[1]),
+			float(warr[2]), 0.9).srgb_to_linear(), 0.85)
+	var w := _box(self, p + Vector3(0, -0.15, 0), Vector3(1.0, 0.06, 1.0), wcol)
+	_water_nodes.append(w)
+	if bank:
+		var wet := _vary(_pal_ground(Color(0.42, 0.38, 0.30)), x, y, 0.04)
+		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
+			var d: Vector2i = d_v
+			if not (_part_at(x + d.x, y + d.y) in ["water", "deep_water", "bridge"]):
+				var strip := _box(self,
+					p + Vector3(d.x * 0.44, -0.105, d.y * 0.44),
+					Vector3(0.12 if d.x != 0 else 1.0, 0.03,
+						0.12 if d.y != 0 else 1.0), wet)
+				strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
 
 func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 	# Protection circle (x) / locked circle (%): a treasure chest
@@ -1741,11 +1897,8 @@ func _fence(p: Vector3, x: int, y: int) -> void:
 			_wood_post(holder, p + dv * len, wood)
 
 
-func _bridge_cell(p: Vector3, _x: int, _y: int) -> void:
-	_box(self, p + Vector3(0, -0.22, 0), Vector3(1.0, 0.2, 1.0), Color(0.16, 0.30, 0.42))
-	var w := _box(self, p + Vector3(0, -0.06, 0), Vector3(1.0, 0.06, 1.0),
-		Color(0.14, 0.42, 0.72, 0.9))
-	_water_nodes.append(w)
+func _bridge_cell(p: Vector3, x: int, y: int) -> void:
+	_water_surface(p, x, y, false)
 	var wood := Color(0.60, 0.45, 0.29)
 	for i in 4:
 		var dz := -0.375 + float(i) * 0.25
@@ -1990,7 +2143,8 @@ func _build_object(obj: Dictionary) -> void:
 	var entry := _object_entry(graphic, variant)
 	var part := String(entry.get("part", "inflate"))
 	var root := Node3D.new()
-	root.position = _cell_pos(x, y)
+	root.position = _cell_pos(x, y) \
+		+ Vector3(0, maxf(_terrain_h_at(x, y), 0.0), 0)
 	root.rotation_degrees.y = {"F": 0.0, "S": 0.0, "R": 90.0, "E": 90.0,
 		"B": 180.0, "N": 180.0, "L": -90.0, "W": -90.0}.get(letter, 0.0)
 	add_child(root)
@@ -2348,7 +2502,8 @@ func _build_actor(actor: Dictionary, is_player: bool = false) -> void:
 	var x := int(actor.get("x", 0))
 	var y := int(actor.get("y", 0))
 	var p := _cell_pos(x, y)
-	var base := 0.12 if _part_at(x, y) == "bridge" else 0.0
+	var base := 0.12 if _part_at(x, y) == "bridge" \
+		else maxf(_terrain_h_at(x, y), 0.0)
 	var root := Node3D.new()
 	root.position = p + Vector3(0, base, 0)
 	var dir := String(actor.get("dir", "S"))
