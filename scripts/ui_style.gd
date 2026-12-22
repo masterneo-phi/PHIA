@@ -73,6 +73,7 @@ static func metal_button_stylebox(state: String) -> StyleBox:
 
 
 static func apply_metal_button(button: Button) -> void:
+	button.add_theme_font_size_override("font_size", 18)
 	## ボタン1個に金属プレートの見た目を付ける(テーマ側でなく
 	## 個別に付ける版)。フロートパネル(リスト/ツールバー)など、
 	## ダイアログテーマの外にあるボタン用。

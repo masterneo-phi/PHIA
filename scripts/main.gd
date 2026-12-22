@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.0"
+const VERSION := "0.1.2"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -9,7 +9,7 @@ const VERSION := "0.1.0"
 ## Chip -> part mapping lives in data/chip_parts.json.
 ## Sample screen lives in data/sample_town.json.
 
-const WALL_H := 1.55
+const WALL_H := 1.32
 const WALL_PARTS := ["wall", "metal_wall", "door", "locked_door", "secret_door_metal",
 	"secret_door_brick", "window_wall", "rock_wall", "cliff",
 	"glass_wall", "bars"]
@@ -24,15 +24,21 @@ var _water_nodes: Array = []
 var _time := 0.0
 
 var _camera: Camera3D
-var _yaw := -32.0                 # degrees, 0 = looking from south
-var _yaw_target := -32.0
-var _pitch := 46.0
+var _yaw := 0.0                   # degrees, 0 = camera south, looking north (NeoPHI north-fix)
+var _yaw_target := 0.0
+var _camera_fixed := false        # menu option: lock to north view
+var _auto_camera_returning := false  # non-FIX: ease back north on move start
+var _camera_guide: Label
+var _camera_fix_menu_items: Array = []
+const BASE_PITCH := 46.0  # pending user choice from angle samples
+var _pitch := BASE_PITCH
 var _dist := 25.5
 var _dist_target := 25.5
 var _dragging := false
 var _shot_path := ""
 var _focus := Vector3(0.0, 0.4, 0.0)
 var _graphics_dir := ""
+var _graphics_cli := false
 var _voxel_cache: Dictionary = {}
 var _walk_actors: Array = []      # {frames: [MeshInstance3D, MeshInstance3D], phase: float}
 var _chip_opts_grid: Array = []   # chip mapping entry per cell
@@ -80,12 +86,11 @@ var _fill: DirectionalLight3D
 var _ui_layer: CanvasLayer
 var _log_label: RichTextLabel
 var _status_label: Label
-var _chat_edit: LineEdit
+var _chat_edit: TextEdit
 var _connect_panel: PanelContainer
 var _host_edit: LineEdit
 var _port_edit: LineEdit
 var _id_edit: LineEdit
-var _pass_edit: LineEdit
 var _connect_btn: Button
 var _tod_mode := "off"
 var _tod_sec := 12 * 3600
@@ -152,6 +157,187 @@ var _tod_fade_ms := 0
 var _tod_flow: Dictionary = {}
 var _hp_text := ""
 var _cond_text := ""
+# v0.1.1 feature bundle (NeoPHI functions)
+var _config := {}
+var _config_file_path := "user://phia.ini"
+var _log_dir_path := "user://logs"
+var _screenshot_dir_path := "user://screenshots"
+var _character_dir_path := "user://characters"
+var _unew_root_path := "user://"
+var _file_dialog: FileDialog
+var _file_dialog_callback: Callable
+var _view_size := 315
+var _upgrade_requested := false
+var _tod_enabled := true
+var _bgm_enabled := true
+var _se_enabled := true
+var _automap_enabled := true
+var _log_image_enabled := true
+var _disp_magic_enabled := true
+var _history: Array = []
+var _history_idx := -1
+var _log_lines: Array = []
+var _log_scroll := true
+var _log_time := true
+var _palette_panel: PanelContainer
+var _palette_edit: LineEdit
+var _palette_box: VBoxContainer
+var _list_panel: PanelContainer
+var _list_box: VBoxContainer
+var _automap_panel: PanelContainer
+var _automap_rect: TextureRect
+var _automap_cells: Dictionary = {}
+var _automap_world := ""
+var _compass_label: Label
+var _fx_rect: ColorRect
+var _fx_label: Label
+var _fx_image: TextureRect
+var _fx_until := 0.0
+var _shake_until := 0.0
+var _shake_amp := 0.0
+var _bgm_player: AudioStreamPlayer
+var _se_players: Array = []
+var _se_next := 0
+var _bgm_area := ""
+var _bgm_override := ""
+var _bgm_current := ""
+var _fx_img_asm := {}
+var _fx_img_wait := {}
+var _register_state := {}
+var _reg_name_edit: LineEdit
+var _reg_mail_edit: LineEdit
+var _image_panel: PanelContainer
+var _image_rect: TextureRect
+var _image_http: HTTPRequest
+var _pending_image_url := ""
+var _mouse_press_pos := Vector2.ZERO
+var _mouse_press_msec := 0
+var _preview_idx := 0
+var _test_features := false
+var _no_graphics := false
+var _test_register := ""
+var _test_fx := false
+var _char_option: OptionButton
+var _tabs: Array = []
+var _active_tab := 0
+var _next_tab_id := 1
+var _tab_bar: HBoxContainer
+var _menu_actions: Array = []
+var _connect_target_tab_id := -1
+var _connect_characters: Array = []
+var _register_panel: PanelContainer
+var _register_world_select: OptionButton
+var _register_address_edit: LineEdit
+var _register_comment: Label
+var _register_help: Label
+var _register_url_button: Button
+var _register_worlds: Array = []
+var _register_url := ""
+var _character_menu_popup: PopupMenu
+var _character_menu_entries: Array = []
+var _master_menu_button: MenuButton
+var _menu_check_items: Dictionary = {}
+var _current_exp := -1
+var _graphics_status_text := ""
+var _test_tabs := false
+var _graphic_guidance_shown := false
+# v0.1.2 NeoPHI-complete bundle
+var _test_v012 := false
+var _show_connect := false
+var _show_register := false
+var _show_paths := false
+var _log_panel: PanelContainer
+var _chat_panel: PanelContainer
+var _log_title: Label
+var _chat_title: Label
+var _log_font_btn: Button
+var _chat_font_btn: Button
+var _log_bottom_btn: Button
+var _float_drag: PanelContainer = null
+var _float_resize: PanelContainer = null
+var _float_offset := Vector2.ZERO
+var _float_start_size := Vector2.ZERO
+var _float_start_mouse := Vector2.ZERO
+var _log_rect_cfg := Rect2()
+var _chat_rect_cfg := Rect2()
+var _log_font_manual := 0
+var _chat_font_manual := 0
+var _history_boundary := 0
+var _last_sent_text := ""
+var _loud := false
+var _talk_add := ""
+var _talk_button: Button
+var _talk_dragging := false
+var _talk_moved := false
+var _talk_offset := Vector2.ZERO
+var _toolbar_panel: PanelContainer
+var _toolbar_rows: VBoxContainer
+var _toolbar_buttons: Array = []
+var _toolbar_dragging := false
+var _toolbar_resizing := false
+var _toolbar_offset := Vector2.ZERO
+var _toolbar_start_w := 0.0
+var _toolbar_start_mouse := Vector2.ZERO
+var _toolbar_cols := 0
+var _status_panel: PanelContainer
+var _status_detail: Label
+var _compass_panel: PanelContainer
+var _list_lines_v012: Array = []
+var _list_selected := 0
+var _list_checks: Dictionary = {}
+var _list_active := false
+var _suppress_lists := 0
+var _held_moves: Array = []
+var _held_base_msec := 0
+var _held_last_send := 0
+var _held_repeat_started := false
+var _held_seq_sent := false
+var _held_gate := false
+var _held_last_dir := ""
+var _move_repeat_ms := 60
+var _move_repeat_start_ms := 200
+var _shortcut_f: Array = ["", "", "", "", ""]
+var _shortcut_cancel: Array = [0, 0, 0, 0, 0]
+var _list_shortcut_f: Array = [".", ".", ".", ".", "."]
+var _magic_f: Array = ["", "", "", "", "", "", ""]
+var _func_magic_fix := false
+var _alt_g_word := "hi"
+var _party_ctrl := true
+var _loud_asterisk := 0
+var _master_always := false
+var _log_html := true
+var _log_filter_on := true
+var _log_autosave := false
+var _log_filter_res: Array = []
+var _image_refs: Array = []
+var _users: Array = []
+var _priv_history: Array = []
+var _appr_item: PhiaFeatures
+var _appr_magic: PhiaFeatures
+var _bubbles: Dictionary = {}
+var _midi_player: MidiPlayer = null
+var _bgm_speed := 100
+var _bgm_path := ""
+var _http: HTTPRequest
+var _http_kind := ""
+var _unew_items: Array = []
+var _unew_pending: Dictionary = {}
+var _generic_panel: PanelContainer
+var _generic_box: VBoxContainer
+var _generic_title: Label
+var _ask_dialog: ConfirmationDialog
+var _ask_edit: LineEdit
+var _ask_edit2: LineEdit
+var _ask_callback: Callable
+var _automap_store: Dictionary = {}
+var _automap_dirty := false
+var _automap_save_msec := 0
+var _preview_root: Node3D = null
+var _update_checked := false
+var _sign_edit: TextEdit
+var _sign_preview: RichTextLabel
+var _font_spin: SpinBox
+var _font_target_log := true
 
 
 func _ready() -> void:
@@ -162,7 +348,7 @@ func _ready() -> void:
 			_yaw = float(arg.trim_prefix("--yaw="))
 			_yaw_target = _yaw
 		elif arg.begins_with("--pitch="):
-			_pitch = clampf(float(arg.trim_prefix("--pitch=")), 15.0, 80.0)
+			_pitch = clampf(float(arg.trim_prefix("--pitch=")), 15.0, 90.0)
 		elif arg.begins_with("--dist="):
 			_dist = float(arg.trim_prefix("--dist="))
 			_dist_target = _dist
@@ -180,6 +366,7 @@ func _ready() -> void:
 				_player_cell = Vector2i(int(pp[0]), int(pp[1]))
 		elif arg.begins_with("--graphics="):
 			_graphics_dir = arg.trim_prefix("--graphics=")
+			_graphics_cli = true
 		elif arg.begins_with("--map="):
 			_map_path = arg.trim_prefix("--map=")
 		elif arg.begins_with("--focus="):
@@ -206,22 +393,79 @@ func _ready() -> void:
 		elif arg.begins_with("--fast="):
 			var fv := arg.trim_prefix("--fast=")
 			_fast_forced = 1 if fv == "on" else (0 if fv == "off" else -1)
+		elif arg == "--features":
+			_test_features = true
+		elif arg == "--nographics":
+			_no_graphics = true
+		elif arg.begins_with("--test-register="):
+			_test_register = arg.trim_prefix("--test-register=")
+		elif arg == "--test-fx":
+			_test_fx = true
+		elif arg == "--test-tabs":
+			_test_tabs = true
+		elif arg == "--test-v012":
+			_test_v012 = true
+		elif arg == "--show-connect":
+			_show_connect = true
+		elif arg == "--show-register":
+			_show_register = true
+		elif arg == "--show-paths":
+			_show_paths = true
+		elif arg.begins_with("--view="):
+			_view_size = 121 if int(arg.trim_prefix("--view=")) == 121 else 315
+	_config_file_path = _initial_config_path()
+	_apply_default_paths()
+	_load_config(_config_file_path)
+	var last_cfg := String(_config.get("last_config_path", ""))
+	if last_cfg != "" and last_cfg != "user://phia.ini" and last_cfg != _config_file_path and FileAccess.file_exists(last_cfg):
+		_load_config(last_cfg)
+	for arg2 in OS.get_cmdline_user_args():
+		if arg2.begins_with("--view="):
+			_view_size = 121 if int(arg2.trim_prefix("--view=")) == 121 else 315
 	var sample := _load_json(_map_path)
 	_build_environment(String(sample.get("style", "")))
 	_build_camera()
 	_build_ui()
+	_apply_config_to_ui()
+	_v012_init()
+	if _test_features:
+		_show_palette()
+		if _automap_panel != null:
+			_automap_panel.visible = true
 	if _no_ui and _ui_layer != null:
 		_ui_layer.visible = false
 	if _show_menu and _menu_panel != null:
 		_menu_panel.visible = true
+	if _show_connect:
+		_show_connect_dialog(-1)
+	if _show_register:
+		_show_register_dialog()
+	if _show_paths:
+		_show_paths_panel()
 	var mapping := _load_json("res://data/chip_parts.json")
 	_build_town(sample, mapping)
-	if not _auto_connect.is_empty() and _auto_connect.has("id"):
+	if _test_fx:
+		_apply_fx({"kind": "dark", "args": "35 3000 0"})
+		_apply_fx({"kind": "text", "args": "C 36 3000 FXテスト"})
+	_log("接続待ちです。キャラクターメニューから接続してください")
+	_log("設定ファイル: " + _global_path(_config_file_path))
+	_log(_graphics_status())
+	if _test_register != "":
+		var rp := _test_register.split(":")
+		if rp.size() >= 2:
+			_host_edit.text = String(_auto_connect.get("host", "127.0.0.1"))
+			_port_edit.text = str(int(_auto_connect.get("port", 20119)))
+			_reg_name_edit.text = rp[0]
+			_reg_mail_edit.text = rp[2] if rp.size() >= 3 else ""
+			_on_register_pressed()
+	elif not _auto_connect.is_empty() and _auto_connect.has("id"):
 		_host_edit.text = String(_auto_connect.get("host", "127.0.0.1"))
 		_port_edit.text = str(int(_auto_connect.get("port", 20017)))
 		_id_edit.text = String(_auto_connect.get("id", ""))
 		_on_connect_pressed()
-	if _shot_path != "" and _auto_connect.is_empty():
+		if _test_tabs:
+			_run_test_tabs()
+	if _shot_path != "" and _auto_connect.is_empty() and not _test_v012:
 		await get_tree().process_frame
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
@@ -233,17 +477,29 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
+	_update_compass()
+	if _fx_rect != null and _fx_until > 0.0 and _time > _fx_until:
+		_fx_rect.visible = false
+		_fx_label.visible = false
+		_fx_image.visible = false
+		_fx_until = 0.0
 	if _online:
 		_perf_frames += 1
 		_perf_dt_sum += delta
 		_perf_dt_max = maxf(_perf_dt_max, delta)
 		_poll_held_repeat()
+	_v012_process(delta)
+	if _online:
 		_update_fast_mode()
-	if _net != null:
+	for tab_v in _tabs:
+		var tab_net: PhiNet = (tab_v as Dictionary)["net"]
+		if tab_net != null:
+			tab_net.poll()
+	if _tabs.is_empty() and _net != null:
 		_net.poll()
-		if _online:
-			_frames_online += 1
-			_run_test_walk()
+	if _online:
+		_frames_online += 1
+		_run_test_walk()
 	_apply_tod(delta)
 	_update_pets(delta)
 	_update_fx(delta)
@@ -252,6 +508,7 @@ func _process(delta: float) -> void:
 		var root := entry["root"] as Node3D
 		if is_instance_valid(root):
 			root.position = root.position.lerp(entry["pos"], minf(1.0, delta * 8.0))
+	_update_auto_camera(delta)
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
 	_focus = _focus.lerp(_focus_target, minf(1.0, delta * 5.0))
@@ -277,11 +534,6 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _chat_edit != null and _chat_edit.has_focus():
-		return
-	if _host_edit != null and (_host_edit.has_focus() or _port_edit.has_focus()
-			or _id_edit.has_focus() or _pass_edit.has_focus()):
-		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -290,77 +542,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			_dist_target = clampf(_dist_target + 1.6, 9.0, 64.0)
 		elif mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
 			_dragging = mb.pressed
+			if mb.pressed:
+				_mouse_press_pos = mb.position
+				_mouse_press_msec = Time.get_ticks_msec()
+			elif mb.button_index == MOUSE_BUTTON_LEFT and mb.position.distance_to(_mouse_press_pos) < 6.0 and Time.get_ticks_msec() - _mouse_press_msec < 400:
+				_mouse_move_to(mb.position)
 	elif event is InputEventMouseMotion and _dragging:
 		var mm := event as InputEventMouseMotion
-		_yaw_target -= mm.relative.x * 0.35
-		_pitch = clampf(_pitch + mm.relative.y * 0.2, 15.0, 80.0)
-	elif event is InputEventKey and not event.pressed:
-		var rk := event as InputEventKey
-		var rdir := _key_dir(rk.keycode)
-		if rdir != "":
-			_held_dirs.erase(rdir)
-			_held_since_msec = Time.get_ticks_msec()
-	elif event is InputEventKey and event.pressed and not event.echo:
-		var k := event as InputEventKey
-		var pdir := _key_dir(k.keycode)
-		if pdir != "" and not (pdir in _held_dirs):
-			_held_dirs.append(pdir)
-			_held_since_msec = Time.get_ticks_msec()
-			_last_repeat_msec = 0
-		match k.keycode:
-			KEY_Q, KEY_LEFT, KEY_A:
-				_yaw_target += 45.0
-			KEY_E, KEY_RIGHT, KEY_D:
-				_yaw_target -= 45.0
-			KEY_W, KEY_UP:
-				_pitch = clampf(_pitch + 5.0, 15.0, 80.0)
-			KEY_S, KEY_DOWN:
-				_pitch = clampf(_pitch - 5.0, 15.0, 80.0)
-			KEY_EQUAL, KEY_KP_ADD:
-				_dist_target = clampf(_dist_target - 2.0, 9.0, 64.0)
-			KEY_MINUS, KEY_KP_SUBTRACT:
-				_dist_target = clampf(_dist_target + 2.0, 9.0, 64.0)
-			KEY_R:
-				_yaw_target = -32.0
-				_pitch = 46.0
-				_dist_target = 25.5
-			KEY_I:
-				_move_player(0, -1, "N")
-			KEY_K:
-				_move_player(0, 1, "S")
-			KEY_J:
-				_move_player(-1, 0, "W")
-			KEY_L:
-				_move_player(1, 0, "E")
-			KEY_UP:
-				if _online:
-					_move_player(0, -1, "N")
-			KEY_DOWN:
-				if _online:
-					_move_player(0, 1, "S")
-			KEY_LEFT:
-				if _online:
-					_move_player(-1, 0, "W")
-			KEY_RIGHT:
-				if _online:
-					_move_player(1, 0, "E")
-			KEY_ENTER, KEY_KP_ENTER:
-				if _online and _chat_edit != null:
-					_chat_edit.grab_focus()
-			KEY_M:
-				if _menu_panel != null:
-					_menu_panel.visible = not _menu_panel.visible
-			KEY_V:
-				# Eagle eye: cast the spell; the wide board arrives
-				# as an eagle frame and is drawn overhead in 3D.
-				if _online and _net != null:
-					_net.send_line("cast")
-					_net.send_line("eagle eye")
-			KEY_C:
-				# eaves (default, no roof) -> auto -> cutaway -> always
-				_roof_mode = {"eaves": "auto", "auto": "cutaway",
-					"cutaway": "always", "always": "eaves"}.get(_roof_mode, "eaves")
-				print("PHIA roof mode: ", _roof_mode)
+		_rotate_camera(-mm.relative.x * 0.35, mm.relative.y * 0.2)
 
 
 # ---------------------------------------------------------------- setup
@@ -432,19 +621,29 @@ func _update_camera() -> void:
 		sin(pr),
 		cos(yr) * cos(pr)) * _dist
 	_camera.position = center + offset
-	_camera.look_at(center, Vector3.UP)
+	if _time < _shake_until:
+		_camera.position += Vector3(sin(_time * 91.0),
+			cos(_time * 113.0), sin(_time * 79.0)) * _shake_amp
+	if _pitch >= 89.5:
+		# Zenith: north stays at the top of the screen.
+		_camera.look_at(center, Vector3(0, 0, -1))
+	else:
+		_camera.look_at(center, Vector3.UP)
 
 
 func _build_ui() -> void:
 	_ui_layer = CanvasLayer.new()
 	add_child(_ui_layer)
 	var label := Label.new()
-	# Minimal UI by design: fixed 3D display, no menus. Camera help,
-	# a small connect panel, a log strip and one chat line.
-	label.text = "drag: orbit / wheel: zoom / Q,E: turn / W,S: pitch / IJKL,arrows: move / Enter: chat / C: eaves/roof / R: reset"
-	label.position = Vector2(16, 12)
+	# NeoPHI new-style menu bar and tabs are always visible; display
+	# menu items are limited to the 3D-relevant set.
+	_camera_guide = label
+	_refresh_camera_guide()
+	label.position = Vector2(16, 704)
+	label.visible = true
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var settings := LabelSettings.new()
-	settings.font_size = 18
+	settings.font_size = 15
 	settings.font_color = Color.WHITE
 	settings.outline_size = 6
 	settings.outline_color = Color(0.1, 0.12, 0.18, 0.85)
@@ -454,104 +653,394 @@ func _build_ui() -> void:
 	_status_label.label_settings = settings
 	_status_label.text = "PHIA v" + VERSION + " offline (sample town)"
 	var status_band := UiStyle.title_band(_status_label)
-	status_band.position = Vector2(16, 40)
+	status_band.position = Vector2(16, 104)
+	status_band.visible = false
 	_ui_layer.add_child(status_band)
-	# Log strip (chat / messages / lists), bottom-left.
-	_log_label = RichTextLabel.new()
-	_log_label.position = Vector2(16, 470)
-	_log_label.size = Vector2(620, 250)
-	_log_label.bbcode_enabled = false
-	_log_label.scroll_following = true
-	_log_label.add_theme_font_size_override("normal_font_size", 16)
-	_log_label.add_theme_color_override("default_color", Color(1, 1, 1, 0.95))
-	var log_bg := UiStyle.window_plate_stylebox()
-	log_bg.content_margin_left = 10
-	log_bg.content_margin_right = 10
-	log_bg.content_margin_top = 6
-	log_bg.content_margin_bottom = 6
-	_log_label.add_theme_stylebox_override("normal", log_bg)
-	_ui_layer.add_child(_log_label)
-	_chat_edit = LineEdit.new()
-	_chat_edit.position = Vector2(16, 728)
-	_chat_edit.size = Vector2(620, 34)
-	_chat_edit.placeholder_text = "chat / command (Enter to send)"
-	_chat_edit.text_submitted.connect(_on_chat_submitted)
-	_ui_layer.add_child(_chat_edit)
+	_build_log_chat_windows()
+	_compass_label = Label.new()
+	_compass_label.position = Vector2(1130, 380)
+	_compass_label.label_settings = settings
+	_ui_layer.add_child(_compass_label)
+	_fx_rect = ColorRect.new()
+	_fx_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_fx_rect.color = Color(0, 0, 0, 0)
+	_fx_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fx_rect.visible = false
+	_ui_layer.add_child(_fx_rect)
+	_fx_image = TextureRect.new()
+	_fx_image.position = Vector2(340, 90)
+	_fx_image.size = Vector2(600, 450)
+	_fx_image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_fx_image.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_fx_image.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fx_image.visible = false
+	_ui_layer.add_child(_fx_image)
+	_fx_label = Label.new()
+	_fx_label.position = Vector2(240, 300)
+	_fx_label.size = Vector2(800, 120)
+	_fx_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_fx_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var fx_settings := LabelSettings.new()
+	fx_settings.font_size = 36
+	fx_settings.font_color = Color.WHITE
+	fx_settings.outline_size = 8
+	fx_settings.outline_color = Color(0, 0, 0, 0.9)
+	_fx_label.label_settings = fx_settings
+	_fx_label.visible = false
+	_ui_layer.add_child(_fx_label)
+	_bgm_player = AudioStreamPlayer.new()
+	add_child(_bgm_player)
+	for i in 4:
+		var player := AudioStreamPlayer.new()
+		player.volume_db = -12.0
+		add_child(player)
+		_se_players.append(player)
+	_image_http = HTTPRequest.new()
+	_image_http.request_completed.connect(_on_image_http_completed)
+	add_child(_image_http)
+	_build_menu_bar()
 	_build_connect_panel()
 	_build_menu_panel()
+	_build_feature_panels()
+	_refresh_presets(false)
+	_refresh_characters()
+	_ensure_tab()
+	_refresh_tab_bar()
+
+
+func _dialog_row(parent: Container, caption: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	parent.add_child(row)
+	var lab := Label.new()
+	lab.text = caption
+	lab.custom_minimum_size = Vector2(64, 0)
+	lab.add_theme_font_size_override("font_size", 17)
+	row.add_child(lab)
+	return row
+
+
+func _dialog_title(parent: Container, text: String) -> void:
+	var lab := Label.new()
+	lab.text = text
+	lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lab.add_theme_font_size_override("font_size", 20)
+	lab.add_theme_color_override("font_color", Color(0.95, 0.9, 0.75))
+	parent.add_child(lab)
 
 
 func _build_connect_panel() -> void:
+	# NeoPHI connect dialog shape: registered character / host /
+	# port / ID, then connect or cancel. PHI IDs are issued with
+	# the password included, so there is no password field.
 	_connect_panel = PanelContainer.new()
-	_connect_panel.position = Vector2(880, 56)
-	_connect_panel.size = Vector2(360, 0)
+	_connect_panel.position = Vector2(450, 245)
+	_connect_panel.size = Vector2(380, 0)
+	_connect_panel.visible = false
 	var bg := UiStyle.window_plate_stylebox()
-	bg.content_margin_left = 18
-	bg.content_margin_right = 18
-	bg.content_margin_top = 14
-	bg.content_margin_bottom = 14
+	bg.bg_color.a = 0.97
+	bg.content_margin_left = 16
+	bg.content_margin_right = 16
+	bg.content_margin_top = 12
+	bg.content_margin_bottom = 12
 	_connect_panel.add_theme_stylebox_override("panel", bg)
 	_ui_layer.add_child(_connect_panel)
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
+	vb.add_theme_constant_override("separation", 6)
 	_connect_panel.add_child(vb)
-	var logo := TextureRect.new()
-	var logo_path := "res://assets/title_logo.png"
-	if ResourceLoader.exists(logo_path):
-		logo.texture = load(logo_path)
-	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	logo.custom_minimum_size = Vector2(324, 110)
-	vb.add_child(logo)
-	_host_edit = _field(vb, "接続先ホスト", "127.0.0.1")
-	_port_edit = _field(vb, "ポート", "20017")
-	_id_edit = _field(vb, "ID", "guest")
-	_pass_edit = _field(vb, "パスワード（ID末尾に含まれる場合は空欄）", "")
-	_pass_edit.secret = true
+	_dialog_title(vb, "接続")
+	var chara_row := _dialog_row(vb, "登録済み")
+	_char_option = OptionButton.new()
+	_char_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_char_option.clip_text = true
+	_char_option.item_selected.connect(_on_connect_chara_selected)
+	chara_row.add_child(_char_option)
+	var host_row := _dialog_row(vb, "ホスト")
+	_host_edit = LineEdit.new()
+	_host_edit.text = "127.0.0.1"
+	_host_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	host_row.add_child(_host_edit)
+	var port_row := _dialog_row(vb, "ポート")
+	_port_edit = LineEdit.new()
+	_port_edit.text = "20017"
+	_port_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_port_edit.text_changed.connect(func(_t: String) -> void:
+		_port_edit.text = _to_half_digits(_port_edit.text))
+	port_row.add_child(_port_edit)
+	var id_row := _dialog_row(vb, "ID")
+	_id_edit = LineEdit.new()
+	_id_edit.text = ""
+	_id_edit.placeholder_text = "パスワード込みのID"
+	_id_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_id_edit.text_submitted.connect(func(_t: String) -> void:
+		_on_connect_pressed())
+	id_row.add_child(_id_edit)
+	var note := Label.new()
+	note.text = "IDはパスワード込みで発行されます。パスワードを分けて入力する必要はありません。"
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.add_theme_font_size_override("font_size", 14)
+	note.add_theme_color_override("font_color", Color(0.85, 0.88, 0.95))
+	vb.add_child(note)
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_END
+	btn_row.add_theme_constant_override("separation", 6)
+	vb.add_child(btn_row)
 	_connect_btn = Button.new()
 	UiStyle.apply_metal_button(_connect_btn)
 	_connect_btn.text = "接続"
+	_connect_btn.custom_minimum_size = Vector2(96, 36)
 	_connect_btn.pressed.connect(_on_connect_pressed)
-	vb.add_child(_connect_btn)
+	btn_row.add_child(_connect_btn)
+	var cancel_btn := Button.new()
+	UiStyle.apply_metal_button(cancel_btn)
+	cancel_btn.text = "やめる"
+	cancel_btn.custom_minimum_size = Vector2(96, 36)
+	cancel_btn.pressed.connect(func() -> void:
+		_connect_panel.visible = false)
+	btn_row.add_child(cancel_btn)
+	_build_register_panel()
+
+
+func _to_half_digits(text: String) -> String:
+	var out := ""
+	for i in text.length():
+		var c := text.unicode_at(i)
+		if c >= 0xFF10 and c <= 0xFF19:
+			out += char(c - 0xFF10 + 0x30)
+		else:
+			out += text.substr(i, 1)
+	return out
+
+
+func _show_connect_dialog(target_tab_id: int = -1) -> void:
+	_connect_target_tab_id = target_tab_id
+	_refresh_characters()
+	_char_option.select(0)
+	var tab: Dictionary = {}
+	if target_tab_id >= 0:
+		tab = _tab_by_id(target_tab_id)
+	if not tab.is_empty() and String(tab.get("host", "")) != "":
+		_host_edit.text = String(tab["host"])
+		_port_edit.text = str(int(tab["port"]))
+		_id_edit.text = String(tab.get("char_id", ""))
+	else:
+		if String(_config.get("host", "")) != "":
+			_host_edit.text = String(_config["host"])
+		if String(_config.get("port", "")) != "":
+			_port_edit.text = String(_config["port"])
+		_id_edit.text = ""
+	_connect_panel.visible = true
+	_connect_panel.move_to_front()
+	_id_edit.grab_focus()
+
+
+func _on_connect_chara_selected(index: int) -> void:
+	if index <= 0 or index - 1 >= _connect_characters.size():
+		return
+	var entry: Dictionary = _connect_characters[index - 1]
+	_host_edit.text = String(entry.get("host", ""))
+	_port_edit.text = str(int(entry.get("port", 20017)))
+	_id_edit.text = String(entry.get("id", ""))
+
+
+const REGISTER_HELP_NAME := "ゲーム内のキャラクターの名前です。\n使える文字は半角英数のみ、文字数は2～31文字です。\nPHIでは他の人の名前と重複することがあります。\n重複を必要以上に恐れる必要はありません。\n他のプレイヤーの名前には、英語、造語、ローマ字など様々な物があります。\n名前は一度作成したら変更することはできません。"
+const REGISTER_HELP_MAIL := "メールアドレスの入力は必要ありません。\n入力しておくと、キャラクターのIDを紛失してしまった場合の本人確認に有効です。\nメールアドレスは一般のプレイヤーには公開されません。\nメールアドレスは後から変更することも可能です。"
+const REGISTER_HELP_ADDRESS := "世界のアドレス、ポート番号を入力します。\n入力形式は「アドレス:ポート番号」です。アドレスにはIPアドレスのほかドメイン名も使えます。"
+
+
+func _build_register_panel() -> void:
+	# NeoPHI new-character dialog shape. The password is generated
+	# automatically and issued inside the ID; it is never typed.
+	_register_panel = PanelContainer.new()
+	_register_panel.position = Vector2(360, 92)
+	_register_panel.size = Vector2(560, 0)
+	_register_panel.visible = false
+	var bg := UiStyle.window_plate_stylebox()
+	bg.bg_color.a = 0.97
+	bg.content_margin_left = 16
+	bg.content_margin_right = 16
+	bg.content_margin_top = 12
+	bg.content_margin_bottom = 12
+	_register_panel.add_theme_stylebox_override("panel", bg)
+	_ui_layer.add_child(_register_panel)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 5)
+	_register_panel.add_child(vb)
+	_dialog_title(vb, "PHIキャラクターの新規作成")
+	var world_row := _dialog_row(vb, "世界")
+	_register_world_select = OptionButton.new()
+	_register_world_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_register_world_select.clip_text = true
+	_register_world_select.item_selected.connect(_on_register_world_selected)
+	world_row.add_child(_register_world_select)
+	var address_row := _dialog_row(vb, "アドレス")
+	_register_address_edit = LineEdit.new()
+	_register_address_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_register_address_edit.focus_entered.connect(func() -> void:
+		_register_help.text = REGISTER_HELP_ADDRESS)
+	address_row.add_child(_register_address_edit)
+	_register_url_button = Button.new()
+	UiStyle.apply_metal_button(_register_url_button)
+	_register_url_button.text = "ホームページを開く"
+	_register_url_button.pressed.connect(func() -> void:
+		if _register_url.begins_with("http://") or _register_url.begins_with("https://"):
+			OS.shell_open(_register_url))
+	vb.add_child(_register_url_button)
+	_register_comment = Label.new()
+	_register_comment.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_register_comment.custom_minimum_size = Vector2(500, 58)
+	_register_comment.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	vb.add_child(_register_comment)
+	var name_row := _dialog_row(vb, "名前")
+	_reg_name_edit = LineEdit.new()
+	_reg_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_reg_name_edit.focus_entered.connect(func() -> void:
+		_register_help.text = REGISTER_HELP_NAME)
+	name_row.add_child(_reg_name_edit)
+	var mail_row := _dialog_row(vb, "メール")
+	_reg_mail_edit = LineEdit.new()
+	_reg_mail_edit.text = "@"
+	_reg_mail_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_reg_mail_edit.focus_entered.connect(func() -> void:
+		_register_help.text = REGISTER_HELP_MAIL)
+	mail_row.add_child(_reg_mail_edit)
+	_register_help = Label.new()
+	_register_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_register_help.custom_minimum_size = Vector2(500, 104)
+	_register_help.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	_register_help.modulate = Color(0.78, 0.78, 0.78)
+	vb.add_child(_register_help)
 	var note := Label.new()
-	note.text = "PHIのIDはパスワード込みで発行されます。\n分けて入力する場合だけパスワード欄へ。"
-	note.add_theme_font_size_override("font_size", 13)
-	note.add_theme_color_override("font_color", Color(0.85, 0.88, 0.95))
+	note.text = "パスワードは自動で生成され、発行される ID に含まれます。"
 	vb.add_child(note)
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_END
+	btn_row.add_theme_constant_override("separation", 6)
+	vb.add_child(btn_row)
+	var create_btn := Button.new()
+	UiStyle.apply_metal_button(create_btn)
+	create_btn.text = "作成"
+	create_btn.custom_minimum_size = Vector2(96, 36)
+	create_btn.pressed.connect(_on_register_pressed)
+	btn_row.add_child(create_btn)
+	var cancel_btn := Button.new()
+	UiStyle.apply_metal_button(cancel_btn)
+	cancel_btn.text = "キャンセル"
+	cancel_btn.custom_minimum_size = Vector2(110, 36)
+	cancel_btn.pressed.connect(func() -> void:
+		_register_panel.visible = false)
+	btn_row.add_child(cancel_btn)
 
 
-func _field(parent: Container, caption: String, initial: String) -> LineEdit:
-	var lab := Label.new()
-	lab.text = caption
-	lab.add_theme_font_size_override("font_size", 14)
-	lab.add_theme_color_override("font_color", Color(0.9, 0.92, 1.0))
-	parent.add_child(lab)
-	var edit := LineEdit.new()
-	edit.text = initial
-	parent.add_child(edit)
-	return edit
+func _register_world_list() -> Array:
+	var worlds: Array = []
+	var roots: Array = [_app_dir(), _graphics_dir,
+		OS.get_executable_path().get_base_dir(),
+		ProjectSettings.globalize_path("user://")]
+	for root_v in roots:
+		var root := String(root_v)
+		if root == "":
+			continue
+		for rel in ["resist.ini", "Config/resist.ini"]:
+			var path := _global_path(root.path_join(rel))
+			if not FileAccess.file_exists(path):
+				continue
+			var current: Dictionary = {}
+			var values: Dictionary = {}
+			for raw_v in Cp932.decode(FileAccess.get_file_as_bytes(path)).replace("\r\n", "\n").split("\n"):
+				var line := String(raw_v).strip_edges()
+				if line.begins_with("[") and line.contains("]"):
+					if not current.is_empty():
+						worlds.append(_register_world_from(current, values))
+					current = {"name": line.substr(1, line.find("]") - 1).strip_edges()}
+					values = {}
+				elif not current.is_empty() and line.contains("="):
+					values[line.substr(0, line.find("=")).strip_edges().to_lower()] = line.substr(line.find("=") + 1).strip_edges().trim_prefix("\"").trim_suffix("\"")
+			if not current.is_empty():
+				worlds.append(_register_world_from(current, values))
+			break
+		if not worlds.is_empty():
+			break
+	worlds.append({
+		"name": "指定したアドレスの世界に登録",
+		"address": _host_edit.text if _host_edit != null and _host_edit.text != "" else "127.0.0.1",
+		"port": int(_port_edit.text) if _port_edit != null and _port_edit.text.is_valid_int() else 20017,
+		"url": "",
+		"comment": "指定したアドレスの世界に登録します。\nアドレス欄に「アドレス:ポート番号」という形式で登録世界を指定します。アドレスにはドメイン名も使えます。",
+		"address_input": true})
+	return worlds
 
 
-func _log(text: String) -> void:
+func _register_world_from(current: Dictionary, values: Dictionary) -> Dictionary:
+	var comments: Array = []
+	var j := 1
+	while values.has("line%d" % j):
+		comments.append(String(values["line%d" % j]))
+		j += 1
+	return {"name": String(current.get("name", "")),
+		"address": String(values.get("address", "")),
+		"port": int(values.get("port", 20017)) if String(values.get("port", "")).is_valid_int() else 20017,
+		"url": String(values.get("url", "")),
+		"comment": "\n".join(comments),
+		"address_input": false}
+
+
+func _show_register_dialog() -> void:
+	_register_worlds = _register_world_list()
+	_register_world_select.clear()
+	for world_v in _register_worlds:
+		_register_world_select.add_item(String((world_v as Dictionary).get("name", "")))
+	_register_world_select.select(0)
+	_reg_name_edit.text = ""
+	_reg_mail_edit.text = "@"
+	_on_register_world_selected(0)
+	_register_help.text = REGISTER_HELP_NAME
+	_register_panel.visible = true
+	_register_panel.move_to_front()
+	_reg_name_edit.grab_focus()
+
+
+func _on_register_world_selected(index: int) -> void:
+	if index < 0 or index >= _register_worlds.size():
+		return
+	var world: Dictionary = _register_worlds[index]
+	_register_address_edit.text = "%s:%d" % [String(world.get("address", "")),
+		int(world.get("port", 20017))]
+	_register_address_edit.editable = bool(world.get("address_input", false))
+	_register_comment.text = String(world.get("comment", ""))
+	_register_url = String(world.get("url", ""))
+	_register_url_button.disabled = not (_register_url.begins_with("http://") or _register_url.begins_with("https://"))
+
+func _log(text: String, from_server: bool = false) -> void:
 	if _log_label == null:
 		return
-	# Strip /**/ speech tags and simple color tags for display.
-	var t := text
-	# Strip /*...*/ markup (color=, /**/ speech tags): the log is
-	# plain text, so showing the tags would be noise.
-	var re := RegEx.new()
-	re.compile("/\\*[^*]*\\*/")
-	t = re.sub(t, "", true)
-	_log_label.append_text(t + "\n")
-	print("PHIA log: ", t)
+	var plain := _strip_phi_tags(text)
+	if from_server:
+		_feed_v012_server_line(text, plain)
+	if _log_filter_on and _log_filtered(plain):
+		print("PHIA log(filtered): ", plain)
+		return
+	_log_lines.append(plain)
+	if _log_lines.size() > 2000:
+		_log_lines.pop_front()
+	var shown := _log_bbcode(text)
+	if _log_time:
+		var dt := Time.get_time_dict_from_system()
+		var fs := _log_label.get_theme_font_size("normal_font_size")
+		shown = "[font_size=%d][color=#008080][lb]%02d:%02d[rb] [/color][/font_size]" % [maxi(1, int(round(float(fs) * 0.9))), int(dt.hour), int(dt.minute)] + shown
+	_log_label.append_text(shown + "\n")
+	_log_label.scroll_following = _log_scroll
+	print("PHIA log: ", plain)
+	if _log_autosave:
+		_autosave_log_line(plain)
+	if from_server:
+		_maybe_log_image(text)
+		_play_se_for_line(plain)
+		_feed_register(plain)
 
 
 func _on_chat_submitted(text: String) -> void:
-	_chat_edit.clear()
-	_chat_edit.release_focus()
-	if _online and _net != null and not text.strip_edges().is_empty():
-		_net.send_line(text)
-		_log("> " + text)
+	_submit_chat_text(text, false)
 
 
 func _load_json(path: String) -> Dictionary:
@@ -640,9 +1129,9 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	_setup_board(sample, mapping)
 	# Diorama base slab.
-	var slab_col := Color(0.16, 0.15, 0.17) if _map_style == "dungeon" else Color(0.36, 0.30, 0.22)
+	var slab_col := Color(0.16, 0.15, 0.17) if _map_style == "dungeon" else Color(0.48, 0.42, 0.34)
 	var rim_col := Color(0.22, 0.21, 0.24) if _map_style == "dungeon" else _pal_ground(Color(0.30, 0.52, 0.26))
-	_box(self, Vector3(0, -0.65, 0), Vector3(_map_w + 1.6, 0.9, _map_h + 1.6), slab_col)
+	_box(self, Vector3(0, -0.48, 0), Vector3(_map_w + 1.2, 0.55, _map_h + 1.2), slab_col)
 	# Slab tops at -0.20 / -0.18, below the lowered water surface
 	# (-0.12), so the diorama base never covers water cells.
 	_box(self, Vector3(0, -0.25, 0), Vector3(_map_w + 1.2, 0.14, _map_h + 1.2), rim_col)
@@ -1083,6 +1572,7 @@ func _move_player(dx: int, dy: int, dir: String) -> void:
 		if _player_root != null and is_instance_valid(_player_root):
 			_player_root.rotation_degrees.y = \
 				{"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(dir, 0.0)
+		_note_movement_started()
 		_net.send_line("go " + dir)
 		_perf_steps += 1
 		_last_step_dir = dir
@@ -1105,6 +1595,8 @@ func _move_player(dx: int, dy: int, dir: String) -> void:
 		"stone_floor", "wood_floor", "bridge", "stairs", "door"]
 	if not (_part_at(nx, ny) in passable):
 		return
+	_note_movement_started()
+	_last_step_msec = Time.get_ticks_msec()
 	_player_cell = Vector2i(nx, ny)
 	var base := 0.12 if _part_at(nx, ny) == "bridge" \
 		else maxf(_terrain_h_at(nx, ny), 0.0)
@@ -1878,10 +2370,12 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	_box(holder, p + Vector3(0, wall_h / 2.0 + 0.1, 0), Vector3(1.0, wall_h, 1.0), plaster)
 	# Wall-top cap in the chip's dark tone: thick/shared walls would
 	# otherwise show a wide white slab where the roof would be.
-	_box(holder, p + Vector3(0, wall_h + 0.12, 0), Vector3(1.0, 0.05, 1.0),
+	# Cap colour is unified per wall kind/mapset, never per cell:
+	# adjacent cells with different chip ids must read as one
+	# continuous wall top (2026-12-22 user report).
+	_box(holder, p + Vector3(0, wall_h + 0.10, 0), Vector3(0.96, 0.05, 0.96),
 		Color(0.40, 0.42, 0.46) if is_metal
-		else _pal(pal_x, pal_y, Color(0.66, 0.57, 0.45), -1, 0.55) if pal_x >= 0
-		else _pal_entry(secret_entry, Color(0.66, 0.57, 0.45), -1, 0.55))
+		else _pal_entry(_wall_pal_entry, Color(0.66, 0.57, 0.45), -1, 0.55))
 	# Timber frame band under the eaves on exposed faces, plus a
 	# storey band so multi-storey facades read as stacked floors.
 	var timber := Color(0.32, 0.34, 0.38) if is_metal else Color(0.42, 0.30, 0.20)
@@ -1954,20 +2448,10 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# finish: no inferred roof, see _detect_buildings). Exterior and
 	# courtyard faces get a layered ledge protruding outward only,
 	# so the interior stays open; interior faces get a flush rim.
-	var eave_cols := [Color(0.72, 0.34, 0.26), Color(0.36, 0.44, 0.62),
-		Color(0.55, 0.38, 0.26), Color(0.42, 0.52, 0.44)]
-	var eave_col: Color = eave_cols[absi(bid) % eave_cols.size()] if bid >= 0 \
-		else Color(0.55, 0.38, 0.26)
-	if bid >= 0:
-		var ec := String(_buildings[bid].get("eave_color", ""))
-		if ec == "":
-			ec = String(_buildings[bid].get("roof_color", ""))
-		if ec != "":
-			eave_col = Color.html(ec)
-		else:
-			# Eave tone from the wall chip itself, not a candy palette.
-			eave_col = _pal(pal_x, pal_y, eave_col, -1, 0.7) if pal_x >= 0 \
-				else _pal_entry(secret_entry, eave_col, -1, 0.7)
+	# One eave tone per mapset/wall kind. Building-component or
+	# per-cell colour changes made continuous walls look patched.
+	var eave_col := _pal_entry(_wall_pal_entry,
+		Color(0.55, 0.38, 0.26), -1, 0.7)
 	if is_metal:
 		eave_col = Color(0.45, 0.47, 0.51)
 	for dir_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
@@ -2455,9 +2939,9 @@ func _eave_segment(holder: Node3D, p: Vector3, dir: Vector2i,
 		# overlap above the alley.
 		var shrink := 0.07 if narrow_alley else 0.0
 		layers = [
-			[0.505 - shrink, wall_h + 0.02, 1.0, 0.14, 0.07, col.darkened(0.32)],
-			[0.46 - shrink, wall_h + 0.17, 1.0, 0.11, 0.30 - shrink * 2.0, col],
-			[0.43 - shrink, wall_h + 0.255, 1.0, 0.07, 0.24 - shrink * 2.0, col.lightened(0.14)],
+			[0.50 - shrink, wall_h + 0.01, 1.0, 0.10, 0.05, col.darkened(0.32)],
+			[0.46 - shrink, wall_h + 0.13, 1.0, 0.09, 0.22 - shrink * 2.0, col],
+			[0.44 - shrink, wall_h + 0.20, 1.0, 0.06, 0.18 - shrink * 2.0, col.lightened(0.14)],
 		]
 	for layer in layers:
 		var off: float = layer[0]
@@ -3249,32 +3733,101 @@ const MIN_HALF_DEPTH := 0.9       # px; thin parts keep some thickness
 const KEY_COLOR := Color(0.0, 128.0 / 255.0, 128.0 / 255.0)
 
 
+func _graphics_roots() -> Array:
+	# NeoPHI asset bases: chosen folder, executable folder, the
+	# folder containing a macOS .app, current folder, common
+	# download locations (one level), and the user data folder.
+	var roots: Array = []
+	var add_root := func(path: String) -> void:
+		var clean := _global_path(path).simplify_path()
+		if clean != "" and not roots.has(clean):
+			roots.append(clean)
+	if _graphics_dir != "":
+		add_root.call(_graphics_dir)
+	var env := OS.get_environment("PHI3D_GRAPHICS_DIR")
+	if env != "":
+		add_root.call(env)
+	add_root.call(_app_dir())
+	var exe_dir := OS.get_executable_path().get_base_dir()
+	add_root.call(exe_dir)
+	if OS.get_executable_path().contains(".app/"):
+		add_root.call(exe_dir.get_base_dir().get_base_dir().get_base_dir())
+	add_root.call(".")
+	add_root.call(ProjectSettings.globalize_path("res://").path_join("../phi-option-data"))
+	var home := OS.get_environment("HOME")
+	if home != "":
+		add_root.call(home.path_join("workspace/phi-option-data"))
+		for name in ["Downloads", "Desktop", "Documents"]:
+			var common := home.path_join(name)
+			add_root.call(common)
+			var da := DirAccess.open(common)
+			if da != null:
+				for sub in da.get_directories():
+					if not sub.begins_with(".") and not sub.ends_with(".app"):
+						add_root.call(common.path_join(sub))
+		add_root.call(home)
+	add_root.call("/Applications")
+	add_root.call(ProjectSettings.globalize_path("user://graphics"))
+	add_root.call(_global_path(_unew_root_path.path_join("graphics")))
+	add_root.call(_global_path(_unew_root_path))
+	return roots
+
+
 func _graphics_candidates() -> Array:
+	if _no_graphics:
+		return []
 	if not _candidates_cache.is_empty():
 		return _candidates_cache
 	var dirs: Array = []
-	if _graphics_dir != "":
-		dirs.append(_graphics_dir)
-	var env := OS.get_environment("PHI3D_GRAPHICS_DIR")
-	if env != "":
-		dirs.append(env)
-	var roots := [
-		ProjectSettings.globalize_path("res://").path_join("../phi-option-data"),
-		OS.get_executable_path().get_base_dir().path_join("graphics"),
-		OS.get_executable_path().get_base_dir().path_join("../../phi-option-data"),
-		ProjectSettings.globalize_path("user://graphics"),
-	]
-	for root_v in roots:
-		var root := String(root_v).simplify_path()
-		dirs.append(root)
-		var da := DirAccess.open(root)
-		if da != null:
+	var add_dir := func(path: String) -> void:
+		var clean := _global_path(path).simplify_path()
+		if clean != "" and DirAccess.open(clean) != null and not dirs.has(clean):
+			dirs.append(clean)
+	for root_v in _graphics_roots():
+		var root := String(root_v)
+		# The root itself may be a chara_* folder, contain chara_*
+		# folders, or be a Philly root (chara/ and Skins/*/chara/).
+		add_dir.call(root)
+		add_dir.call(root.path_join("graphics"))
+		add_dir.call(root.path_join("chara"))
+		for base in [root, root.path_join("graphics")]:
+			var da := DirAccess.open(base)
+			if da == null:
+				continue
 			for sub in da.get_directories():
-				if sub.begins_with("chara") or sub.begins_with("chip"):
-					dirs.append(root.path_join(sub))
+				var lower := sub.to_lower()
+				if lower.begins_with("chara") or lower.begins_with("chip"):
+					add_dir.call(base.path_join(sub))
+		var skins := DirAccess.open(root.path_join("Skins"))
+		if skins != null:
+			for skin in skins.get_directories():
+				add_dir.call(root.path_join("Skins").path_join(skin).path_join("chara"))
+				add_dir.call(root.path_join("Skins").path_join(skin).path_join("chip"))
 	_candidates_cache = dirs
 	return dirs
 
+
+func _graphics_status() -> String:
+	var found := _scan_chara_graphics()
+	var dirs_with_bmp: Array = []
+	for entry_v in found:
+		var dir := String((entry_v as Array)[1]).get_base_dir()
+		if not dirs_with_bmp.has(dir):
+			dirs_with_bmp.append(dir)
+	dirs_with_bmp.sort_custom(func(a: String, b: String) -> bool:
+		var chosen := _global_path(_graphics_dir)
+		var a_chosen := a == chosen or a.begins_with(chosen + "/")
+		var b_chosen := b == chosen or b.begins_with(chosen + "/")
+		if a_chosen != b_chosen:
+			return a_chosen
+		return a < b)
+	if found.is_empty():
+		_graphics_status_text = "キャラグラ: 見つかりません（簡易表示）。ファイル＞グラフィックスフォルダ選択... で chara_* フォルダか、その親フォルダを指定してください。既定の置き場所: " + _app_dir().path_join("graphics")
+	else:
+		_graphics_status_text = "キャラグラ: %d件読み込み可能（%s）" % [found.size(), ", ".join(dirs_with_bmp.slice(0, 3))]
+	if _camera_guide != null:
+		_refresh_camera_guide()
+	return _graphics_status_text
 
 func _find_graphic(name: String) -> String:
 	if name == "":
@@ -3308,6 +3861,9 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary) -> bool:
 	if path == "":
 		if graphic != "":
 			push_warning("PHIA: graphic not found, capsule fallback: " + graphic)
+			if _online and not _graphic_guidance_shown:
+				_graphic_guidance_shown = true
+				_log(_graphics_status())
 		return false
 	var img := Image.load_from_file(path)
 	if img == null or img.get_width() < 96 or img.get_height() < 128:
@@ -4001,29 +4557,82 @@ const _BYTE_TO_CHIP_ID := {
 
 
 func _on_connect_pressed() -> void:
-	if _online or (_net != null and _net.is_open()):
-		if _net != null:
-			_net.disconnect_graceful()
-		return
 	var host := _host_edit.text.strip_edges()
-	var port := int(_port_edit.text.strip_edges())
+	var port_text := _to_half_digits(_port_edit.text.strip_edges())
 	var uid := _id_edit.text.strip_edges()
-	var password := _pass_edit.text.strip_edges()
-	if password != "":
-		uid += password
-	if host == "" or port <= 0 or uid == "":
-		_log("接続先・ポート・IDを入力してください")
+	if host == "" or uid == "" or not port_text.is_valid_int():
+		_log("ホスト・ポート・ID を正しく入力してください")
 		return
+	var port := int(port_text)
+	if port < 1 or port > 65535:
+		_log("ポートは 1〜65535 の整数で入力してください")
+		return
+	# NeoPHI: no target means reuse the same character's tab if
+	# there is one; otherwise use a pristine tab or a new tab.
+	var tab_index := -1
+	if _connect_target_tab_id >= 0:
+		for i in _tabs.size():
+			if int((_tabs[i] as Dictionary)["id"]) == _connect_target_tab_id:
+				tab_index = i
+				break
+	if tab_index < 0:
+		for i in _tabs.size():
+			var t: Dictionary = _tabs[i]
+			if String(t.get("host", "")) == host and int(t.get("port", 0)) == port and String(t.get("char_id", "")) == uid:
+				tab_index = i
+				break
+	if tab_index < 0:
+		tab_index = _take_pristine_tab_index()
+	if tab_index < 0:
+		_save_active_tab()
+		_tabs.append(_blank_tab("未接続"))
+		tab_index = _tabs.size() - 1
+	_switch_tab(tab_index)
+	var tab := _ensure_tab()
+	var existing_net: PhiNet = tab.get("net")
+	if existing_net != null and existing_net.is_open():
+		_connect_panel.visible = false
+		_log("このキャラクターは接続中です")
+		return
+	_config["host"] = host
+	_config["port"] = str(port)
+	_save_config()
+	tab["host"] = host
+	tab["port"] = port
+	tab["char_id"] = uid
+	var display_name := uid
+	for entry_v in _connect_characters:
+		var entry: Dictionary = entry_v
+		if String(entry.get("host", "")) == host and int(entry.get("port", 0)) == port and String(entry.get("id", "")) == uid:
+			display_name = String(entry.get("name", uid))
+			break
+	tab["title"] = display_name
 	_net = PhiNet.new()
-	_net.map_size = 121
-	_net.event_received.connect(_on_net_event)
-	_net.session_error.connect(func(msg: String) -> void: _log(msg))
-	_net.session_closed.connect(_on_net_closed)
+	_net.map_size = _view_size
+	_net.desired_map_size = _view_size
+	tab["net"] = _net
+	var tab_id := int(tab["id"])
+	_net.event_received.connect(func(event: Dictionary) -> void:
+		_on_tab_net_event(event, tab_id))
+	_net.session_error.connect(func(msg: String) -> void:
+		_on_tab_log(msg, tab_id))
+	_net.session_closed.connect(func() -> void:
+		_on_tab_closed(tab_id))
+	_connect_panel.visible = false
+	_refresh_tab_bar()
 	_status_label.text = "connecting %s:%d ..." % [host, port]
-	_connect_btn.text = "切断"
-	_log("接続中 %s:%d (ID %s)" % [host, port, _id_edit.text.strip_edges()])
+	_connect_btn.text = "接続"
+	_log("接続中 %s:%d" % [host, port])
 	_net.connect_to(host, port, uid)
 
+
+func _take_pristine_tab_index() -> int:
+	for i in _tabs.size():
+		var t: Dictionary = _tabs[i]
+		var net: PhiNet = t.get("net")
+		if (net == null or not net.is_open()) and String(t.get("host", "")) == "" and String(t.get("char_id", "")) == "" and not bool(t.get("online", false)):
+			return i
+	return -1
 
 func _on_net_closed() -> void:
 	_online = false
@@ -4034,6 +4643,8 @@ func _on_net_closed() -> void:
 		_test_done = true
 		print("PHIA test: closed before walk finished")
 		get_tree().quit()
+	if _test_register != "":
+		print("PHIA test: register closed")
 
 
 func _on_net_event(event: Dictionary) -> void:
@@ -4057,6 +4668,15 @@ func _on_net_event(event: Dictionary) -> void:
 				_connect_panel.visible = false
 				_status_label.text = "%s @ %s" % [_self_name, _world_name]
 				_log("ログイン: " + _self_name)
+				_sync_appraisal_context()
+				_save_active_tab()
+				_refresh_tab_bar()
+				if _view_size == 315 and _net != null:
+					var net_ref := _net
+					await get_tree().create_timer(0.8).timeout
+					if net_ref.is_open():
+						_upgrade_requested = true
+						net_ref.send_line("#ex-map size=%d" % _view_size)
 				print("PHIA online: login ", _self_name)
 			if event.has("mapset"):
 				_mapset = String(event["mapset"])
@@ -4071,16 +4691,65 @@ func _on_net_event(event: Dictionary) -> void:
 				_area_name = String(event["area"])
 				_status_label.text = "%s @ %s / %s" % [
 					_self_name, _world_name, _area_name]
+				_sync_appraisal_context()
 		"map":
 			_apply_map(event)
 		"message":
-			_log(String(event.get("text", "")))
+			_log(String(event.get("text", "")), true)
 			_combat_fx_from_log(String(event.get("text", "")))
+		"user":
+			var found_user := false
+			for u_v in _users:
+				if String((u_v as Dictionary).get("name", "")) == String(event.get("name", "")):
+					(u_v as Dictionary)["no"] = int(event.get("no", 0))
+					found_user = true
+			if not found_user:
+				_users.append({"name": String(event.get("name", "")), "no": int(event.get("no", 0))})
+		"edit":
+			_on_edit_event(String(event.get("mode", "")))
 		"list":
 			var lines: Array = event.get("lines", [])
 			for line_v in lines:
-				_log(String(line_v))
+				_log(String(line_v), true)
+			if not lines.is_empty():
+				if _suppress_lists > 0:
+					_suppress_lists -= 1
+				else:
+					_show_list_panel(lines)
+		"transferConfirm":
+			var dlg := ConfirmationDialog.new()
+			dlg.dialog_text = "別のホスト %s:%d へ世界移動しますか？" % [
+				String(event.get("host", "")), int(event.get("port", 0))]
+			dlg.confirmed.connect(func() -> void:
+				if _net != null:
+					_net.answer_transfer(true))
+			dlg.canceled.connect(func() -> void:
+				if _net != null:
+					_net.answer_transfer(false))
+			_ui_layer.add_child(dlg)
+			dlg.popup_centered()
+		"transferDone":
+			_online = false
+			_board_sig = ""
+			_clear_board_holders()
+			_host_edit.text = String(event.get("host", _host_edit.text))
+			_port_edit.text = str(int(event.get("port", 0)))
+			_automap_cells.clear()
+			_log("世界移動しました")
+		"registered":
+			_on_registered(String(event.get("id", "")))
+		"bgm":
+			_bgm_area = String(event.get("name", ""))
+			_refresh_bgm()
+		"bgmSpeed":
+			_bgm_speed = int(event.get("speed", 100))
+			if _midi_player != null:
+				_midi_player.play_speed = clampf(float(_bgm_speed) / 100.0, 0.1, 4.0)
+		"dispMagic":
+			_apply_disp_magic(event)
 		"fx":
+			if String(event.get("kind", "")) != "tod":
+				_apply_fx(event)
 			if String(event.get("kind", "")) == "tod":
 				_tod_mode = String(event.get("mode", "off"))
 				_tod_sec = int(event.get("sec", _tod_sec))
@@ -4097,7 +4766,16 @@ func _on_net_event(event: Dictionary) -> void:
 		"cond":
 			_cond_text = String(event.get("text", ""))
 		"mapSizeReply":
-			print("PHIA online: map size reply ", event.get("size"))
+			var reply := int(event.get("size", 0))
+			print("PHIA online: map size reply ", reply)
+			if _view_size == 315 and reply == 121 and _upgrade_requested:
+				_log("この世界は新マップ21x15に未対応のため、11x11で表示します")
+			elif reply == 57:
+				# 7-cell world: not a selectable mode, display follows
+				# the world spec only (2026-12-22).
+				_log("この世界は7x7のため、7x7で表示します")
+			else:
+				_log("マップ: %s" % str(reply))
 
 
 func _mapset_style(sheet: String) -> Dictionary:
@@ -4186,9 +4864,22 @@ func _clear_world() -> void:
 	_actor_nodes.clear()
 	_player_root = null
 	_alpha_mats.clear()
+	_cell_holders.clear()
+	_obj_holders.clear()
+	_roof_nodes.clear()
+	_edge_nodes.clear()
+	_slab_nodes.clear()
+	_fx_nodes.clear()
+	_pets.clear()
+	_bubbles.clear()
+	_preview_root = null
+	_board_sig = ""
 
 
 func _apply_map(event: Dictionary) -> void:
+	_repeat_on_map()
+	if not _tabs.is_empty():
+		(_tabs[_active_tab] as Dictionary)["last_map"] = event.duplicate()
 	if _eagle_active:
 		# Eagle board is isolated and discarded; normal frame
 		# rebuilds from scratch so eagle terrain never persists.
@@ -4196,7 +4887,7 @@ func _apply_map(event: Dictionary) -> void:
 		_clear_board_holders()
 		_board_sig = ""
 		_dist_target = 17.0
-		_pitch = 46.0
+		_pitch = BASE_PITCH
 	var w := int(event.get("w", 0))
 	var h := int(event.get("h", 0))
 	var cells: Array = event.get("cells", [])
@@ -4233,13 +4924,16 @@ func _apply_map(event: Dictionary) -> void:
 		if _pending_step_msec > 0:
 			_latency_list.append(float(Time.get_ticks_msec() - _pending_step_msec))
 			_pending_step_msec = 0
+	_record_automap(w, h, cells)
 	_update_actors(event, actors)
+	if w >= 21:
+		_dist_target = maxf(_dist_target, 24.0)
 	# Camera follows the self cell (board centre, or dz selfCell).
 	if _player_cell.x >= 0:
 		_focus_target = _cell_pos(_player_cell.x, _player_cell.y) \
 			+ Vector3(0, 0.55, 0)
-		if _dist_target > 20.0:
-			_dist_target = 17.0
+		if w < 21 and _dist_target > 20.0:
+			_dist_target = 15.5
 
 
 func _capture_into(holder: Node3D, before_count: int) -> void:
@@ -4358,10 +5052,10 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	# Slab: persistent, resized only when the board size changes.
 	if _slab_nodes.is_empty() or not is_instance_valid(_slab_nodes[0]):
 		_slab_nodes.clear()
-		var slab_col := Color(0.16, 0.15, 0.17) if _map_style == "dungeon" else Color(0.36, 0.30, 0.22)
+		var slab_col := Color(0.16, 0.15, 0.17) if _map_style == "dungeon" else Color(0.48, 0.42, 0.34)
 		var rim_col := Color(0.22, 0.21, 0.24) if _map_style == "dungeon" else _pal_ground(Color(0.30, 0.52, 0.26))
-		_slab_nodes.append(_box(self, Vector3(0, -0.65, 0),
-			Vector3(w + 1.6, 0.9, h + 1.6), slab_col))
+		_slab_nodes.append(_box(self, Vector3(0, -0.48, 0),
+			Vector3(w + 1.2, 0.55, h + 1.2), slab_col))
 		_slab_nodes.append(_box(self, Vector3(0, -0.25, 0),
 			Vector3(w + 1.2, 0.14, h + 1.2), rim_col))
 	# Cells diff.
@@ -4673,7 +5367,9 @@ func _apply_tod(delta: float) -> void:
 	if _sun == null or _env_node == null:
 		return
 	var phase := "day"
-	if _tod_mode == "fixed":
+	if not _tod_enabled:
+		pass
+	elif _tod_mode == "fixed":
 		phase = _tod_phase
 	elif _tod_mode == "flow" and not _tod_flow.is_empty():
 		# flow <sec> <elapsed> <dur> <then> <phase>...: phases are
@@ -5075,6 +5771,9 @@ func _apply_status(text: String) -> void:
 	if parts.size() >= 5:
 		_hp_text = "HP %s/%s MP %s/%s" % [parts[1], parts[2],
 			parts[3], parts[4]]
+		if parts.size() >= 6 and String(parts[5]).is_valid_int():
+			_current_exp = int(parts[5])
+			_update_master_magic_visibility()
 		_status_label.text = "%s @ %s / %s  %s" % [_self_name,
 			_world_name, _area_name, _hp_text]
 
@@ -5201,8 +5900,8 @@ func _build_menu_panel() -> void:
 	# (2026-12-22): 2D items (map size, old style, 2D chips,
 	# rotation mode, smooth scroll) are removed; camera, quality,
 	# eagle eye, roof/eaves, graphics and tod state are kept.
-	# Ambiguous items (view size, tabs, palette, automapping,
-	# tod on/off) are listed in README as options, not decided.
+	# View size, palette, automapping and tod on/off were added
+	# in v0.1.1; tabs remain a judgement item in README.
 	_menu_panel = PanelContainer.new()
 	_menu_panel.position = Vector2(16, 84)
 	_menu_panel.size = Vector2(300, 0)
@@ -5218,25 +5917,22 @@ func _build_menu_panel() -> void:
 	vb.add_theme_constant_override("separation", 6)
 	_menu_panel.add_child(vb)
 	var title := Label.new()
-	title.text = "表示メニュー (M)"
-	title.add_theme_font_size_override("font_size", 16)
+	title.text = "表示メニュー (Shift+M)"
+	title.add_theme_font_size_override("font_size", 19)
 	title.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
 	vb.add_child(title)
 	var items := [
-		["カメラリセット (R)", func() -> void:
-			_yaw_target = -32.0
-			_pitch = 46.0
-			_dist_target = 17.0 if _online else 25.5],
-		["カメラを回す (Q/E)", func() -> void: _yaw_target += 45.0],
-		["俯角を上げる (W)", func() -> void:
-			_pitch = clampf(_pitch + 5.0, 15.0, 80.0)],
-		["俯角を下げる (S)", func() -> void:
-			_pitch = clampf(_pitch - 5.0, 15.0, 80.0)],
-		["近づく (+)", func() -> void:
+		["カメラリセット（北向き）(Shift+R)", func() -> void: _reset_camera()],
+		["カメラFIX（北向き固定）切替", func() -> void:
+			_set_camera_fixed(not _camera_fixed)],
+		["カメラを回す (Shift+A/D)", func() -> void: _rotate_camera(45.0, 0.0)],
+		["俯角を上げる (Shift+W)", func() -> void: _rotate_camera(0.0, 5.0)],
+		["俯角を下げる (Shift+S)", func() -> void: _rotate_camera(0.0, -5.0)],
+		["近づく (Shift+E)", func() -> void:
 			_dist_target = clampf(_dist_target - 2.0, 9.0, 64.0)],
-		["離れる (-)", func() -> void:
+		["離れる (Shift+Q)", func() -> void:
 			_dist_target = clampf(_dist_target + 2.0, 9.0, 64.0)],
-		["屋根/軒 切替 (C)", func() -> void:
+		["屋根/軒 切替 (Shift+C)", func() -> void:
 			_roof_mode = {"eaves": "auto", "auto": "cutaway",
 				"cutaway": "always", "always": "eaves"}.get(_roof_mode, "eaves")
 			_roof_sig = ""
@@ -5262,8 +5958,48 @@ func _build_menu_panel() -> void:
 			_log("グラフィックキャッシュを破棄しました")],
 		["時間帯の状態", func() -> void:
 			_log("時間帯: mode=%s phase=%s" % [_tod_mode, _tod_phase])],
-		["接続パネル表示/非表示", func() -> void:
-			_connect_panel.visible = not _connect_panel.visible],
+		["マップ 11x11/新マップ21x15", func() -> void: _cycle_view_size()],
+		["コマンドパレット (Ctrl+K)", func() -> void: _show_palette()],
+		["オートマッピング表示/非表示", func() -> void:
+			_automap_enabled = not _automap_enabled
+			if _automap_panel != null:
+				_automap_panel.visible = _automap_enabled
+			_save_config()],
+		["時間帯色調 ON/OFF", func() -> void:
+			_tod_enabled = not _tod_enabled
+			_log("時間帯色調: " + ("ON" if _tod_enabled else "OFF"))
+			_save_config()],
+		["BGM ON/OFF", func() -> void:
+			_bgm_enabled = not _bgm_enabled
+			_refresh_bgm()
+			_save_config()],
+		["SE ON/OFF", func() -> void:
+			_se_enabled = not _se_enabled
+			_log("SE: " + ("ON" if _se_enabled else "OFF"))
+			_save_config()],
+		["ログ内画像 ON/OFF", func() -> void:
+			_log_image_enabled = not _log_image_enabled
+			_save_config()],
+		["魔法軌跡 ON/OFF", func() -> void:
+			_disp_magic_enabled = not _disp_magic_enabled
+			if _online and _net != null:
+				_net.send_line("#ex-switch ex-disp-magic=" \
+					+ ("true" if _disp_magic_enabled else "false"))
+			_save_config()],
+		["ログ時刻 ON/OFF", func() -> void:
+			_log_time = not _log_time
+			_save_config()],
+		["ログ自動スクロール ON/OFF", func() -> void:
+			_log_scroll = not _log_scroll
+			_save_config()],
+		["ログを保存", func() -> void: _save_log()],
+		["ログをコピー", func() -> void:
+			DisplayServer.clipboard_set("\n".join(_log_lines))
+			_log("ログをコピーしました")],
+		["スクリーンショット保存", func() -> void: _save_screenshot()],
+		["キャラグラ立体化プレビュー", func() -> void: _cycle_preview()],
+		["サウンドテスト", func() -> void: _show_sound_test()],
+		["接続", func() -> void: _show_connect_dialog(-1)],
 	]
 	for item in items:
 		var btn := Button.new()
@@ -5273,6 +6009,5041 @@ func _build_menu_panel() -> void:
 		vb.add_child(btn)
 	var note := Label.new()
 	note.text = "3D表示固定。新スタイルのみ（旧スタイル・切替なし）。"
-	note.add_theme_font_size_override("font_size", 12)
+	note.add_theme_font_size_override("font_size", 15)
 	note.add_theme_color_override("font_color", Color(0.85, 0.88, 0.95))
 	vb.add_child(note)
+
+
+# ------------------------------------------------- v0.1.1 feature bundle
+## NeoPHI functions added 2026-12-22: config persistence,
+## view size, command palette, list selection, input history,
+## automapping, tod/bgm/se/image/disp-magic toggles, FX overlays,
+## register UI, mouse move, compass, log save/copy, screenshot,
+## sound test and character preview.
+
+func _app_dir() -> String:
+	# The folder the user sees next to the app: project folder in
+	# development, executable folder when exported, and the folder
+	# containing PHIA.app on macOS.
+	if OS.has_feature("editor") or OS.get_executable_path().get_file().to_lower().begins_with("godot"):
+		return ProjectSettings.globalize_path("res://").simplify_path()
+	var exe := OS.get_executable_path()
+	var dir := exe.get_base_dir()
+	if exe.contains(".app/"):
+		dir = dir.get_base_dir().get_base_dir().get_base_dir()
+	return dir.simplify_path()
+
+
+func _dir_writable(dir: String) -> bool:
+	DirAccess.make_dir_recursive_absolute(dir)
+	var probe := dir.path_join(".phia_write_test")
+	var f := FileAccess.open(probe, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.close()
+	DirAccess.remove_absolute(probe)
+	return true
+
+
+func _default_config_path() -> String:
+	var beside := _app_dir().path_join("phia.ini")
+	if FileAccess.file_exists(beside) or _dir_writable(_app_dir()):
+		return beside
+	return "user://phia.ini"
+
+
+func _initial_config_path() -> String:
+	return _default_config_path()
+
+
+func _apply_default_paths() -> void:
+	_character_dir_path = _app_dir().path_join("characters")
+	_log_dir_path = _app_dir().path_join("logs")
+	_screenshot_dir_path = _app_dir().path_join("ScreenShot")
+	_unew_root_path = _app_dir()
+	if _graphics_dir == "" and not _graphics_cli:
+		_graphics_dir = _app_dir().path_join("graphics")
+
+
+func _paths_text() -> String:
+	return "\n".join([
+		"設定ファイル: " + _global_path(_config_file_path),
+		"キャラデータ: " + _global_path(_character_dir_path),
+		"ログ保存先: " + _global_path(_log_dir_path),
+		"スクリーンショット: " + _global_path(_screenshot_dir_path),
+		"グラフィックス: " + _global_path(_graphics_dir),
+		"unew展開先: " + _global_path(_unew_root_path),
+		"鑑定リスト: " + ProjectSettings.globalize_path("user://Appraisal"),
+		"オートマッピング記録: " + ProjectSettings.globalize_path("user://automap.json"),
+		_graphics_status()])
+
+
+func _show_paths_panel() -> void:
+	_show_generic("保存先・設定パス")
+	var vb := _generic_scroll()
+	var lab := Label.new()
+	lab.text = _paths_text()
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lab.custom_minimum_size.x = 590
+	vb.add_child(lab)
+	_scroll_button(vb, "設定ファイル読み込み...", func() -> void: _choose_config_load())
+	_scroll_button(vb, "設定ファイル保存...", func() -> void: _choose_config_save())
+	_scroll_button(vb, "NeoPHI設定を読み込む...", func() -> void: _choose_neophi_settings())
+	_scroll_button(vb, "キャラデータ保存先...", func() -> void: _choose_character_dir())
+	_scroll_button(vb, "ログ保存先...", func() -> void: _choose_log_dir())
+	_scroll_button(vb, "スクリーンショット保存先...", func() -> void: _choose_screenshot_dir())
+	_scroll_button(vb, "グラフィックスフォルダ...", func() -> void: _choose_graphics_dir())
+	_scroll_button(vb, "unew展開先...", func() -> void: _choose_unew_root())
+	_scroll_button(vb, "設定フォルダを開く", func() -> void:
+		OS.shell_open(_global_path(_config_file_path).get_base_dir()))
+	_generic_close_button()
+
+func _choose_character_dir() -> void:
+	_show_file_dialog("キャラデータの保存先フォルダを選択", FileDialog.FILE_MODE_OPEN_DIR,
+		_character_dir_path, "", [],
+		func(path: String) -> void:
+			_character_dir_path = path
+			_save_config()
+			_refresh_characters()
+			_log("キャラデータ保存先: " + path))
+
+
+func _choose_screenshot_dir() -> void:
+	_show_file_dialog("スクリーンショットの保存先フォルダを選択", FileDialog.FILE_MODE_OPEN_DIR,
+		_screenshot_dir_path, "", [],
+		func(path: String) -> void:
+			_screenshot_dir_path = path
+			_save_config()
+			_log("スクリーンショット保存先: " + path))
+
+
+func _choose_unew_root() -> void:
+	_show_file_dialog("unew展開先フォルダを選択", FileDialog.FILE_MODE_OPEN_DIR,
+		_unew_root_path, "", [],
+		func(path: String) -> void:
+			_unew_root_path = path
+			_save_config()
+			_reload_graphics()
+			_log("unew展開先: " + path))
+
+
+func _load_config(path: String = "") -> bool:
+	if path == "":
+		path = _config_file_path
+	var cfg := ConfigFile.new()
+	if cfg.load(path) != OK:
+		# Migrate the old user://phia.ini once; new saves go to
+		# the visible default beside the app.
+		if path == _default_config_path() and path != "user://phia.ini" and cfg.load("user://phia.ini") == OK:
+			pass
+		else:
+			return false
+	_config_file_path = path
+	_view_size = 121 if int(cfg.get_value("phia", "view_size", 315)) == 121 else 315
+	_tod_enabled = bool(cfg.get_value("phia", "tod", true))
+	_bgm_enabled = bool(cfg.get_value("phia", "bgm", true))
+	_se_enabled = bool(cfg.get_value("phia", "se", true))
+	_automap_enabled = bool(cfg.get_value("phia", "automap", true))
+	_log_image_enabled = bool(cfg.get_value("phia", "log_image", true))
+	_disp_magic_enabled = bool(cfg.get_value("phia", "disp_magic", true))
+	_log_time = bool(cfg.get_value("phia", "log_time", true))
+	_log_scroll = bool(cfg.get_value("phia", "log_scroll", true))
+	_log_html = bool(cfg.get_value("phia", "log_html", true))
+	_log_filter_on = bool(cfg.get_value("phia", "log_filter", true))
+	_log_autosave = bool(cfg.get_value("phia", "log_autosave", false))
+	_master_always = bool(cfg.get_value("phia", "master_always", false))
+	_move_repeat_ms = clampi(int(cfg.get_value("phia", "move_repeat_ms", 60)), 0, 500)
+	_move_repeat_start_ms = clampi(int(cfg.get_value("phia", "move_repeat_start_ms", 200)), 0, 1000)
+	_log_font_manual = clampi(int(cfg.get_value("phia", "log_font", 0)), 0, 48)
+	_chat_font_manual = clampi(int(cfg.get_value("phia", "chat_font", 0)), 0, 48)
+	_log_rect_cfg = Rect2(float(cfg.get_value("phia", "log_x", 0)), float(cfg.get_value("phia", "log_y", 0)), float(cfg.get_value("phia", "log_w", 0)), float(cfg.get_value("phia", "log_h", 0)))
+	_chat_rect_cfg = Rect2(float(cfg.get_value("phia", "chat_x", 0)), float(cfg.get_value("phia", "chat_y", 0)), float(cfg.get_value("phia", "chat_w", 0)), float(cfg.get_value("phia", "chat_h", 0)))
+	_toolbar_cols = int(cfg.get_value("phia", "toolbar_cols", 0))
+	_alt_g_word = String(cfg.get_value("phia", "alt_g_word", "hi"))
+	_party_ctrl = bool(cfg.get_value("phia", "party_ctrl", true))
+	_loud_asterisk = clampi(int(cfg.get_value("phia", "loud_asterisk", 0)), 0, 2)
+	_func_magic_fix = bool(cfg.get_value("phia", "func_magic_fix", false))
+	for i in 5:
+		_shortcut_f[i] = String(cfg.get_value("phia", "shortcut_f%d" % (i + 8), ""))
+		_shortcut_cancel[i] = int(cfg.get_value("phia", "shortcut_cancel%d" % (i + 8), 0))
+		_list_shortcut_f[i] = String(cfg.get_value("phia", "list_shortcut_f%d" % (i + 8), "."))
+	for i in 7:
+		_magic_f[i] = String(cfg.get_value("phia", "magic_f%d" % (i + 1), ""))
+	_roof_mode = String(cfg.get_value("phia", "roof_mode", _roof_mode))
+	_camera_fixed = bool(cfg.get_value("phia", "camera_fixed", false))
+	if _camera_fixed:
+		_yaw = 0.0
+		_yaw_target = 0.0
+		_pitch = BASE_PITCH
+	_fast_forced = int(cfg.get_value("phia", "fast", -1))
+	_log_dir_path = String(cfg.get_value("phia", "log_dir", _log_dir_path))
+	_screenshot_dir_path = String(cfg.get_value("phia", "screenshot_dir", _screenshot_dir_path))
+	_character_dir_path = String(cfg.get_value("phia", "character_dir", _character_dir_path))
+	_unew_root_path = String(cfg.get_value("phia", "unew_root", _unew_root_path))
+	var saved_graphics := String(cfg.get_value("phia", "graphics_dir", ""))
+	if saved_graphics != "" and not _graphics_cli:
+		_graphics_dir = saved_graphics
+	# Old invisible defaults move to the visible app folder.
+	if _log_dir_path == "user://logs":
+		_log_dir_path = _app_dir().path_join("logs")
+	if _screenshot_dir_path == "user://screenshots":
+		_screenshot_dir_path = _app_dir().path_join("ScreenShot")
+	if _character_dir_path == "user://characters":
+		_character_dir_path = _app_dir().path_join("characters")
+	if _unew_root_path == "user://":
+		_unew_root_path = _app_dir()
+	_config = {
+		"host": String(cfg.get_value("phia", "host", "")),
+		"port": String(cfg.get_value("phia", "port", "")),
+		"last_config_path": String(cfg.get_value("phia", "last_config_path", "")),
+	}
+	return true
+
+
+func _save_config() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("phia", "view_size", _view_size)
+	cfg.set_value("phia", "tod", _tod_enabled)
+	cfg.set_value("phia", "bgm", _bgm_enabled)
+	cfg.set_value("phia", "se", _se_enabled)
+	cfg.set_value("phia", "automap", _automap_enabled)
+	cfg.set_value("phia", "log_image", _log_image_enabled)
+	cfg.set_value("phia", "disp_magic", _disp_magic_enabled)
+	cfg.set_value("phia", "log_time", _log_time)
+	cfg.set_value("phia", "log_scroll", _log_scroll)
+	cfg.set_value("phia", "log_html", _log_html)
+	cfg.set_value("phia", "log_filter", _log_filter_on)
+	cfg.set_value("phia", "log_autosave", _log_autosave)
+	cfg.set_value("phia", "master_always", _master_always)
+	cfg.set_value("phia", "move_repeat_ms", _move_repeat_ms)
+	cfg.set_value("phia", "move_repeat_start_ms", _move_repeat_start_ms)
+	cfg.set_value("phia", "log_font", _log_font_manual)
+	cfg.set_value("phia", "chat_font", _chat_font_manual)
+	if _log_panel != null:
+		cfg.set_value("phia", "log_x", _log_panel.position.x)
+		cfg.set_value("phia", "log_y", _log_panel.position.y)
+		cfg.set_value("phia", "log_w", _log_panel.size.x)
+		cfg.set_value("phia", "log_h", _log_panel.size.y)
+	if _chat_panel != null:
+		cfg.set_value("phia", "chat_x", _chat_panel.position.x)
+		cfg.set_value("phia", "chat_y", _chat_panel.position.y)
+		cfg.set_value("phia", "chat_w", _chat_panel.size.x)
+		cfg.set_value("phia", "chat_h", _chat_panel.size.y)
+	cfg.set_value("phia", "toolbar_cols", _toolbar_cols)
+	cfg.set_value("phia", "alt_g_word", _alt_g_word)
+	cfg.set_value("phia", "party_ctrl", _party_ctrl)
+	cfg.set_value("phia", "loud_asterisk", _loud_asterisk)
+	cfg.set_value("phia", "func_magic_fix", _func_magic_fix)
+	for i in 5:
+		cfg.set_value("phia", "shortcut_f%d" % (i + 8), String(_shortcut_f[i]))
+		cfg.set_value("phia", "shortcut_cancel%d" % (i + 8), int(_shortcut_cancel[i]))
+		cfg.set_value("phia", "list_shortcut_f%d" % (i + 8), String(_list_shortcut_f[i]))
+	for i in 7:
+		cfg.set_value("phia", "magic_f%d" % (i + 1), String(_magic_f[i]))
+	cfg.set_value("phia", "roof_mode", _roof_mode)
+	cfg.set_value("phia", "camera_fixed", _camera_fixed)
+	cfg.set_value("phia", "log_dir", _log_dir_path)
+	cfg.set_value("phia", "screenshot_dir", _screenshot_dir_path)
+	cfg.set_value("phia", "character_dir", _character_dir_path)
+	cfg.set_value("phia", "unew_root", _unew_root_path)
+	cfg.set_value("phia", "graphics_dir", _graphics_dir)
+	cfg.set_value("phia", "last_config_path", _config_file_path)
+	cfg.set_value("phia", "fast", _fast_forced)
+	if _host_edit != null:
+		cfg.set_value("phia", "host", _host_edit.text)
+		cfg.set_value("phia", "port", _port_edit.text)
+	var save_dir := _config_file_path.get_base_dir()
+	if save_dir != "":
+		DirAccess.make_dir_recursive_absolute(
+			ProjectSettings.globalize_path(save_dir) if save_dir.begins_with("user://") else save_dir)
+	cfg.save(_config_file_path)
+	var default_path := _default_config_path()
+	if _config_file_path != default_path:
+		# Pointer in the visible default file, so the chosen
+		# config file is found next launch.
+		var pointer := ConfigFile.new()
+		pointer.load(default_path)
+		pointer.set_value("phia", "last_config_path", _config_file_path)
+		pointer.save(default_path)
+
+
+func _apply_config_to_ui() -> void:
+	if _host_edit == null:
+		return
+	if String(_config.get("host", "")) != "":
+		_host_edit.text = String(_config["host"])
+	if String(_config.get("port", "")) != "":
+		_port_edit.text = String(_config["port"])
+	if _automap_panel != null:
+		_automap_panel.visible = _automap_enabled and _online
+
+
+func _panel(pos: Vector2, width: float) -> Array:
+	var panel := PanelContainer.new()
+	panel.position = pos
+	panel.size = Vector2(width, 0)
+	panel.visible = false
+	var bg := UiStyle.window_plate_stylebox()
+	bg.content_margin_left = 14
+	bg.content_margin_right = 14
+	bg.content_margin_top = 10
+	bg.content_margin_bottom = 10
+	panel.add_theme_stylebox_override("panel", bg)
+	_ui_layer.add_child(panel)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	panel.add_child(vb)
+	return [panel, vb]
+
+
+func _panel_title(vb: Container, text: String) -> void:
+	var lab := Label.new()
+	lab.text = text
+	lab.add_theme_font_size_override("font_size", 19)
+	lab.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
+	vb.add_child(lab)
+
+
+func _build_feature_panels() -> void:
+	var pp := _panel(Vector2(430, 84), 420)
+	_palette_panel = pp[0]
+	var pvb: VBoxContainer = pp[1]
+	_panel_title(pvb, "コマンドパレット")
+	_palette_edit = LineEdit.new()
+	_palette_edit.placeholder_text = "検索"
+	_palette_edit.text_changed.connect(func(_t: String) -> void:
+		_refresh_palette())
+	pvb.add_child(_palette_edit)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(392, 420)
+	pvb.add_child(scroll)
+	_palette_box = VBoxContainer.new()
+	_palette_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_palette_box)
+	var lp := _panel(Vector2(660, 84), 460)
+	_list_panel = lp[0]
+	var lvb: VBoxContainer = lp[1]
+	_panel_title(lvb, "リスト（番号を選ぶ）")
+	var lscroll := ScrollContainer.new()
+	lscroll.custom_minimum_size = Vector2(432, 420)
+	lvb.add_child(lscroll)
+	_list_box = VBoxContainer.new()
+	_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lscroll.add_child(_list_box)
+	var close_btn := Button.new()
+	UiStyle.apply_metal_button(close_btn)
+	close_btn.text = "閉じる"
+	close_btn.pressed.connect(func() -> void: _list_panel.visible = false)
+	lvb.add_child(close_btn)
+	var ap := _panel(Vector2(180, 292), 176)
+	_automap_panel = ap[0]
+	var avb: VBoxContainer = ap[1]
+	_panel_title(avb, "オートマッピング")
+	_automap_rect = TextureRect.new()
+	_automap_rect.custom_minimum_size = Vector2(148, 148)
+	_automap_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_automap_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	avb.add_child(_automap_rect)
+	var ip := _panel(Vector2(340, 90), 600)
+	_image_panel = ip[0]
+	var ivb: VBoxContainer = ip[1]
+	_panel_title(ivb, "画像")
+	_image_rect = TextureRect.new()
+	_image_rect.custom_minimum_size = Vector2(572, 400)
+	_image_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_image_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ivb.add_child(_image_rect)
+	var iclose := Button.new()
+	UiStyle.apply_metal_button(iclose)
+	iclose.text = "閉じる"
+	iclose.pressed.connect(func() -> void: _image_panel.visible = false)
+	ivb.add_child(iclose)
+
+
+func _send_command(cmd: String) -> void:
+	if _online and _net != null:
+		for line in cmd.split("\n"):
+			_net.send_line(line)
+		_log("> " + cmd.replace("\n", " / "))
+
+
+func _palette_actions() -> Array:
+	return _all_palette_actions()
+
+
+func _show_palette() -> void:
+	if _palette_panel == null:
+		return
+	_palette_panel.visible = true
+	_refresh_palette()
+	_palette_edit.grab_focus()
+
+
+func _refresh_palette() -> void:
+	if _palette_box == null:
+		return
+	for child in _palette_box.get_children():
+		child.queue_free()
+	var q := _palette_edit.text.strip_edges().to_lower()
+	for action in _palette_actions():
+		var caption := String(action[0])
+		var cmd := String(action[1])
+		if q != "" and not caption.to_lower().contains(q) \
+				and not cmd.to_lower().contains(q):
+			continue
+		var btn := Button.new()
+		UiStyle.apply_metal_button(btn)
+		btn.text = caption + "  (" + cmd.replace("\n", " / ") + ")"
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.pressed.connect(func() -> void:
+			_palette_panel.visible = false
+			_send_command(cmd))
+		_palette_box.add_child(btn)
+
+
+func _show_list_panel(lines: Array) -> void:
+	_show_list_overlay(lines)
+
+
+func _on_chat_gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
+			_show_tag_popup()
+			get_viewport().set_input_as_handled()
+
+
+func _cycle_view_size() -> void:
+	# Only two map sizes (2026-12-22): 11x11 and the new map 21x15
+	# (the latter only in NM worlds; otherwise 11x11 fallback).
+	_view_size = 121 if _view_size == 315 else 315
+	_log("マップ希望: %s" % ("11x11" if _view_size == 121 else "新マップ21x15"))
+	if _online and _net != null:
+		_net.desired_map_size = _view_size
+		_upgrade_requested = _view_size == 315
+		_net.send_line("#ex-map size=%d" % _view_size)
+	_save_config()
+
+
+func _record_automap(w: int, h: int, cells: Array) -> void:
+	var world := _world_name if _world_name != "" else "(unknown)"
+	if world != _automap_world:
+		_automap_world = world
+		_automap_cells = (_automap_store.get(world, {}) as Dictionary).duplicate()
+	for y in h:
+		for x in w:
+			var cell: Dictionary = cells[y * w + x]
+			_automap_cells["%d,%d" % [_origin.x + x, _origin.y + y]] = int(cell.get("chip", 0x20))
+	_automap_store[world] = _automap_cells.duplicate()
+	_automap_dirty = true
+	if _automap_panel != null:
+		_automap_panel.visible = _automap_enabled
+	_update_automap_image()
+
+
+func _update_automap_image() -> void:
+	if _automap_rect == null or _automap_cells.is_empty():
+		return
+	var min_x := 999999
+	var max_x := -999999
+	var min_y := 999999
+	var max_y := -999999
+	for key in _automap_cells:
+		var parts := String(key).split(",")
+		min_x = mini(min_x, int(parts[0]))
+		max_x = maxi(max_x, int(parts[0]))
+		min_y = mini(min_y, int(parts[1]))
+		max_y = maxi(max_y, int(parts[1]))
+	var w := clampi(max_x - min_x + 1, 1, 256)
+	var h := clampi(max_y - min_y + 1, 1, 256)
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.05, 0.07, 0.12, 0.9))
+	var colors := {
+		0x23: Color(0.55, 0.35, 0.25), 0x48: Color(0.6, 0.62, 0.65),
+		0x40: Color(0.45, 0.42, 0.4), 0x5F: Color(0.2, 0.45, 0.8),
+		0x54: Color(0.2, 0.55, 0.25), 0x3A: Color(0.35, 0.65, 0.3),
+		0x20: Color(0.75, 0.7, 0.55), 0x78: Color(0.85, 0.65, 0.2),
+	}
+	for key in _automap_cells:
+		var parts := String(key).split(",")
+		var x := int(parts[0]) - min_x
+		var y := int(parts[1]) - min_y
+		if x >= 0 and x < w and y >= 0 and y < h:
+			img.set_pixel(x, y, colors.get(
+				int(_automap_cells[key]), Color(0.5, 0.5, 0.5)))
+	var self_abs := _origin + _player_cell
+	if self_abs.x - min_x >= 0 and self_abs.x - min_x < w \
+			and self_abs.y - min_y >= 0 and self_abs.y - min_y < h:
+		img.set_pixel(self_abs.x - min_x, self_abs.y - min_y, Color.RED)
+	_automap_rect.texture = ImageTexture.create_from_image(img)
+
+
+func _update_compass() -> void:
+	if _compass_label == null:
+		return
+	var dirs := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+	var idx := int(round(fposmod(-_yaw, 360.0) / 45.0)) % 8
+	_compass_label.text = "視線 " + dirs[idx]
+
+
+func _mouse_move_to(screen_pos: Vector2) -> void:
+	if not _online or _camera == null or _player_cell.x < 0:
+		return
+	var from := _camera.project_ray_origin(screen_pos)
+	var dir := _camera.project_ray_normal(screen_pos)
+	if absf(dir.y) < 0.001:
+		return
+	var t := -from.y / dir.y
+	if t < 0.0:
+		return
+	var hit := from + dir * t
+	var cell := Vector2i(
+		int(round(hit.x + float(_map_w - 1) / 2.0)),
+		int(round(hit.z + float(_map_h - 1) / 2.0)))
+	var dx := clampi(cell.x - _player_cell.x, -3, 3)
+	var dy := clampi(cell.y - _player_cell.y, -3, 3)
+	while dx != 0 or dy != 0:
+		if absi(dx) >= absi(dy) and dx != 0:
+			_move_player(signi(dx), 0, "E" if dx > 0 else "W")
+			dx -= signi(dx)
+		else:
+			_move_player(0, signi(dy), "S" if dy > 0 else "N")
+			dy -= signi(dy)
+
+
+func _sound_roots() -> Array:
+	var roots: Array = ["user://", _unew_root_path, OS.get_executable_path().get_base_dir()]
+	if _graphics_dir != "":
+		roots.append(_graphics_dir)
+		roots.append(_graphics_dir.get_base_dir())
+	for cand in _graphics_candidates():
+		roots.append(String(cand).get_base_dir())
+	return roots
+
+
+func _find_sound(rel: String) -> String:
+	var normalized := rel.replace("\\", "/")
+	for root_v in _sound_roots():
+		var root := String(root_v).trim_suffix("/")
+		for path in [root + "/" + normalized,
+				root + "/sound/bgm/" + normalized.get_file(),
+				root + "/sound/se/" + normalized.get_file()]:
+			if FileAccess.file_exists(path):
+				return path
+	return ""
+
+
+func _load_audio(path: String) -> AudioStream:
+	var ext := path.get_extension().to_lower()
+	if ext == "wav":
+		return AudioStreamWAV.load_from_file(path)
+	if ext == "ogg":
+		return AudioStreamOggVorbis.load_from_file(path)
+	if ext == "mp3":
+		var stream := AudioStreamMP3.new()
+		stream.data = FileAccess.get_file_as_bytes(path)
+		return stream
+	return null
+
+
+func _refresh_bgm() -> void:
+	_play_bgm_named(_bgm_override if _bgm_override != "" else _bgm_area)
+
+
+func _play_se_file(file_name: String) -> void:
+	if not _se_enabled or _se_players.is_empty():
+		return
+	var path := _find_sound(file_name)
+	if path == "":
+		return
+	var stream := _load_audio(path)
+	if stream == null:
+		return
+	var player: AudioStreamPlayer = _se_players[_se_next]
+	_se_next = (_se_next + 1) % _se_players.size()
+	player.stream = stream
+	player.play()
+
+
+func _play_se_for_line(line: String) -> void:
+	if not _se_enabled:
+		return
+	var rules := [
+		["唱えている|を唱えています|を唱えた", "cast.wav"],
+		["鍵を掛けました", "lock.wav"], ["鍵を外しました", "unlock.wav"],
+		["レベル.+になった", "levelup.wav"],
+		["殺された|倒れた|死んだ", "death.wav"],
+		["回復した", "cure.wav"], ["ダメージを受けた", "hurt.wav"],
+		["拾いました|拾った", "get.wav"],
+		["失敗しました", "fail.wav"], ["攻撃した", "attack.wav"],
+	]
+	for rule in rules:
+		var re := RegEx.new()
+		if re.compile(String(rule[0])) == OK and re.search(line) != null:
+			_play_se_file("sound/se/" + String(rule[1]))
+			return
+
+
+func _apply_fx(event: Dictionary) -> void:
+	var kind := String(event.get("kind", ""))
+	var args := String(event.get("args", ""))
+	var parts := args.split(" ", false)
+	match kind:
+		"text":
+			if parts.size() >= 4:
+				_fx_label.text = " ".join(parts.slice(3))
+				_fx_label.add_theme_font_size_override(
+					"font_size", clampi(int(parts[1]), 14, 72))
+				_fx_label.visible = true
+				_fx_until = _time + maxf(float(parts[2]) / 1000.0, 0.5)
+		"textoff":
+			_fx_label.visible = false
+		"dark":
+			if parts.size() >= 3:
+				var level := clampf(float(parts[0]) / 100.0, 0.0, 1.0)
+				_fx_rect.color = Color(0, 0, 0, level)
+				_fx_rect.visible = true
+				_fx_until = _time + maxf(float(parts[1]) / 1000.0, 0.5)
+		"wipe":
+			_fx_rect.color = Color(0, 0, 0, 1)
+			_fx_rect.visible = true
+			_fx_until = _time + 0.45
+		"shake":
+			if parts.size() >= 2:
+				_shake_amp = clampf(float(parts[0]) / 100.0, 0.02, 0.5)
+				_shake_until = _time + maxf(float(parts[1]) / 1000.0, 0.2)
+		"glow":
+			_fx_rect.color = Color(1, 0.95, 0.75, 0.35)
+			_fx_rect.visible = true
+			_fx_until = _time + maxf(float(args) / 1000.0, 0.3)
+		"clear":
+			_fx_rect.visible = false
+			_fx_label.visible = false
+			_fx_image.visible = false
+			_fx_until = 0.0
+		"se":
+			if parts.size() >= 1:
+				var count := clampi(int(parts[1]), 1, 10) \
+					if parts.size() >= 2 else 1
+				for i in count:
+					_play_se_file("sound/se/" + parts[0] + ".wav")
+		"bgm":
+			if args.strip_edges() == "off":
+				_bgm_override = ""
+			else:
+				_bgm_override = args.strip_edges()
+				if not _bgm_override.contains("."):
+					_bgm_override += ".mid"
+			_refresh_bgm()
+		"scene":
+			_log("幻影ビュー: " + args)
+		"img":
+			if parts.size() >= 4:
+				_fx_request_image(parts[0], parts[1], parts[2],
+					int(parts[3]))
+		"imgdata":
+			if parts.size() >= 3:
+				_fx_img_asm = {"name": parts[0], "total": int(parts[1]),
+					"hash": parts[2], "chunks": {}}
+		"imgchunk":
+			if parts.size() >= 3 and not _fx_img_asm.is_empty() \
+					and String(_fx_img_asm.get("name", "")) == parts[0]:
+				(_fx_img_asm["chunks"] as Dictionary)[int(parts[1])] = \
+					Marshalls.base64_to_raw(parts[2])
+		"imgend":
+			_fx_finish_image(args.strip_edges())
+
+
+func _fnv1a_hex(data: PackedByteArray) -> String:
+	var h := 2166136261
+	for b in data:
+		h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+	return "%08x" % h
+
+
+func _fx_request_image(where: String, img_name: String,
+		hash_str: String, dur: int) -> void:
+	var path := "user://fx_cache/%s.%s.bmp" % [img_name, hash_str]
+	if FileAccess.file_exists(path):
+		var bytes := FileAccess.get_file_as_bytes(path)
+		if _fnv1a_hex(bytes) == hash_str:
+			_fx_show_image(where, bytes, dur)
+			return
+	if not _fx_img_wait.has(img_name):
+		_fx_img_wait[img_name] = {"where": where, "dur": dur}
+		if _net != null:
+			_net.send_line("#ex-fx get " + img_name)
+
+
+func _fx_finish_image(img_name: String) -> void:
+	if _fx_img_asm.is_empty() \
+			or String(_fx_img_asm.get("name", "")) != img_name:
+		return
+	var chunks: Dictionary = _fx_img_asm["chunks"]
+	var seqs := chunks.keys()
+	seqs.sort()
+	var bytes := PackedByteArray()
+	for seq in seqs:
+		bytes.append_array(chunks[seq])
+	var total := int(_fx_img_asm.get("total", 0))
+	var hash_str := String(_fx_img_asm.get("hash", ""))
+	_fx_img_asm = {}
+	if bytes.size() != total or _fnv1a_hex(bytes) != hash_str:
+		_fx_img_wait.erase(img_name)
+		return
+	DirAccess.make_dir_recursive_absolute("user://fx_cache")
+	var f := FileAccess.open(
+		"user://fx_cache/%s.%s.bmp" % [img_name, hash_str],
+		FileAccess.WRITE)
+	if f != null:
+		f.store_buffer(bytes)
+		f.close()
+	if _fx_img_wait.has(img_name):
+		var wait: Dictionary = _fx_img_wait[img_name]
+		_fx_img_wait.erase(img_name)
+		_fx_show_image(String(wait["where"]), bytes, int(wait["dur"]))
+
+
+func _fx_show_image(where: String, bytes: PackedByteArray, dur: int) -> void:
+	var img := Image.new()
+	if img.load_bmp_from_buffer(bytes) != OK:
+		return
+	var tex := ImageTexture.create_from_image(img)
+	if where == "L":
+		_image_rect.texture = tex
+		_image_panel.visible = true
+	else:
+		_fx_image.texture = tex
+		_fx_image.visible = true
+		_fx_until = _time + maxf(float(dur) / 1000.0, 1.0)
+
+
+func _apply_disp_magic(event: Dictionary) -> void:
+	if not _disp_magic_enabled:
+		return
+	var sx := int(event.get("sx", 0))
+	var sy := int(event.get("sy", 0))
+	var ex := int(event.get("ex", 0))
+	var ey := int(event.get("ey", 0))
+	if sx < 0 or sy < 0 or ex < 0 or ey < 0 \
+			or sx >= _map_w or ex >= _map_w \
+			or sy >= _map_h or ey >= _map_h:
+		return
+	var steps := maxi(absi(ex - sx), absi(ey - sy))
+	for i in range(steps + 1):
+		var t := 0.0 if steps == 0 else float(i) / float(steps)
+		var pos := _cell_pos(sx, sy).lerp(_cell_pos(ex, ey), t) \
+			+ Vector3(0, 0.8, 0)
+		var orb := _sphere(self, pos, 0.12, Color(0.55, 0.8, 1.0, 0.85))
+		orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_fx_nodes.append({"node": orb, "ttl": 0.8, "rise": 0.0})
+
+
+func _maybe_log_image(text: String) -> void:
+	if not _log_image_enabled:
+		return
+	var re := RegEx.new()
+	re.compile("/\\*img(?:age)?=(https?://[^\\s*]+)")
+	var m := re.search(text)
+	if m == null:
+		return
+	var url := m.get_string(1).trim_suffix(".,;:!?)]}")
+	var host := _host_edit.text.strip_edges().to_lower()
+	var parsed := url.split("://", false, 1)
+	if parsed.size() != 2:
+		return
+	var authority := parsed[1].split("/", false, 1)[0].split(":", false, 1)[0]
+	if authority.to_lower() != host:
+		_log("（画像は接続先と同じホストのみ取得します）")
+		return
+	_pending_image_url = url
+	_log("画像を取得中: " + url)
+	_image_http.request(url)
+
+
+func _on_image_http_completed(result: int, code: int,
+		_headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300 \
+			or body.size() > 2 * 1024 * 1024:
+		_log("画像を取得できませんでした")
+		return
+	var img := Image.new()
+	var ok := img.load_png_from_buffer(body) == OK
+	if not ok:
+		img = Image.new()
+		ok = img.load_jpg_from_buffer(body) == OK
+	if not ok:
+		img = Image.new()
+		ok = img.load_webp_from_buffer(body) == OK
+	if not ok:
+		img = Image.new()
+		ok = img.load_bmp_from_buffer(body) == OK
+	if not ok:
+		_log("画像を復号できませんでした")
+		return
+	_image_rect.texture = ImageTexture.create_from_image(img)
+	_image_panel.visible = true
+
+
+func _make_register_password() -> String:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var chars := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	var out := ""
+	for i in 6:
+		out += chars.substr(rng.randi_range(0, chars.length() - 1), 1)
+	return out
+
+
+func _on_register_pressed() -> void:
+	var char_name := _reg_name_edit.text
+	var byte_len := Cp932.encode(char_name).size()
+	var name_error := ""
+	if byte_len < 2:
+		name_error = "名前が短すぎます。名前は半角英数で2文字以上にして下さい。"
+	elif byte_len > 31:
+		name_error = "名前が長すぎます。名前は半角英数で31文字以内にして下さい。"
+	elif char_name != char_name.strip_edges() or char_name.begins_with("#") or char_name.contains("/*") or char_name.contains("*/"):
+		name_error = "その名前は登録できません。入力しなおして下さい。"
+	else:
+		for i in char_name.length():
+			if char_name.unicode_at(i) > 127:
+				name_error = "名前に全角文字が含まれています。名前には半角の英数のみを使うことができます"
+				break
+	if name_error != "":
+		_log(name_error)
+		_register_panel.visible = true
+		return
+	var mail := _reg_mail_edit.text.strip_edges()
+	for i in mail.length():
+		if mail.unicode_at(i) > 127:
+			_log("メールアドレスに全角文字が含まれています。メールアドレスは半角の英数のみを使うことができます")
+			_register_panel.visible = true
+			return
+	if not mail.contains("@"):
+		mail += "@"
+	_reg_mail_edit.text = mail
+	var host := ""
+	var port := 20017
+	var world: Dictionary = {}
+	if _register_world_select != null and _register_world_select.selected >= 0 and _register_world_select.selected < _register_worlds.size():
+		world = _register_worlds[_register_world_select.selected]
+	if world.is_empty() or bool(world.get("address_input", true)):
+		var address := _register_address_edit.text.strip_edges() if _register_address_edit != null else ""
+		if address == "":
+			address = "%s:%s" % [_host_edit.text.strip_edges(), _port_edit.text.strip_edges()]
+		var split := address.rsplit(":", false, 1)
+		host = String(split[0]) if split.size() > 0 else ""
+		port = int(split[1]) if split.size() == 2 and String(split[1]).is_valid_int() else 20017
+	else:
+		host = String(world.get("address", ""))
+		port = int(world.get("port", 20017))
+	if host == "" or port < 1 or port > 65535:
+		_log("IP アドレスが不正です。")
+		_register_panel.visible = true
+		return
+	var tab_index := _take_pristine_tab_index()
+	if tab_index < 0:
+		_save_active_tab()
+		_tabs.append(_blank_tab(char_name))
+		tab_index = _tabs.size() - 1
+	_switch_tab(tab_index)
+	_register_state = {"name": char_name, "password": _make_register_password(),
+		"mail": mail, "host": host, "port": port, "answers": {}}
+	_net = PhiNet.new()
+	_net.map_size = _view_size
+	_net.desired_map_size = _view_size
+	_net.login_override = ["#open newuser", "#version-cli 05107100",
+		"#map-iv 15", "#status-iv 30",
+		"#ex-switch eagleeye=form", "#map"]
+	var tab := _ensure_tab()
+	tab["host"] = host
+	tab["port"] = port
+	tab["char_id"] = ""
+	tab["title"] = char_name
+	tab["net"] = _net
+	var tab_id := int(tab["id"])
+	_net.event_received.connect(func(event: Dictionary) -> void:
+		_on_tab_net_event(event, tab_id))
+	_net.session_error.connect(func(msg: String) -> void:
+		_on_tab_log(msg, tab_id))
+	_net.session_closed.connect(func() -> void:
+		_on_tab_closed(tab_id))
+	_register_panel.visible = false
+	_refresh_tab_bar()
+	_log("新規登録中: " + char_name)
+	_net.connect_to(host, port, "newuser")
+
+func _feed_register(line: String) -> void:
+	if _register_state.is_empty() or _net == null:
+		return
+	if not line.begins_with("DM > "):
+		return
+	var kind := ""
+	var answer := ""
+	if line.contains("enter your name"):
+		kind = "name"
+		answer = String(_register_state["name"])
+	elif line.contains("enter your password"):
+		kind = "password"
+		answer = String(_register_state["password"])
+	elif line.contains("E-Mail"):
+		kind = "mail"
+		answer = String(_register_state["mail"])
+	elif line.contains("select initial charactor graphic"):
+		kind = "graphic"
+		answer = "0"
+	elif line.begins_with("DM > OK ? [y/n]"):
+		kind = "confirm"
+		answer = "y"
+	if kind == "":
+		return
+	var answers: Dictionary = _register_state["answers"]
+	answers[kind] = int(answers.get(kind, 0)) + 1
+	if int(answers[kind]) > 3:
+		_log("登録に失敗しました（応答上限）")
+		_register_state = {}
+		return
+	_net.send_line(answer)
+
+
+func _on_registered(issued_id: String) -> void:
+	if issued_id == "":
+		return
+	var char_name := String(_register_state.get("name", "キャラ"))
+	var host := String(_register_state.get("host", _host_edit.text))
+	var port := int(_register_state.get("port", int(_port_edit.text)))
+	if _test_register == "":
+		_show_file_dialog("キャラデータの保存先フォルダを選択",
+			FileDialog.FILE_MODE_OPEN_DIR, _character_dir_path, "", [],
+			func(path: String) -> void:
+				_character_dir_path = path
+				var saved2 := _save_character_data(char_name, issued_id, host, port, path)
+				_save_config()
+				_refresh_characters()
+				_log("キャラデータを保存しました: " + path.path_join(saved2 + ".chara")))
+	else:
+		var saved := _save_character_data(char_name, issued_id, host, port)
+		_log("登録完了。キャラデータを保存しました: " + saved)
+	_host_edit.text = host
+	_port_edit.text = str(port)
+	_id_edit.text = issued_id
+	_register_state = {}
+	_refresh_characters()
+	_refresh_presets(false)
+	_save_config()
+	if _net != null:
+		_net.login_override = []
+		_net.disconnect_graceful()
+	# Reconnect normally in the same tab once the register
+	# connection has closed.
+	await get_tree().create_timer(0.8).timeout
+	_online = false
+	_on_connect_pressed()
+
+
+func _save_log() -> void:
+	_choose_log_save()
+
+
+func _save_screenshot() -> void:
+	_choose_screenshot_save()
+
+func _show_sound_test() -> void:
+	_show_sound_test_window()
+
+
+func _cycle_preview() -> void:
+	_show_chara_viewer()
+
+
+# ------------------------------------------------ menu bar / tabs / presets
+
+func _build_menu_bar() -> void:
+	_build_neophi_menu_bar()
+
+
+func _ensure_tab() -> Dictionary:
+	if _tabs.is_empty():
+		_tabs.append(_blank_tab("未接続"))
+		_active_tab = 0
+	return _tabs[_active_tab]
+
+
+func _blank_tab(title: String) -> Dictionary:
+	var tab := {"id": _next_tab_id, "title": title, "net": null,
+		"online": false, "self": "", "world": "", "area": "",
+		"mapset": "", "log": [], "last_map": {}, "automap": {},
+		"unread": false, "host": "", "port": 0, "char_id": ""}
+	_next_tab_id += 1
+	return tab
+
+
+func _tab_by_id(tab_id: int) -> Dictionary:
+	for tab in _tabs:
+		if int(tab["id"]) == tab_id:
+			return tab
+	return {}
+
+
+func _refresh_tab_bar() -> void:
+	if _tab_bar == null:
+		return
+	for child in _tab_bar.get_children():
+		_tab_bar.remove_child(child)
+		child.queue_free()
+	for i in _tabs.size():
+		var tab: Dictionary = _tabs[i]
+		var holder := HBoxContainer.new()
+		holder.add_theme_constant_override("separation", 0)
+		_tab_bar.add_child(holder)
+		var btn := Button.new()
+		btn.toggle_mode = true
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.button_pressed = i == _active_tab
+		var title := String(tab["title"])
+		if bool(tab.get("unread", false)):
+			title = "! " + title
+		btn.text = title
+		btn.custom_minimum_size = Vector2(0, 28)
+		btn.add_theme_font_size_override("font_size", 17)
+		if i == _active_tab:
+			var active_box := StyleBoxFlat.new()
+			active_box.bg_color = Color(0.16, 0.36, 0.88)
+			active_box.set_corner_radius_all(4)
+			active_box.content_margin_left = 8
+			active_box.content_margin_right = 8
+			active_box.content_margin_top = 3
+			active_box.content_margin_bottom = 3
+			for slot in ["normal", "hover", "pressed"]:
+				btn.add_theme_stylebox_override(slot, active_box)
+			for slot in ["font_color", "font_hover_color", "font_pressed_color"]:
+				btn.add_theme_color_override(slot, Color.WHITE)
+		var net: PhiNet = tab.get("net")
+		var open := net != null and net.is_open()
+		btn.modulate = Color(1, 1, 1) if open else Color(0.55, 0.55, 0.55)
+		var tab_id := int(tab["id"])
+		btn.pressed.connect(func() -> void:
+			for j in _tabs.size():
+				if int((_tabs[j] as Dictionary)["id"]) == tab_id:
+					_switch_tab(j)
+					break)
+		btn.gui_input.connect(func(event: InputEvent) -> void:
+			var mb := event as InputEventMouseButton
+			if mb == null or not mb.pressed:
+				return
+			if mb.button_index == MOUSE_BUTTON_LEFT and mb.double_click:
+				var t := _tab_by_id(tab_id)
+				var n: PhiNet = t.get("net")
+				if n == null or not n.is_open():
+					_show_connect_dialog(tab_id)
+			elif mb.button_index == MOUSE_BUTTON_MIDDLE:
+				for j in _tabs.size():
+					if int((_tabs[j] as Dictionary)["id"]) == tab_id:
+						_close_tab(j)
+						break)
+		holder.add_child(btn)
+		var xbtn := Button.new()
+		xbtn.text = "×"
+		xbtn.focus_mode = Control.FOCUS_NONE
+		xbtn.custom_minimum_size = Vector2(28, 28)
+		xbtn.add_theme_font_size_override("font_size", 17)
+		xbtn.pressed.connect(func() -> void:
+			for j in _tabs.size():
+				if int((_tabs[j] as Dictionary)["id"]) == tab_id:
+					_close_tab(j)
+					break)
+		holder.add_child(xbtn)
+	var plus := Button.new()
+	plus.text = "+"
+	plus.tooltip_text = "新しいタブ"
+	plus.focus_mode = Control.FOCUS_NONE
+	plus.custom_minimum_size = Vector2(32, 28)
+	plus.add_theme_font_size_override("font_size", 17)
+	plus.pressed.connect(func() -> void: _new_tab())
+	_tab_bar.add_child(plus)
+
+func _save_active_tab() -> void:
+	if _tabs.is_empty():
+		return
+	var tab: Dictionary = _tabs[_active_tab]
+	tab["net"] = _net
+	tab["online"] = _online
+	tab["self"] = _self_name
+	tab["world"] = _world_name
+	tab["area"] = _area_name
+	tab["mapset"] = _mapset
+	tab["log"] = _log_lines.duplicate()
+	tab["automap"] = _automap_cells.duplicate()
+	if _self_name != "":
+		tab["title"] = _self_name
+
+
+func _switch_tab(index: int) -> void:
+	if index < 0 or index >= _tabs.size():
+		return
+	_save_active_tab()
+	_active_tab = index
+	var tab: Dictionary = _tabs[index]
+	tab["unread"] = false
+	_net = tab["net"]
+	_online = bool(tab["online"])
+	_self_name = String(tab["self"])
+	_world_name = String(tab["world"])
+	_area_name = String(tab["area"])
+	_mapset = String(tab["mapset"])
+	_log_lines = (tab["log"] as Array).duplicate()
+	_automap_cells = (tab["automap"] as Dictionary).duplicate()
+	_log_label.clear()
+	for line in _log_lines:
+		_log_label.append_text(String(line).replace("[", "[lb]") + "\n")
+	_clear_world()
+	_board_sig = ""
+	var last_map: Dictionary = tab["last_map"]
+	if not last_map.is_empty():
+		_apply_map(last_map)
+	_connect_panel.visible = false
+	_connect_btn.text = "接続"
+	_update_master_magic_visibility()
+	if String(tab["host"]) != "":
+		_host_edit.text = String(tab["host"])
+		_port_edit.text = str(int(tab["port"]))
+		_id_edit.text = String(tab["char_id"])
+	_update_status()
+	_refresh_tab_bar()
+	_update_automap_image()
+
+
+func _new_tab() -> void:
+	# NeoPHI "+" opens the connect dialog; the tab is created
+	# only when a character is actually connected.
+	_show_connect_dialog(-1)
+
+
+func _close_tab(index: int) -> void:
+	if index < 0 or index >= _tabs.size():
+		return
+	var tab: Dictionary = _tabs[index]
+	var net: PhiNet = tab["net"]
+	if net != null and net.is_open():
+		net.disconnect_graceful()
+	_tabs.remove_at(index)
+	if _tabs.is_empty():
+		_tabs.append(_blank_tab("未接続"))
+	_active_tab = clampi(index, 0, _tabs.size() - 1)
+	_switch_tab(_active_tab)
+
+
+func _refresh_presets(announce: bool) -> void:
+	_refresh_characters()
+	if announce:
+		_log("登録済みキャラクターを%d件読み込みました" % _connect_characters.size()
+			if not _connect_characters.is_empty() else "登録済みキャラクターが見つかりませんでした")
+
+func _neophi_presets() -> Array:
+	var out: Array = []
+	var roots: Array = [
+		OS.get_executable_path().get_base_dir(),
+		OS.get_executable_path().get_base_dir().get_base_dir(),
+		ProjectSettings.globalize_path("user://").get_base_dir(),
+		OS.get_environment("HOME"),
+	]
+	var seen := {}
+	for root_v in roots:
+		var root := String(root_v)
+		if root == "" or seen.has(root):
+			continue
+		seen[root] = true
+		_scan_phirc(root, out, 0)
+		_scan_phirc(root.path_join("NeoPHI"), out, 0)
+		var ini := root.path_join("NeoPHI.ini")
+		if FileAccess.file_exists(ini):
+			var cfg := ConfigFile.new()
+			if cfg.load(ini) == OK:
+				var host := String(cfg.get_value("Connection", "Host", ""))
+				var port := int(cfg.get_value("Connection", "Port", 0))
+				if host != "" and port > 0:
+					out.append({"name": "NeoPHI.ini", "host": host,
+						"port": port, "id": "guest"})
+	return out
+
+
+func _scan_phirc(dir_path: String, out: Array, depth: int) -> void:
+	if depth > 3 or out.size() >= 32:
+		return
+	var dir := DirAccess.open(dir_path)
+	if dir == null:
+		return
+	for sub in dir.get_directories():
+		var path := dir_path.path_join(sub)
+		if sub.ends_with(".chara"):
+			var phirc := path.path_join(".phirc")
+			if FileAccess.file_exists(phirc):
+				var lines := Cp932.decode(
+					FileAccess.get_file_as_bytes(phirc)).split("\n")
+				if lines.size() >= 2:
+					var addr := lines[1].strip_edges().rsplit(":", false, 1)
+					if addr.size() == 2:
+						out.append({"name": sub.trim_suffix(".chara"),
+							"host": addr[0], "port": int(addr[1]),
+							"id": lines[0].strip_edges()})
+		else:
+			_scan_phirc(path, out, depth + 1)
+
+
+func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
+	var tab := _tab_by_id(tab_id)
+	if tab.is_empty():
+		return
+	if int(_tabs[_active_tab]["id"]) == tab_id:
+		_on_net_event(event)
+		_save_active_tab()
+		return
+	tab["unread"] = true
+	match String(event.get("type", "")):
+		"notice":
+			if event.has("name"):
+				tab["self"] = String(event["name"]).strip_edges()
+				tab["title"] = tab["self"]
+				tab["online"] = true
+			if event.has("world"):
+				tab["world"] = String(event["world"])
+			if event.has("area"):
+				tab["area"] = String(event["area"])
+		"map":
+			tab["last_map"] = event.duplicate()
+		"message":
+			(tab["log"] as Array).append(String(event.get("text", "")))
+		"list":
+			for line in event.get("lines", []):
+				(tab["log"] as Array).append(String(line))
+	_refresh_tab_bar()
+
+
+func _on_tab_log(msg: String, tab_id: int) -> void:
+	var tab := _tab_by_id(tab_id)
+	if tab.is_empty():
+		return
+	if int(_tabs[_active_tab]["id"]) == tab_id:
+		_log(msg)
+	else:
+		tab["unread"] = true
+		(tab["log"] as Array).append(msg)
+		_refresh_tab_bar()
+
+
+func _on_tab_closed(tab_id: int) -> void:
+	var tab := _tab_by_id(tab_id)
+	if tab.is_empty():
+		return
+	tab["online"] = false
+	if int(_tabs[_active_tab]["id"]) == tab_id:
+		_on_net_closed()
+	else:
+		tab["unread"] = true
+		_refresh_tab_bar()
+
+
+func _update_status() -> void:
+	if _status_label == null:
+		return
+	if _online:
+		_status_label.text = "%s @ %s / %s%s" % [_self_name, _world_name,
+			_area_name, "  " + _hp_text if _hp_text != "" else ""]
+	else:
+		_status_label.text = "PHIA v" + VERSION + " offline"
+	if _status_detail != null:
+		_status_detail.text = "%s  %s  %s" % [_hp_text, _cond_text, _area_name]
+
+
+func _reset_camera() -> void:
+	# Basic viewpoint: NeoPHI north-fix (camera south, looking north).
+	_auto_camera_returning = false
+	_yaw_target = 0.0
+	_pitch = BASE_PITCH
+	_dist_target = 15.5 if _online else 25.5
+
+
+func _rotate_camera(dyaw: float, dpitch: float) -> bool:
+	if _camera_fixed:
+		return false
+	_auto_camera_returning = false
+	_yaw_target += dyaw
+	_pitch = clampf(_pitch + dpitch, 15.0, 90.0)
+	return true
+
+
+func _note_movement_started() -> void:
+	# Auto camera (not FIX): when movement starts after a pause,
+	# ease the viewpoint back to north instead of snapping.
+	if _camera_fixed:
+		return
+	var now := Time.get_ticks_msec()
+	if _last_step_msec == 0 or now - _last_step_msec > 700:
+		_auto_camera_returning = true
+
+
+func _update_auto_camera(delta: float) -> void:
+	if _camera_fixed or not _auto_camera_returning:
+		return
+	var north := roundf(_yaw_target / 360.0) * 360.0
+	var factor := minf(1.0, delta * 2.2)
+	_yaw_target = lerpf(_yaw_target, north, factor)
+	_pitch = lerpf(_pitch, BASE_PITCH, factor)
+	if absf(_yaw_target - north) < 0.05 and absf(_pitch - BASE_PITCH) < 0.05:
+		_yaw_target = north
+		_pitch = BASE_PITCH
+		_auto_camera_returning = false
+
+
+func _set_camera_fixed(value: bool) -> void:
+	_camera_fixed = value
+	_auto_camera_returning = false
+	if _camera_fixed:
+		_yaw_target = 0.0
+		_pitch = BASE_PITCH
+	for entry_v in _camera_fix_menu_items:
+		var entry: Array = entry_v
+		(entry[0] as PopupMenu).set_item_checked(int(entry[1]), _camera_fixed)
+	_refresh_camera_guide()
+	_log("カメラFIX（北向き固定）: " + ("ON" if _camera_fixed else "OFF"))
+	_save_config()
+
+
+func _refresh_camera_guide() -> void:
+	if _camera_guide == null:
+		return
+	var fix := "ON（回転しません）" if _camera_fixed else "OFF"
+	_camera_guide.text = "カメラ: 北向き基本 / Shift+WASD 回転・俯角 / Shift+Q・E ズーム\nShift+R 北へ戻す / Shift+C 屋根・軒 / Ctrl+Shift+方向キー / ドラッグ・ホイール\n移動開始で北へ自動復帰 / カメラFIX " + fix + "（表示メニュー） / Tab チャット / Ctrl+K 検索" + ("\n" + _graphics_status_text if _graphics_status_text != "" else "")
+
+
+func _toggle_shadow() -> void:
+	if _sun != null:
+		_sun.shadow_enabled = not _sun.shadow_enabled
+
+
+func _cycle_fast() -> void:
+	_fast_forced = {-1: 1, 1: 0, 0: -1}.get(_fast_forced, -1)
+	_log("高速表示: " + ["自動", "常時", "切"][
+		{-1: 0, 1: 1, 0: 2}[_fast_forced]])
+	_save_config()
+
+
+func _cycle_roof() -> void:
+	_roof_mode = {"eaves": "auto", "auto": "cutaway",
+		"cutaway": "always", "always": "eaves"}.get(_roof_mode, "eaves")
+	_roof_sig = ""
+	_board_sig = ""
+	_log("屋根モード: " + _roof_mode)
+	_save_config()
+
+
+func _toggle_eagle() -> void:
+	if _online and _net != null:
+		_net.send_line("cast")
+		_net.send_line("eagle eye")
+
+
+func _reload_graphics() -> void:
+	_graphic_cache.clear()
+	_candidates_cache.clear()
+	_palette_cache.clear()
+	_voxel_cache.clear()
+	_board_sig = ""
+	_graphic_guidance_shown = false
+	_log("グラフィックを再読込しました。" + _graphics_status())
+
+
+# ------------------------------------------------ saved character data
+## Philly/NeoPHI compatible: <root>/<NN_name>.chara/.phirc
+## (line1 ID, line2 host:port, optional line3 return address).
+## PHIA reads existing NeoPHI/Philly data and writes new data
+## under user://characters.
+
+func _character_entries() -> Array:
+	var out: Array = []
+	for entry in _neophi_presets():
+		if String(entry.get("name", "")) != "NeoPHI.ini":
+			out.append(entry)
+	for root_v in [_character_dir_path, "user://characters"]:
+		var root := String(root_v)
+		var dir := DirAccess.open(root)
+		if dir == null:
+			continue
+		for sub in dir.get_directories():
+			if not sub.ends_with(".chara"):
+				continue
+			var phirc := root.path_join(sub).path_join(".phirc")
+			if not FileAccess.file_exists(phirc):
+				continue
+			var lines := Cp932.decode(
+				FileAccess.get_file_as_bytes(phirc)).split("\n")
+			if lines.size() >= 2:
+				var addr := lines[1].strip_edges().rsplit(":", false, 1)
+				if addr.size() == 2:
+					out.append({"name": sub.trim_suffix(".chara"),
+						"host": addr[0], "port": int(addr[1]),
+						"id": lines[0].strip_edges()})
+	return out
+
+
+func _save_character_data(display_name: String, issued_id: String,
+		host: String, port: int, root: String = "") -> String:
+	if root == "":
+		root = _character_dir_path
+	DirAccess.make_dir_recursive_absolute(_global_path(root))
+	var used := {}
+	for entry in _character_entries():
+		used[String(entry["name"]).substr(0, 2)] = true
+	var no := 1
+	while no <= 99 and used.has("%02d" % no):
+		no += 1
+	var safe := display_name.replace("/", "-").replace("\\", "-") \
+		.replace(":", "-").replace(" ", "-")
+	var folder_name := "%02d_%s.chara" % [no, safe]
+	var folder := root.path_join(folder_name)
+	DirAccess.make_dir_recursive_absolute(folder)
+	var f := FileAccess.open(folder.path_join(".phirc"), FileAccess.WRITE)
+	if f == null:
+		return ""
+	f.store_buffer(Cp932.encode("%s\r\n%s:%d\r\n" % [issued_id, host, port]))
+	f.close()
+	return folder_name.trim_suffix(".chara")
+
+
+func _open_character(entry: Dictionary, connect_now: bool) -> void:
+	var host := String(entry.get("host", ""))
+	var port := int(entry.get("port", 20017))
+	var uid := String(entry.get("id", ""))
+	var tab_index := -1
+	for i in _tabs.size():
+		var t: Dictionary = _tabs[i]
+		if String(t.get("host", "")) == host and int(t.get("port", 0)) == port and String(t.get("char_id", "")) == uid:
+			tab_index = i
+			break
+	if tab_index < 0:
+		tab_index = _take_pristine_tab_index()
+	if tab_index < 0:
+		_save_active_tab()
+		_tabs.append(_blank_tab(String(entry.get("name", "キャラ"))))
+		tab_index = _tabs.size() - 1
+	_switch_tab(tab_index)
+	_host_edit.text = host
+	_port_edit.text = str(port)
+	_id_edit.text = uid
+	var tab := _ensure_tab()
+	tab["title"] = String(entry.get("name", "キャラ"))
+	tab["host"] = host
+	tab["port"] = port
+	tab["char_id"] = uid
+	_connect_target_tab_id = int(tab["id"])
+	_refresh_tab_bar()
+	_log("キャラデータを読み込みました: " + String(entry.get("name", "")))
+	if connect_now:
+		_on_connect_pressed()
+
+
+func _refresh_characters() -> void:
+	_connect_characters = _character_entries()
+	if _char_option == null:
+		return
+	_char_option.clear()
+	_char_option.add_item("（手入力）")
+	_char_option.set_item_metadata(0, {})
+	for entry_v in _connect_characters:
+		var entry: Dictionary = entry_v
+		_char_option.add_item(String(entry.get("name", "キャラ")))
+		_char_option.set_item_metadata(_char_option.item_count - 1, entry)
+
+
+func _load_selected_character(connect_now: bool) -> void:
+	if _char_option == null or _char_option.selected <= 0:
+		_log("登録済みキャラクターを選んでください")
+		return
+	_open_character(_char_option.get_item_metadata(_char_option.selected),
+		connect_now)
+
+func _run_test_tabs() -> void:
+	await get_tree().create_timer(5.0).timeout
+	var entries := _character_entries()
+	if entries.is_empty():
+		print("PHIA test: tabs no saved character")
+		get_tree().quit()
+		return
+	_open_character(entries[0], true)
+	await get_tree().create_timer(5.0).timeout
+	print("PHIA test: tabs count=", _tabs.size(),
+		" active=", _active_tab, " self=", _self_name)
+	_switch_tab(0)
+	await get_tree().create_timer(1.0).timeout
+	print("PHIA test: tab0 self=", _self_name, " online=", _online)
+	_switch_tab(1)
+	await get_tree().create_timer(1.0).timeout
+	print("PHIA test: tab1 self=", _self_name, " online=", _online)
+	if _shot_path != "":
+		await RenderingServer.frame_post_draw
+		var img := get_viewport().get_texture().get_image()
+		img.save_png(_shot_path)
+		print("PHIA screenshot saved: ", _shot_path, " ", img.get_size())
+	get_tree().quit()
+
+
+func _disconnect_active() -> void:
+	if _net != null and _net.is_open():
+		_log("切断します（exitでセーブ）")
+		_net.disconnect_graceful()
+	else:
+		_log("接続していません")
+
+
+# ------------------------------------------------ v0.1.2 NeoPHI bundle
+## Log/Chat float windows, Command Pallet toolbar, Talk, menus,
+## keys and the judgement items. NeoPHI new style only;
+## 2D-only items are excluded (see README inventory).
+
+func _v012_init() -> void:
+	_appr_item = PhiaFeatures.new("item")
+	_appr_magic = PhiaFeatures.new("magic")
+	_load_log_filter()
+	_load_automap_store()
+	_http = HTTPRequest.new()
+	_http.timeout = 30.0
+	_http.request_completed.connect(_on_http_completed)
+	add_child(_http)
+	_build_generic_panel()
+	_build_toolbar()
+	_build_talk_button()
+	_build_status_compass()
+	_place_log_chat()
+	_apply_float_fonts()
+	if _test_v012:
+		_run_test_v012()
+	elif bool(_config.get("update_check", true)):
+		_check_update(false)
+
+
+func _v012_process(_delta: float) -> void:
+	_repeat_ticks()
+	_update_bubbles()
+	if _automap_dirty and Time.get_ticks_msec() - _automap_save_msec > 3000:
+		_automap_save_msec = Time.get_ticks_msec()
+		_save_automap_store()
+		_automap_dirty = false
+
+
+func _float_box(border: Color) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color(0, 0, 0, 0.62)
+	box.border_color = border
+	box.set_border_width_all(3)
+	box.set_corner_radius_all(10)
+	box.content_margin_left = 0
+	box.content_margin_right = 0
+	box.content_margin_top = 0
+	box.content_margin_bottom = 0
+	return box
+
+
+func _float_band(tint: Color) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = tint
+	box.corner_radius_top_left = 7
+	box.corner_radius_top_right = 7
+	box.content_margin_left = 10
+	box.content_margin_right = 10
+	box.content_margin_top = 3
+	box.content_margin_bottom = 3
+	return box
+
+
+func _make_float(border: Color, tint: Color, title: String) -> Array:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _float_box(border))
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_ui_layer.add_child(panel)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 0)
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(vb)
+	var band := PanelContainer.new()
+	band.add_theme_stylebox_override("panel", _float_band(tint))
+	band.mouse_filter = Control.MOUSE_FILTER_STOP
+	band.mouse_default_cursor_shape = Control.CURSOR_MOVE
+	vb.add_child(band)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	band.add_child(row)
+	var lab := Label.new()
+	lab.text = title
+	lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lab.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lab.add_theme_color_override("font_color", Color.WHITE)
+	row.add_child(lab)
+	var font_btn := Button.new()
+	font_btn.text = "フォントサイズ変更"
+	font_btn.focus_mode = Control.FOCUS_NONE
+	font_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	row.add_child(font_btn)
+	var content := MarginContainer.new()
+	content.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_theme_constant_override("margin_left", 8)
+	content.add_theme_constant_override("margin_right", 8)
+	content.add_theme_constant_override("margin_top", 4)
+	content.add_theme_constant_override("margin_bottom", 8)
+	vb.add_child(content)
+	band.gui_input.connect(_on_float_band_input.bind(panel))
+	panel.gui_input.connect(_on_float_panel_input.bind(panel))
+	panel.resized.connect(_apply_float_fonts)
+	return [panel, band, lab, content, font_btn]
+
+
+func _build_log_chat_windows() -> void:
+	# NeoPHI new style: Log Window (gold) over the map at top-right,
+	# Chat Window (red) at bottom-right. PHIA keeps its menu/tab bar
+	# at the very top, so defaults start below that 68px bar; sizes
+	# use NeoPHI's formulas against the remaining map area.
+	var lp := _make_float(Color(0.83, 0.65, 0.25),
+		Color(0.83, 0.65, 0.25, 0.45), "Log Window")
+	_log_panel = lp[0]
+	_log_title = lp[2]
+	_log_font_btn = lp[4]
+	_log_font_btn.pressed.connect(func() -> void: _show_font_dialog(true))
+	var log_row := (_log_panel.get_child(0).get_child(0) as PanelContainer).get_child(0) as HBoxContainer
+	_log_bottom_btn = Button.new()
+	_log_bottom_btn.text = "最下部へ"
+	_log_bottom_btn.tooltip_text = "ログを一番下までスクロール"
+	_log_bottom_btn.focus_mode = Control.FOCUS_NONE
+	_log_bottom_btn.pressed.connect(_pin_log_bottom)
+	log_row.add_child(_log_bottom_btn)
+	_log_label = RichTextLabel.new()
+	_log_label.bbcode_enabled = true
+	_log_label.selection_enabled = true
+	_log_label.scroll_following = _log_scroll
+	_log_label.focus_mode = Control.FOCUS_NONE
+	_log_label.custom_minimum_size = Vector2.ZERO
+	_log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_log_label.scroll_active = true
+	_log_label.add_theme_color_override("default_color", Color.WHITE)
+	var transparent := StyleBoxFlat.new()
+	transparent.bg_color = Color(0, 0, 0, 0)
+	transparent.content_margin_bottom = 12
+	_log_label.add_theme_stylebox_override("normal", transparent)
+	_log_label.gui_input.connect(_on_log_gui_input)
+	_log_label.meta_clicked.connect(func(meta: Variant) -> void:
+		var url := String(meta)
+		if url.begins_with("http://") or url.begins_with("https://"):
+			OS.shell_open(url))
+	(lp[3] as MarginContainer).add_child(_log_label)
+	var cp := _make_float(Color(0.78, 0.22, 0.22),
+		Color(0.78, 0.22, 0.22, 0.5), "Chat Window")
+	_chat_panel = cp[0]
+	_chat_title = cp[2]
+	_chat_font_btn = cp[4]
+	_chat_font_btn.pressed.connect(func() -> void: _show_font_dialog(false))
+	_chat_edit = TextEdit.new()
+	_chat_edit.placeholder_text = "入力欄 (Enter で送信、Shift+Enter で改行、Esc で移動キーへ、Tab で入力欄へ)"
+	_chat_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	_chat_edit.custom_minimum_size = Vector2.ZERO
+	_chat_edit.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_chat_edit.gui_input.connect(_on_chat_gui_input)
+	_chat_edit.focus_entered.connect(func() -> void: _held_moves.clear())
+	for slot in ["normal", "focus", "read_only"]:
+		var box := StyleBoxFlat.new()
+		box.bg_color = Color(1, 1, 0) if _loud else Color(0, 0, 0, 0)
+		_chat_edit.add_theme_stylebox_override(slot, box)
+	_chat_edit.add_theme_color_override("font_color", Color.WHITE)
+	_chat_edit.add_theme_color_override("caret_color", Color.WHITE)
+	_chat_edit.add_theme_color_override("font_placeholder_color", Color(0.75, 0.75, 0.75))
+	(cp[3] as MarginContainer).add_child(_chat_edit)
+	_place_log_chat()
+
+
+func _place_log_chat() -> void:
+	if _log_panel == null or _chat_panel == null:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x < 100.0:
+		vp = Vector2(1280, 800)
+	var map_h := maxf(200.0, vp.y - 68.0)
+	if _log_rect_cfg.size.x > 0.0 and _log_rect_cfg.size.y > 0.0:
+		_log_panel.position = _log_rect_cfg.position
+		_log_panel.size = _log_rect_cfg.size
+	else:
+		var w := clampf(vp.x * 0.44, 320.0, 760.0)
+		var h := clampf(map_h * 0.58, 200.0, 600.0)
+		_log_panel.position = Vector2(vp.x - w - 10.0, 78.0)
+		_log_panel.size = Vector2(w, h)
+	if _chat_rect_cfg.size.x > 0.0 and _chat_rect_cfg.size.y > 0.0:
+		_chat_panel.position = _chat_rect_cfg.position
+		_chat_panel.size = _chat_rect_cfg.size
+	else:
+		var w2 := clampf(vp.x * 0.44, 320.0, 760.0)
+		_chat_panel.position = Vector2(vp.x - w2 - 10.0, vp.y - 128.0)
+		_chat_panel.size = Vector2(w2, 118.0)
+	_clamp_float(_log_panel)
+	_clamp_float(_chat_panel)
+
+
+func _clamp_float(panel: PanelContainer) -> void:
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x < 100.0:
+		vp = Vector2(1280, 800)
+	panel.position = Vector2(
+		clampf(panel.position.x, 0.0, maxf(0.0, vp.x - panel.size.x)),
+		clampf(panel.position.y, 68.0, maxf(68.0, vp.y - panel.size.y)))
+
+
+func _float_font(manual: int, panel: PanelContainer) -> int:
+	if manual > 0:
+		return clampi(manual, 8, 48)
+	return clampi(int(roundf(panel.size.x / 34.0)), 11, 30)
+
+
+func _apply_float_fonts() -> void:
+	if _log_panel == null or _chat_panel == null:
+		return
+	var ls := _float_font(_log_font_manual, _log_panel)
+	for slot in ["font_size", "normal_font_size", "bold_font_size",
+			"italics_font_size", "bold_italics_font_size", "mono_font_size"]:
+		_log_label.add_theme_font_size_override(slot, ls)
+	_log_title.add_theme_font_size_override("font_size", ls)
+	_log_font_btn.add_theme_font_size_override("font_size", ls)
+	_log_bottom_btn.add_theme_font_size_override("font_size", ls)
+	var cs := _float_font(_chat_font_manual, _chat_panel)
+	_chat_edit.add_theme_font_size_override("font_size", cs)
+	_chat_title.add_theme_font_size_override("font_size", cs)
+	_chat_font_btn.add_theme_font_size_override("font_size", cs)
+
+
+func _pin_log_bottom() -> void:
+	var bar := _log_label.get_v_scroll_bar()
+	if bar != null:
+		bar.value = bar.max_value
+
+
+func _on_float_band_input(event: InputEvent, panel: PanelContainer) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mb.pressed:
+			_float_drag = panel
+			_float_offset = mb.global_position - panel.global_position
+			_chat_edit.grab_focus()
+			get_viewport().set_input_as_handled()
+		else:
+			_end_float_drag()
+
+
+func _on_float_panel_input(event: InputEvent, panel: PanelContainer) -> void:
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		panel.mouse_default_cursor_shape = Control.CURSOR_BDIAGSIZE \
+			if mm.position.x >= panel.size.x - 18.0 \
+			and mm.position.y >= panel.size.y - 18.0 else Control.CURSOR_ARROW
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mb.pressed and mb.position.x >= panel.size.x - 18.0 \
+				and mb.position.y >= panel.size.y - 18.0:
+			_float_resize = panel
+			_float_start_mouse = mb.global_position
+			_float_start_size = panel.size
+			get_viewport().set_input_as_handled()
+		elif not mb.pressed:
+			_end_float_drag()
+
+
+func _end_float_drag() -> void:
+	if _float_drag != null or _float_resize != null:
+		_log_rect_cfg = Rect2(_log_panel.position, _log_panel.size)
+		_chat_rect_cfg = Rect2(_chat_panel.position, _chat_panel.size)
+		_save_config()
+	_float_drag = null
+	_float_resize = null
+
+
+func _show_font_dialog(for_log: bool) -> void:
+	_font_target_log = for_log
+	_show_generic(("Log Window" if for_log else "Chat Window") + " のフォントサイズ")
+	var lab := Label.new()
+	lab.text = "フォントサイズ (0 = 自動: 窓幅/34、11〜30)"
+	_generic_box.add_child(lab)
+	_font_spin = SpinBox.new()
+	_font_spin.min_value = 0
+	_font_spin.max_value = 48
+	_font_spin.value = _log_font_manual if for_log else _chat_font_manual
+	_generic_box.add_child(_font_spin)
+	_generic_button("自動に戻す", func() -> void:
+		_apply_font_value(0)
+		_generic_panel.visible = false)
+	_generic_button("OK", func() -> void:
+		_apply_font_value(int(_font_spin.value))
+		_generic_panel.visible = false)
+	_generic_close_button()
+
+
+func _apply_font_value(value: int) -> void:
+	if _font_target_log:
+		_log_font_manual = value
+	else:
+		_chat_font_manual = value
+	_apply_float_fonts()
+	_save_config()
+
+
+func _build_status_compass() -> void:
+	_status_panel = PanelContainer.new()
+	_status_panel.position = Vector2(16, 640)
+	_status_panel.size = Vector2(430, 54)
+	var bg := UiStyle.window_plate_stylebox()
+	bg.content_margin_left = 12
+	bg.content_margin_right = 12
+	bg.content_margin_top = 6
+	bg.content_margin_bottom = 6
+	_status_panel.add_theme_stylebox_override("panel", bg)
+	_ui_layer.add_child(_status_panel)
+	_status_detail = Label.new()
+	_status_detail.text = "HP/MP"
+	_status_detail.add_theme_font_size_override("font_size", 17)
+	_status_detail.add_theme_color_override("font_color", Color.WHITE)
+	_status_panel.add_child(_status_detail)
+	_compass_panel = PanelContainer.new()
+	_compass_panel.position = Vector2(16, 292)
+	_compass_panel.size = Vector2(150, 44)
+	_compass_panel.add_theme_stylebox_override("panel", UiStyle.window_plate_stylebox())
+	_ui_layer.add_child(_compass_panel)
+	if _compass_label != null:
+		_compass_label.reparent(_compass_panel)
+		_compass_label.position = Vector2(10, 6)
+
+
+func _build_talk_button() -> void:
+	_talk_button = Button.new()
+	_talk_button.text = "Talk"
+	_talk_button.tooltip_text = "近くの NPC に『hi』と話しかける [Alt+H]\nドラッグで移動できます"
+	_talk_button.focus_mode = Control.FOCUS_NONE
+	_talk_button.custom_minimum_size = Vector2(76, 76)
+	_talk_button.size = Vector2(76, 76)
+	_talk_button.position = Vector2(16, 548)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.16, 0.35, 0.62, 0.92)
+	style.border_color = Color(0.83, 0.65, 0.25)
+	style.set_border_width_all(3)
+	style.set_corner_radius_all(38)
+	_talk_button.add_theme_stylebox_override("normal", style)
+	var hover := style.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.22, 0.45, 0.78, 0.95)
+	_talk_button.add_theme_stylebox_override("hover", hover)
+	_talk_button.add_theme_color_override("font_color", Color.WHITE)
+	_talk_button.add_theme_font_size_override("font_size", 20)
+	_talk_button.gui_input.connect(_on_talk_input)
+	_ui_layer.add_child(_talk_button)
+
+
+func _on_talk_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mb.pressed:
+			_talk_dragging = true
+			_talk_moved = false
+			_talk_offset = mb.global_position - _talk_button.global_position
+		else:
+			if _talk_dragging and not _talk_moved:
+				_do_action("Talk")
+			_talk_dragging = false
+		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseMotion and _talk_dragging:
+		var mm := event as InputEventMouseMotion
+		var target := mm.global_position - _talk_offset
+		if target.distance_to(_talk_button.position) > 4.0:
+			_talk_moved = true
+		_talk_button.position = target
+		get_viewport().set_input_as_handled()
+
+
+func _action_defs() -> Dictionary:
+	# NeoPHI PhiActions, minus 2D-only items
+	# map modes (7x7 selectable, turn/solid, smooth scroll, map
+	# align, old style). Kinds: send / ask / ask2 / local.
+	return {
+		"Open": ["接続", "connect"], "Close": ["切断", "disconnect"],
+		"ForceClose": ["強制切断 [Pause・Shift+F1]", "force"],
+		"OpenAll": ["全キャラを接続", "connect_all"],
+		"CloseAll": ["全キャラを切断", "disconnect_all"],
+		"ForceCloseAll": ["全キャラを強制切断 [Alt+Pause]", "force_all"],
+		"ReadConfigFile": ["設定ファイル読み込み", "reload_config"],
+		"SaveConfigFile": ["設定ファイル保存...", "save_config"],
+		"LoadCharacterFile": ["キャラデータ読み込み...", "load_character"],
+		"SaveCharacterFile": ["キャラデータ保存...", "save_character"],
+		"GraphicsDir": ["グラフィックスフォルダ選択...", "graphics_dir"],
+		"InitializeConfig": ["初期設定に戻す", "reset_config"],
+		"InitializeGraCache": ["グラキャッシュ初期化", "clear_cache"],
+		"Exit": ["終了", "exit"],
+		"Equip": ["自動装備 [Q,/]", "send", "equip"],
+		"Unequip": ["装備を外す [W]", "send", "unequip"],
+		"Read": ["看板を読む [A]", "send", "read"],
+		"Write": ["看板を書く [S]", "send", "write"],
+		"Erase": ["看板を消す [D]", "send", "erase"],
+		"Board": ["看板に注意する [B]", "send", "board"],
+		"Get": ["アイテムを拾う [Z,+]", "send", "get"],
+		"Put": ["アイテムを置く [X,-]", "send", "put"],
+		"Use": ["アイテムを使う [C,*]", "send", "use"],
+		"Sort": ["アイテム整理 [V]", "send", "sort"],
+		"FloorItem": ["アイテムに注意する [F]", "send", "floor item"],
+		"Spells": ["魔法一覧 [R]", "send", "spells"],
+		"Pay": ["お金を払う [P]", "ask", "pay %s", "支払う金額を入力してください"],
+		"Hit": ["攻撃する [Space]", "send", "hit"],
+		"Talk": ["話しかける [Alt+H]", "send", "hi"],
+		"Check": ["ステータスを見る [M,0]", "send", "check\nlook"],
+		"Skills": ["スキルを見る", "send", "skills"],
+		"Level": ["レベルを見る", "send", "level"],
+		"SetCG": ["キャラグラ設定", "ask", "setcg %s", "キャラグラのファイル名を入力してください"],
+		"SendMail": ["メールを送る", "ask2", "sendmail %s:%s", "宛先を入力してください", "内容を入力してください (空白は使えません)"],
+		"ReadMail": ["メールを読む", "send", "readmail"],
+		"DelMail": ["メールを全て消す", "send", "delmail"],
+		"ServerVersion": ["サーバーバージョン", "send", "version"],
+		"ActionSay": ["action 発言", "ask", "action %s", "発言内容を入力してください"],
+		"FakeAction": ["fakeaction 発言", "ask", "fakeaction %s", "発言内容を入力してください"],
+		"WizList": ["wizlist", "send", "wizlist"],
+		"WizEye": ["wizeye", "send", "wizeye"],
+		"ChatMode": ["チャットモード", "send", "chat"],
+		"Address": ["アドレス登録", "send", "address"],
+		"WizardEye": ["Wizard eye [Alt+W]", "send", "cast\nwizard eye"],
+		"PartyEye": ["Party eye [Alt+P]", "send", "cast\nparty eye"],
+		"EagleEye": ["Eagle eye [Alt+E]", "send", "cast\neagle eye"],
+		"Identify": ["Identify [Alt+I]", "send", "cast\nidentify"],
+		"Search": ["Search [Alt+S]", "ask", "cast\nsearch\n%s", "検索する言葉を入力してください"],
+		"WizardLock": ["Wizard lock [Alt+L]", "send", "cast\nwizard lock\nsee"],
+		"Unlock": ["Unlock [Alt+U]", "send", "cast\nunlock\nsee"],
+		"Detect": ["Detect [Alt+D]", "send", "cast\ndetect"],
+		"Create": ["Create [Alt+C]", "send", "cast\ncreate"],
+		"Analyze": ["Analyze [Alt+A]", "send", "cast\nanalyze"],
+		"Forget": ["Forget [Alt+F]", "send", "cast\nforget"],
+		"Call": ["Call [Alt+B]", "send", "cast\ncall"],
+		"Return": ["Return [Alt+R]", "send", "cast\nreturn"],
+		"WizardLight": ["Wizard light [Shift+Alt+W]", "send", "cast\nwizard light"],
+		"EagleEyeText": ["Eagle eye text [Shift+Alt+E]", "send", "#ex-switch eagleeye=text\ncast\neagle eye\n#ex-switch eagleeye=form"],
+		"List": ["List [Shift+Alt+L]", "send", "cast\nlist"],
+		"Destroy": ["Destroy [Shift+Alt+D]", "send", "cast\ndestroy"],
+		"ChargeSpell": ["Charge spell [Shift+Alt+C]", "send", "cast\ncharge spell"],
+		"Appear": ["Appear [Shift+Alt+A]", "ask", "cast\nappear %s", "召喚するNPCの名前を入力してください"],
+		"Disappear": ["Disappear [Shift+Alt+U]", "ask", "cast\ndisappear %s", "送喚するNPCの名前を入力してください"],
+		"Cast": ["cast", "send", "cast"],
+		"Cast1": ["cast 1 [F1]", "send", "cast\n1"],
+		"Cast2": ["cast 2 [F2]", "send", "cast\n2"],
+		"Cast3": ["cast 3 [F3]", "send", "cast\n3"],
+		"Cast4": ["cast 4 [F4]", "send", "cast\n4"],
+		"Cast5": ["cast 5 [F5]", "send", "cast\n5"],
+		"Cast6": ["cast 6 [F6]", "send", "cast\n6"],
+		"Cast7": ["cast 7 [F7]", "send", "cast\n7"],
+		"NewPrivWindow": ["新規プリブウィンドウ [Shift+F6]", "priv"],
+		"Loud": ["大声", "loud"],
+		"TalkAdd": ["追加発言", "talk_add"],
+		"ShortcutConfig": ["ショートカット設定", "shortcut"],
+		"UnewPanel": ["キャラグラとマップチップを取得する", "unew"],
+		"SoundTest": ["サウンドテスト", "sound_test"],
+		"CharaViewer": ["キャラグラ確認", "chara_viewer"],
+		"DetectList": ["アイテム鑑定リスト", "detect_list"],
+		"AnalyzeList": ["魔法鑑定リスト", "analyze_list"],
+		"SayAllTabs": ["全タブ発言", "say_all"],
+		"LogAutoSave": ["ログの自動保存", "log_autosave"],
+		"LogSave": ["ログを保存", "log_save"],
+		"LogSaveDir": ["ログの保存先...", "log_dir"],
+		"LogSaveHtml": ["ログをHTMLで保存", "log_html"],
+		"LogDeleteFilter": ["削除フィルタ", "log_filter"],
+		"ImageWindow": ["画像一覧", "image_list"],
+		"M21x15": ["新マップ 21x15", "map315"],
+		"M11x11": ["11x11 マップモード [Shift+Alt+9]", "map121"],
+		"SSMap": ["マップ画像の保存", "screenshot"],
+		"LogScrollStop": ["ログスクロール停止", "scroll_stop"],
+		"AutoMap": ["オートマッピング", "automap"],
+		"AutoMapSize": ["オートマッピングのサイズ...", "automap_size"],
+		"AutoMapList": ["マッピング一覧", "automap_list"],
+		"DispMagic": ["魔法表示", "disp_magic"],
+		"LayoutToAllTabs": ["窓配置を全タブにそろえる", "layout_all"],
+		"LogImage": ["ログに画像を表示", "log_image"],
+		"PlayBGM": ["BGM を再生する", "bgm"],
+		"PlaySE": ["効果音を再生する", "se"],
+		"MasterMagicAlways": ["超魔法メニューを常に出す", "master_always"],
+		"MasterMagic": ["超魔法メニュー", "master_magic"],
+		"OpenConfigFolder": ["設定フォルダを開く", "config_folder"],
+		"CheckUpdate": ["更新を確認", "update"],
+		"VersionInfo": ["PHIA " + VERSION, "about"],
+		"CameraReset": ["カメラリセット（北向き）[Shift+R]", "camera_reset"],
+		"CameraFix": ["カメラFIX（北向き固定）", "camera_fix"],
+		"Roof": ["屋根/軒 切替 [Shift+C]", "roof"],
+		"Shadow": ["影 ON/OFF", "shadow"],
+		"Fast": ["高速表示 自動/常時/切", "fast"],
+		"Tod": ["時間帯色調 ON/OFF", "tod"],
+		"PaletteSearch": ["コマンド検索 [Ctrl+K]", "palette"],
+		"Paths": ["保存先・設定パス...", "paths"],
+		"NeoPHISettings": ["NeoPHI設定を読み込む...", "neophi_settings"],
+	}
+
+
+func _menu_defs() -> Array:
+	# NeoPHI MENUS order. Character and master-magic menus are
+	# inserted dynamically, exactly as in NeoPHI. PHIA-only file
+	# choices stay in File/Tools so every destination is explicit.
+	return [
+		["ファイル", ["Open", "Close", "ForceClose", "OpenAll", "CloseAll",
+			"ForceCloseAll", "-", "ReadConfigFile", "SaveConfigFile",
+			"NeoPHISettings", "LoadCharacterFile", "SaveCharacterFile",
+			"GraphicsDir", "InitializeConfig", "InitializeGraCache", "-", "Exit"]],
+		["操作", ["NewPrivWindow", "Loud", "TalkAdd", "SayAllTabs", "-",
+			"SetCG", "ActionSay", "FakeAction", "-", "SendMail", "ReadMail",
+			"DelMail", "-", "ChatMode", "Address", "ServerVersion"]],
+		["行動", ["Equip", "Unequip", "-", "Talk", "Read", "Write", "Erase",
+			"Board", "-", "Get", "Put", "Use", "Sort", "FloorItem", "-",
+			"Spells", "Pay", "Hit", "Check", "Level", "Skills"]],
+		["魔法", ["WizardEye", "PartyEye", "EagleEye", "Identify", "Search",
+			"WizardLock", "Unlock", "Detect", "Create", "Analyze", "Forget",
+			"Call", "Return", "-", "WizardLight", "EagleEyeText", "List",
+			"WizList", "WizEye", "Destroy", "ChargeSpell", "Appear",
+			"Disappear", "-", "Cast", "Cast1", "Cast2", "Cast3", "Cast4",
+			"Cast5", "Cast6", "Cast7"]],
+		["表示", ["M21x15", "M11x11", "-", "CameraReset", "CameraFix",
+			"Roof", "Shadow", "Fast", "Tod", "-", "SSMap", "LogScrollStop",
+			"AutoMap", "AutoMapSize", "AutoMapList", "DispMagic",
+			"LayoutToAllTabs", "LogImage", "PlayBGM", "PlaySE",
+			"MasterMagicAlways", "-", "LogAutoSave", "LogSave", "LogSaveDir",
+			"LogSaveHtml", "LogDeleteFilter", "ImageWindow"]],
+		["ツール", ["UnewPanel", "SoundTest", "CharaViewer", "DetectList",
+			"AnalyzeList", "ShortcutConfig", "Paths", "OpenConfigFolder",
+			"PaletteSearch", "CheckUpdate", "VersionInfo"]],
+	]
+
+func _menu_button_style(button: MenuButton) -> void:
+	button.focus_mode = Control.FOCUS_NONE
+	button.add_theme_font_size_override("font_size", 18)
+	var empty := StyleBoxEmpty.new()
+	empty.content_margin_left = 8
+	empty.content_margin_right = 8
+	empty.content_margin_top = 3
+	empty.content_margin_bottom = 3
+	button.add_theme_stylebox_override("normal", empty)
+	button.add_theme_stylebox_override("focus", empty)
+	var hover_box := StyleBoxFlat.new()
+	hover_box.bg_color = Color(1, 1, 1, 0.14)
+	hover_box.set_corner_radius_all(4)
+	button.add_theme_stylebox_override("hover", hover_box)
+	var pressed_box := StyleBoxFlat.new()
+	pressed_box.bg_color = Color(0, 0, 0, 0.30)
+	pressed_box.set_corner_radius_all(4)
+	button.add_theme_stylebox_override("pressed", pressed_box)
+
+
+func _menu_check_state(action: String) -> int:
+	# -1 plain item, 0/1 check item. Map modes are radio items.
+	match action:
+		"Loud": return 1 if _loud else 0
+		"LogScrollStop": return 1 if not _log_scroll else 0
+		"AutoMap": return 1 if _automap_enabled else 0
+		"DispMagic": return 1 if _disp_magic_enabled else 0
+		"LogImage": return 1 if _log_image_enabled else 0
+		"PlayBGM": return 1 if _bgm_enabled else 0
+		"PlaySE": return 1 if _se_enabled else 0
+		"MasterMagicAlways": return 1 if _master_always else 0
+		"LogAutoSave": return 1 if _log_autosave else 0
+		"LogSaveHtml": return 1 if _log_html else 0
+		"LogDeleteFilter": return 1 if _log_filter_on else 0
+		"CameraFix": return 1 if _camera_fixed else 0
+		"Tod": return 1 if _tod_enabled else 0
+	return -1
+
+
+func _refresh_menu_checks() -> void:
+	for action_v in _menu_check_items.keys():
+		var action := String(action_v)
+		var entry: Array = _menu_check_items[action]
+		var popup: PopupMenu = entry[0]
+		var index := int(entry[1])
+		if action == "M21x15":
+			popup.set_item_checked(index, _view_size == 315)
+		elif action == "M11x11":
+			popup.set_item_checked(index, _view_size == 121)
+		else:
+			popup.set_item_checked(index, _menu_check_state(action) == 1)
+	_update_master_magic_visibility()
+
+
+func _update_master_magic_visibility() -> void:
+	if _master_menu_button != null:
+		_master_menu_button.visible = _master_always or _current_exp == 99999999
+
+
+func _build_character_menu(bar: HBoxContainer) -> void:
+	var button := MenuButton.new()
+	button.text = "キャラクター"
+	_menu_button_style(button)
+	bar.add_child(button)
+	_character_menu_popup = button.get_popup()
+	_character_menu_popup.add_theme_font_size_override("font_size", 18)
+	_character_menu_popup.about_to_popup.connect(_rebuild_character_menu)
+	_character_menu_popup.id_pressed.connect(_on_character_menu_pressed)
+	_rebuild_character_menu()
+
+
+func _rebuild_character_menu() -> void:
+	if _character_menu_popup == null:
+		return
+	_character_menu_entries = _character_entries()
+	_character_menu_popup.clear()
+	_character_menu_popup.add_item("新規キャラクター作成...", 1)
+	_character_menu_popup.add_item("キャラデータを読み込む...", 5)
+	_character_menu_popup.add_separator()
+	if _character_menu_entries.is_empty():
+		_character_menu_popup.add_item("（登録済みキャラクターはありません）", 4)
+		_character_menu_popup.set_item_disabled(
+			_character_menu_popup.get_item_index(4), true)
+	else:
+		for i in _character_menu_entries.size():
+			_character_menu_popup.add_item(
+				String((_character_menu_entries[i] as Dictionary).get("name", "キャラ")), 100 + i)
+	_character_menu_popup.add_separator()
+	_character_menu_popup.add_item("次のタブ", 2)
+	_character_menu_popup.set_item_accelerator(
+		_character_menu_popup.get_item_index(2), KEY_TAB | KEY_MASK_CTRL)
+	_character_menu_popup.add_item("前のタブ", 3)
+	_character_menu_popup.set_item_accelerator(
+		_character_menu_popup.get_item_index(3),
+		KEY_TAB | KEY_MASK_CTRL | KEY_MASK_SHIFT)
+
+
+func _on_character_menu_pressed(item_id: int) -> void:
+	match item_id:
+		1:
+			_show_register_dialog()
+		5:
+			_choose_character_import()
+		2:
+			if _tabs.size() > 1:
+				_switch_tab((_active_tab + 1) % _tabs.size())
+		3:
+			if _tabs.size() > 1:
+				_switch_tab((_active_tab - 1 + _tabs.size()) % _tabs.size())
+		_:
+			if item_id >= 100 and item_id - 100 < _character_menu_entries.size():
+				_open_character(_character_menu_entries[item_id - 100], true)
+
+
+func _build_master_magic_menu(bar: HBoxContainer) -> void:
+	_master_menu_button = MenuButton.new()
+	_master_menu_button.text = "超魔法"
+	_menu_button_style(_master_menu_button)
+	bar.add_child(_master_menu_button)
+	var popup := _master_menu_button.get_popup()
+	popup.add_theme_font_size_override("font_size", 18)
+	var items := PhiaFeatures.master_magic_items()
+	for i in items.size():
+		popup.add_item(String((items[i] as Array)[0]), i)
+	popup.id_pressed.connect(func(id: int) -> void:
+		var all := PhiaFeatures.master_magic_items()
+		if id >= 0 and id < all.size():
+			_run_master_steps((all[id] as Array)[1], 0, "", ""))
+	_update_master_magic_visibility()
+
+
+func _build_neophi_menu_bar() -> void:
+	# NeoPHI chrome: menu row, then tab row. Together they keep
+	# the 68px height the Log/Chat placement already accounts for.
+	var bar := PanelContainer.new()
+	bar.position = Vector2.ZERO
+	bar.size = Vector2(1280, 68)
+	bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	var bg := UiStyle.window_plate_stylebox()
+	bg.content_margin_left = 8
+	bg.content_margin_right = 8
+	bg.content_margin_top = 2
+	bg.content_margin_bottom = 2
+	bar.add_theme_stylebox_override("panel", bg)
+	_ui_layer.add_child(bar)
+	var rows := VBoxContainer.new()
+	rows.add_theme_constant_override("separation", 2)
+	bar.add_child(rows)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+	rows.add_child(row)
+	var defs := _action_defs()
+	for menu_v in _menu_defs():
+		var menu: Array = menu_v
+		var mb := MenuButton.new()
+		mb.text = String(menu[0])
+		_menu_button_style(mb)
+		row.add_child(mb)
+		var popup := mb.get_popup()
+		popup.add_theme_font_size_override("font_size", 18)
+		popup.about_to_popup.connect(_refresh_menu_checks)
+		for item_v in menu[1]:
+			var item := String(item_v)
+			if item == "-":
+				popup.add_separator()
+				continue
+			var id := _menu_actions.size()
+			_menu_actions.append(item)
+			var caption := String((defs[item] as Array)[0])
+			if OS.has_feature("macos"):
+				caption = caption.replace("Alt", "Option")
+			if item == "M21x15" or item == "M11x11":
+				popup.add_radio_check_item(caption, id)
+				_menu_check_items[item] = [popup, popup.get_item_index(id)]
+			elif _menu_check_state(item) >= 0:
+				popup.add_check_item(caption, id)
+				_menu_check_items[item] = [popup, popup.get_item_index(id)]
+				if item == "CameraFix":
+					_camera_fix_menu_items.append([popup, popup.get_item_index(id)])
+			else:
+				popup.add_item(caption, id)
+			var accel := _accelerator_for(item)
+			if accel != 0:
+				popup.set_item_accelerator(popup.get_item_index(id), accel)
+		popup.id_pressed.connect(func(id: int) -> void:
+			_do_action(String(_menu_actions[id]))
+			_refresh_menu_checks())
+		if String(menu[0]) == "ファイル":
+			_build_character_menu(row)
+	_build_master_magic_menu(row)
+	_tab_bar = HBoxContainer.new()
+	_tab_bar.add_theme_constant_override("separation", 2)
+	rows.add_child(_tab_bar)
+	_refresh_menu_checks()
+
+func _accelerator_for(action: String) -> int:
+	# Alt combinations only (NeoPHI rule: plain/Shift accelerators
+	# misfire during IME composition on macOS).
+	var table := {
+		"ForceCloseAll": KEY_PAUSE | KEY_MASK_ALT,
+		"WizardEye": KEY_W | KEY_MASK_ALT, "PartyEye": KEY_P | KEY_MASK_ALT,
+		"EagleEye": KEY_E | KEY_MASK_ALT, "Identify": KEY_I | KEY_MASK_ALT,
+		"Search": KEY_S | KEY_MASK_ALT, "WizardLock": KEY_L | KEY_MASK_ALT,
+		"Unlock": KEY_U | KEY_MASK_ALT, "Detect": KEY_D | KEY_MASK_ALT,
+		"Create": KEY_C | KEY_MASK_ALT, "Analyze": KEY_A | KEY_MASK_ALT,
+		"Forget": KEY_F | KEY_MASK_ALT, "Call": KEY_B | KEY_MASK_ALT,
+		"Return": KEY_R | KEY_MASK_ALT,
+		"WizardLight": KEY_W | KEY_MASK_ALT | KEY_MASK_SHIFT,
+		"EagleEyeText": KEY_E | KEY_MASK_ALT | KEY_MASK_SHIFT,
+		"List": KEY_L | KEY_MASK_ALT | KEY_MASK_SHIFT,
+		"Destroy": KEY_D | KEY_MASK_ALT | KEY_MASK_SHIFT,
+		"ChargeSpell": KEY_C | KEY_MASK_ALT | KEY_MASK_SHIFT,
+		"Appear": KEY_A | KEY_MASK_ALT | KEY_MASK_SHIFT,
+		"Disappear": KEY_U | KEY_MASK_ALT | KEY_MASK_SHIFT,
+	}
+	return int(table.get(action, 0))
+
+
+func _toolbar_groups_def() -> Array:
+	# NeoPHI TOOLBAR order, minus 7x7/turn/solid (2D-only here).
+	return [
+		["Open", "Close"],
+		["Equip", "Unequip", "Read", "Write", "Erase", "Get", "Put", "Use"],
+		["Spells", "Hit", "Check", "NewPrivWindow", "Loud"],
+		["Cast", "M21x15", "M11x11"],
+		["SSMap"],
+		["PlayBGM", "LogAutoSave", "LayoutToAllTabs"],
+		["Level", "SetCG", "SendMail", "ReadMail", "DelMail", "ActionSay",
+			"FakeAction", "DetectList", "AnalyzeList"],
+	]
+
+
+func _short_caption(caption: String) -> String:
+	var out := caption
+	var bracket := out.find(" [")
+	if bracket > 0:
+		out = out.substr(0, bracket)
+	return out
+
+
+func _toolbar_caption(action: String, caption: String) -> String:
+	# NeoPHI toolbar uses skin icons; PHIA has no bundled skin, so
+	# compact text buttons keep the same order without covering
+	# the Log/Chat windows. Full caption stays in the tooltip.
+	var table := {"Open": "接続", "Close": "切断", "Equip": "装備",
+		"Unequip": "外す", "Read": "読む", "Write": "書く",
+		"Erase": "消す", "Get": "拾う", "Put": "置く", "Use": "使う",
+		"Spells": "魔法", "Hit": "攻撃", "Check": "見る",
+		"NewPrivWindow": "priv", "Loud": "大声", "Cast": "cast",
+		"M21x15": "21x15", "M11x11": "11x11", "SSMap": "撮影",
+		"PlayBGM": "BGM", "LogAutoSave": "ログ保存",
+		"LayoutToAllTabs": "窓配置", "Level": "レベル",
+		"SetCG": "CG設定", "SendMail": "メール送",
+		"ReadMail": "メール読", "DelMail": "メール消",
+		"ActionSay": "action", "FakeAction": "fake",
+		"DetectList": "鑑定・物", "AnalyzeList": "鑑定・魔"}
+	return String(table.get(action, _short_caption(caption)))
+
+
+func _build_toolbar() -> void:
+	_toolbar_panel = PanelContainer.new()
+	_toolbar_panel.position = Vector2(16, 76)
+	_toolbar_panel.size = Vector2(448, 0)
+	var bg := UiStyle.window_plate_stylebox()
+	bg.content_margin_left = 8
+	bg.content_margin_right = 8
+	bg.content_margin_top = 6
+	bg.content_margin_bottom = 8
+	_toolbar_panel.add_theme_stylebox_override("panel", bg)
+	_toolbar_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_toolbar_panel.mouse_default_cursor_shape = Control.CURSOR_MOVE
+	_ui_layer.add_child(_toolbar_panel)
+	_toolbar_rows = VBoxContainer.new()
+	_toolbar_rows.add_theme_constant_override("separation", 2)
+	_toolbar_rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toolbar_panel.add_child(_toolbar_rows)
+	var title := Label.new()
+	title.text = "Command Pallet"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title.add_theme_color_override("font_color", Color(0.85, 0.85, 0.85))
+	title.add_theme_font_size_override("font_size", 18)
+	_toolbar_rows.add_child(title)
+	var defs := _action_defs()
+	var grid := GridContainer.new()
+	grid.columns = _toolbar_cols if _toolbar_cols > 0 else 7
+	grid.add_theme_constant_override("h_separation", 2)
+	grid.add_theme_constant_override("v_separation", 2)
+	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toolbar_panel.set_meta("grid", grid)
+	_toolbar_rows.add_child(grid)
+	for group_v in _toolbar_groups_def():
+		for action_v in group_v:
+			var action := String(action_v)
+			var btn := Button.new()
+			UiStyle.apply_metal_button(btn)
+			btn.text = _toolbar_caption(action, String((defs[action] as Array)[0]))
+			btn.tooltip_text = String((defs[action] as Array)[0])
+			btn.focus_mode = Control.FOCUS_NONE
+			btn.custom_minimum_size = Vector2(60, 34)
+			btn.clip_text = true
+			btn.add_theme_font_size_override("font_size", 13)
+			if action in ["Loud", "PlayBGM", "LogAutoSave"]:
+				btn.toggle_mode = true
+			btn.set_meta("action", action)
+			btn.pressed.connect(_do_action.bind(action))
+			grid.add_child(btn)
+			_toolbar_buttons.append(btn)
+	_toolbar_panel.gui_input.connect(_on_toolbar_input)
+	_refresh_toolbar_states()
+
+
+func _refresh_toolbar_states() -> void:
+	for btn_v in _toolbar_buttons:
+		var btn := btn_v as Button
+		match String(btn.get_meta("action")):
+			"Loud":
+				btn.button_pressed = _loud
+			"PlayBGM":
+				btn.button_pressed = _bgm_enabled
+			"LogAutoSave":
+				btn.button_pressed = _log_autosave
+
+
+func _on_toolbar_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mb.pressed:
+			if mb.position.x >= _toolbar_panel.size.x - 16.0 \
+					and mb.position.y >= _toolbar_panel.size.y - 16.0:
+				_toolbar_resizing = true
+				_toolbar_start_mouse = mb.global_position
+				_toolbar_start_w = _toolbar_panel.size.x
+			else:
+				_toolbar_dragging = true
+				_toolbar_offset = mb.global_position - _toolbar_panel.global_position
+			get_viewport().set_input_as_handled()
+		else:
+			_toolbar_dragging = false
+			_toolbar_resizing = false
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		_toolbar_panel.mouse_default_cursor_shape = Control.CURSOR_BDIAGSIZE \
+			if mm.position.x >= _toolbar_panel.size.x - 16.0 \
+			and mm.position.y >= _toolbar_panel.size.y - 16.0 else Control.CURSOR_MOVE
+
+
+func _build_generic_panel() -> void:
+	var parts := _panel(Vector2(300, 84), 640)
+	_generic_panel = parts[0]
+	_generic_box = parts[1]
+	_generic_title = Label.new()
+	_generic_title.add_theme_font_size_override("font_size", 20)
+	_generic_title.add_theme_color_override("font_color", Color.WHITE)
+	_generic_box.add_child(_generic_title)
+
+
+func _show_generic(title: String) -> void:
+	for child in _generic_box.get_children():
+		if child != _generic_title:
+			child.queue_free()
+	_generic_title.text = title
+	_generic_panel.visible = true
+	_generic_panel.move_to_front()
+
+
+func _generic_button(text: String, fn: Callable) -> Button:
+	var btn := Button.new()
+	UiStyle.apply_metal_button(btn)
+	btn.text = text
+	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn.pressed.connect(fn)
+	_generic_box.add_child(btn)
+	return btn
+
+
+func _generic_close_button() -> void:
+	_generic_button("閉じる", func() -> void: _generic_panel.visible = false)
+
+
+func _generic_scroll() -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(600, 430)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_generic_box.add_child(scroll)
+	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation", 4)
+	scroll.add_child(vb)
+	return vb
+
+
+func _scroll_button(vb: VBoxContainer, text: String, fn: Callable) -> Button:
+	var btn := Button.new()
+	UiStyle.apply_metal_button(btn)
+	btn.text = text
+	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn.custom_minimum_size.x = 590
+	btn.clip_text = true
+	btn.pressed.connect(fn)
+	vb.add_child(btn)
+	return btn
+
+
+func _ask(title: String, label: String, fn: Callable,
+		label2: String = "") -> void:
+	_show_generic(title)
+	var lab := Label.new()
+	lab.text = label
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(lab)
+	_ask_edit = LineEdit.new()
+	_ask_edit.custom_minimum_size.y = 40
+	_generic_box.add_child(_ask_edit)
+	_ask_edit2 = null
+	if label2 != "":
+		var lab2 := Label.new()
+		lab2.text = label2
+		_generic_box.add_child(lab2)
+		_ask_edit2 = LineEdit.new()
+		_ask_edit2.custom_minimum_size.y = 40
+		_generic_box.add_child(_ask_edit2)
+	_ask_callback = fn
+	_generic_button("OK", func() -> void:
+		var a := _ask_edit.text
+		var b := _ask_edit2.text if _ask_edit2 != null else ""
+		_generic_panel.visible = false
+		_ask_callback.call(a, b))
+	_generic_close_button()
+	_ask_edit.grab_focus()
+
+
+func _confirm(text: String, fn: Callable) -> void:
+	_show_generic("確認")
+	var lab := Label.new()
+	lab.text = text
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(lab)
+	_generic_button("はい", func() -> void:
+		_generic_panel.visible = false
+		fn.call())
+	_generic_close_button()
+
+
+func _do_action(action: String) -> void:
+	var defs := _action_defs()
+	if not defs.has(action):
+		return
+	var def: Array = defs[action]
+	var kind := String(def[1])
+	match kind:
+		"send":
+			if action.begins_with("Cast") and action != "Cast":
+				_suppress_lists = 1
+			if action in ["WizardEye", "PartyEye", "EagleEye", "Identify",
+					"WizardLock", "Unlock", "Detect", "Create", "Analyze",
+					"Forget", "Call", "Return", "WizardLight", "EagleEyeText",
+					"List", "Destroy", "ChargeSpell"]:
+				_suppress_lists = 1
+			if action == "Call":
+				_confirm("現在の位置を call します。\nReturn や死んでしまって再接続するときはこの位置になります。\nよろしいですか？",
+					func() -> void: _send_command(String(def[2])))
+			elif action == "Return":
+				_confirm("call 位置に帰還します。\n持っているアイテムを失う可能性があります。\nよろしいですか？",
+					func() -> void: _send_command(String(def[2])))
+			else:
+				_send_command(String(def[2]))
+		"ask":
+			var template := String(def[2])
+			_ask(String(def[0]), String(def[3]), func(a: String, _b: String) -> void:
+				_suppress_lists = 1
+				_send_command(template % a))
+		"ask2":
+			var template2 := String(def[2])
+			_ask(String(def[0]), String(def[3]), func(a: String, b: String) -> void:
+				_send_command(template2 % [a, b]), String(def[4]))
+		"connect":
+			var tab := _ensure_tab()
+			var net: PhiNet = tab.get("net")
+			_show_connect_dialog(int(tab["id"]) if net == null or not net.is_open() else -1)
+		"disconnect":
+			_disconnect_active()
+		"force":
+			_force_disconnect_active()
+		"connect_all":
+			_connect_all_tabs()
+		"disconnect_all":
+			_disconnect_all_tabs(false)
+		"force_all":
+			_disconnect_all_tabs(true)
+		"reload_config":
+			_choose_config_load()
+		"save_config":
+			_choose_config_save()
+		"load_character":
+			_choose_character_load(false)
+		"save_character":
+			_choose_character_save()
+		"graphics_dir":
+			_choose_graphics_dir()
+		"reset_config":
+			_confirm("初期設定に戻しますか？", func() -> void:
+				DirAccess.remove_absolute(_global_path(_config_file_path))
+				_log("初期設定に戻しました（再起動で反映）"))
+		"clear_cache":
+			_reload_graphics()
+		"exit":
+			get_tree().quit()
+		"priv":
+			_show_priv_window()
+		"loud":
+			_set_loud(not _loud)
+		"talk_add":
+			_ask("追加発言", "発言の前に追加する言葉（空で解除）",
+				func(a: String, _b: String) -> void:
+					_talk_add = a
+					_log("追加発言: " + (a if a != "" else "（なし）")))
+		"shortcut":
+			_show_shortcut_config()
+		"unew":
+			_show_unew()
+		"sound_test":
+			_show_sound_test_window()
+		"chara_viewer":
+			_show_chara_viewer()
+		"detect_list":
+			_show_appraisal("item")
+		"analyze_list":
+			_show_appraisal("magic")
+		"say_all":
+			_ask("全タブ発言", "すべてのタブに送る発言",
+				func(a: String, _b: String) -> void:
+					for tab_v in _tabs:
+						var net: PhiNet = (tab_v as Dictionary)["net"]
+						if net != null and net.is_open():
+							net.send_line(a)
+					_log("> [全タブ] " + a))
+		"log_autosave":
+			_log_autosave = not _log_autosave
+			_log("ログ自動保存: " + ("ON" if _log_autosave else "OFF"))
+			_refresh_toolbar_states()
+			_save_config()
+		"log_save":
+			_save_log()
+		"log_dir":
+			_choose_log_dir()
+		"log_html":
+			_log_html = not _log_html
+			_log("ログ保存形式: " + ("HTML" if _log_html else "テキスト"))
+			_save_config()
+		"log_filter":
+			_log_filter_on = not _log_filter_on
+			_log("削除フィルタ: " + ("ON" if _log_filter_on else "OFF"))
+			_save_config()
+		"image_list":
+			_show_image_list()
+		"map315":
+			if _view_size != 315:
+				_cycle_view_size()
+		"map121":
+			if _view_size != 121:
+				_cycle_view_size()
+		"screenshot":
+			_save_screenshot()
+		"scroll_stop":
+			_log_scroll = not _log_scroll
+			_log_label.scroll_following = _log_scroll
+			_log("ログスクロール停止: " + ("ON" if not _log_scroll else "OFF"))
+			_save_config()
+		"automap":
+			_automap_enabled = not _automap_enabled
+			_automap_panel.visible = _automap_enabled
+			_save_config()
+		"automap_size":
+			_ask("オートマッピングのサイズ", "縮小マップの一辺 px (128〜512)",
+				func(a: String, _b: String) -> void:
+					var px := clampi(int(a), 128, 512)
+					_automap_rect.custom_minimum_size = Vector2(px, px)
+					_config["automap_size"] = px)
+		"automap_list":
+			_show_automap_list()
+		"disp_magic":
+			_disp_magic_enabled = not _disp_magic_enabled
+			if _online and _net != null:
+				_net.send_line("#ex-switch ex-disp-magic=" + ("true" if _disp_magic_enabled else "false"))
+			_save_config()
+		"layout_all":
+			_log_rect_cfg = Rect2(_log_panel.position, _log_panel.size)
+			_chat_rect_cfg = Rect2(_chat_panel.position, _chat_panel.size)
+			_save_config()
+			_log("窓配置を全タブにそろえました")
+		"log_image":
+			_log_image_enabled = not _log_image_enabled
+			_save_config()
+		"bgm":
+			_bgm_enabled = not _bgm_enabled
+			_refresh_bgm()
+			_refresh_toolbar_states()
+			_save_config()
+		"se":
+			_se_enabled = not _se_enabled
+			_save_config()
+		"master_always":
+			_master_always = not _master_always
+			_log("超魔法メニューを常に出す: " + ("ON" if _master_always else "OFF"))
+			_update_master_magic_visibility()
+			_save_config()
+		"master_magic":
+			_show_master_magic()
+		"paths":
+			_show_paths_panel()
+		"neophi_settings":
+			_choose_neophi_settings()
+		"config_folder":
+			OS.shell_open(_global_path(_config_file_path).get_base_dir())
+			_log("設定フォルダ: " + _global_path(_config_file_path).get_base_dir())
+		"update":
+			_check_update(true)
+		"about":
+			_show_about()
+		"camera_reset":
+			_reset_camera()
+		"camera_fix":
+			_set_camera_fixed(not _camera_fixed)
+		"roof":
+			_cycle_roof()
+		"shadow":
+			_toggle_shadow()
+		"fast":
+			_cycle_fast()
+		"tod":
+			_tod_enabled = not _tod_enabled
+			_log("時間帯色調: " + ("ON" if _tod_enabled else "OFF"))
+			_save_config()
+		"palette":
+			_show_palette()
+
+
+func _all_palette_actions() -> Array:
+	var out: Array = []
+	var defs := _action_defs()
+	for action in defs:
+		out.append([String((defs[action] as Array)[0]), action])
+	out.sort_custom(func(a: Array, b: Array) -> bool: return String(a[0]) < String(b[0]))
+	return out
+
+
+func _force_disconnect_active() -> void:
+	if _net != null and _net.is_open():
+		_net.disconnect_force()
+		_online = false
+		_log("強制切断しました")
+		_update_status()
+
+
+func _connect_all_tabs() -> void:
+	for i in _tabs.size():
+		var tab: Dictionary = _tabs[i]
+		var net: PhiNet = tab["net"]
+		if (net == null or not net.is_open()) and String(tab.get("host", "")) != "":
+			_switch_tab(i)
+			_on_connect_pressed()
+	_log("全キャラ接続を試みました")
+
+
+func _disconnect_all_tabs(force: bool) -> void:
+	for tab_v in _tabs:
+		var net: PhiNet = (tab_v as Dictionary)["net"]
+		if net != null and net.is_open():
+			if force:
+				net.disconnect_force()
+			else:
+				net.disconnect_graceful()
+	_online = false
+	_log("全キャラを切断しました")
+	_update_status()
+
+
+func _set_loud(on: bool) -> void:
+	_loud = on
+	for slot in ["normal", "focus", "read_only"]:
+		var box := StyleBoxFlat.new()
+		box.bg_color = Color(1, 1, 0) if on else Color(0, 0, 0, 0)
+		_chat_edit.add_theme_stylebox_override(slot, box)
+	_chat_edit.add_theme_color_override("font_color", Color.BLACK if on else Color.WHITE)
+	_chat_edit.add_theme_color_override("caret_color", Color.BLACK if on else Color.WHITE)
+	_chat_edit.add_theme_color_override("font_placeholder_color",
+		Color(0.25, 0.25, 0.25) if on else Color(0.75, 0.75, 0.75))
+	_log("大声: " + ("ON" if on else "OFF"))
+	_refresh_toolbar_states()
+
+
+func _show_about() -> void:
+	_show_generic("PHIAについて")
+	var lab := Label.new()
+	lab.text = "PHIA v%s（PHI Advance）\n3D表示専用クライアント。新スタイルのみ。\nマップは11x11と新マップ21x15のみ（7マス世界は7x7追随）。\nMIDI: Godot MIDI Player G4 (MIT) + FluidR3 GM (MIT) 同梱。" % VERSION
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(lab)
+	_generic_close_button()
+
+
+func _show_shortcut_config() -> void:
+	_show_generic("ショートカット設定")
+	var lab := Label.new()
+	lab.text = "F8〜F12 の自由文字列（空欄は無効）。F1〜F7 は魔法番号、固定魔法名を使う場合は下で設定。"
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(lab)
+	var edits: Array = []
+	for i in 5:
+		var e := LineEdit.new()
+		e.placeholder_text = "F%d" % (i + 8)
+		e.text = String(_shortcut_f[i])
+		_generic_box.add_child(e)
+		edits.append(e)
+	var lab2 := Label.new()
+	lab2.text = "F1〜F7 固定魔法名（空欄は番号）"
+	_generic_box.add_child(lab2)
+	var medits: Array = []
+	for i in 7:
+		var e2 := LineEdit.new()
+		e2.placeholder_text = "F%d 魔法名" % (i + 1)
+		e2.text = String(_magic_f[i])
+		_generic_box.add_child(e2)
+		medits.append(e2)
+	var repeat_lab := Label.new()
+	repeat_lab.text = "移動リピート間隔ms / 開始待ちms（NeoPHI既定 60 / 200、実効開始約300）"
+	_generic_box.add_child(repeat_lab)
+	var rep := LineEdit.new()
+	rep.text = str(_move_repeat_ms)
+	_generic_box.add_child(rep)
+	var rep_start := LineEdit.new()
+	rep_start.text = str(_move_repeat_start_ms)
+	_generic_box.add_child(rep_start)
+	_generic_button("保存", func() -> void:
+		for i in 5:
+			_shortcut_f[i] = (edits[i] as LineEdit).text
+		for i in 7:
+			_magic_f[i] = (medits[i] as LineEdit).text
+			if String(_magic_f[i]) != "":
+				_func_magic_fix = true
+		_move_repeat_ms = clampi(int(rep.text), 0, 500)
+		_move_repeat_start_ms = clampi(int(rep_start.text), 0, 1000)
+		_save_config()
+		_generic_panel.visible = false
+		_log("ショートカット設定を保存しました"))
+	_generic_close_button()
+
+
+# ------------------------------------------------------------ chat / log
+func _strip_phi_tags(text: String) -> String:
+	var re := RegEx.new()
+	re.compile("/\\*[^*]*\\*/")
+	return re.sub(text, "", true)
+
+
+func _log_bbcode(text: String) -> String:
+	# Escape, then apply PHI tags (color/size/style/font/br) with an
+	# open-tag stack so a stray /*.*/ never leaks literal closers,
+	# and linkify URLs in NeoPHI's link colour.
+	var out := ""
+	var stack: Array = []
+	var re := RegEx.new()
+	re.compile("/\\*([^*]*)\\*/")
+	var pos := 0
+	for m in re.search_all(text):
+		out += _bb_escape(text.substr(pos, m.get_start() - pos))
+		var tag := m.get_string(1)
+		if tag == "." or tag == "":
+			while not stack.is_empty():
+				out += "[/" + String(stack.pop_back()) + "]"
+		elif tag.begins_with("color="):
+			out += "[color=" + tag.trim_prefix("color=") + "]"
+			stack.append("color")
+		elif tag == "size=large":
+			out += "[font_size=24]"
+			stack.append("font_size")
+		elif tag == "size=small":
+			out += "[font_size=12]"
+			stack.append("font_size")
+		elif tag == "style=bold":
+			out += "[b]"
+			stack.append("b")
+		elif tag == "style=italic":
+			out += "[i]"
+			stack.append("i")
+		elif tag == "style=strike":
+			out += "[s]"
+			stack.append("s")
+		elif tag == "style=under":
+			out += "[u]"
+			stack.append("u")
+		elif tag == "br":
+			out += "\n"
+		pos = m.get_end()
+	out += _bb_escape(text.substr(pos))
+	while not stack.is_empty():
+		out += "[/" + String(stack.pop_back()) + "]"
+	var url_re := RegEx.new()
+	url_re.compile("(https?://[^\\s<>\"']+)")
+	out = url_re.sub(out, "[url=$1][color=#5599ff][u]$1[/u][/color][/url]", true)
+	return out
+
+
+func _bb_escape(text: String) -> String:
+	return text.replace("[", "[lb]").replace("]", "[rb]")
+
+func _load_log_filter() -> void:
+	_log_filter_res.clear()
+	var patterns: Array = []
+	var path := "user://LogDeleteRegexp.ini"
+	if FileAccess.file_exists(path):
+		patterns = PhiaFeatures.log_filter_patterns(
+			FileAccess.get_file_as_string(path))
+	if patterns.is_empty():
+		patterns = PhiaFeatures.LOG_FILTER_DEFAULTS.duplicate()
+	for pat_v in patterns:
+		var re := RegEx.new()
+		if re.compile(String(pat_v)) == OK:
+			_log_filter_res.append(re)
+
+
+func _log_filtered(plain: String) -> bool:
+	for re_v in _log_filter_res:
+		if (re_v as RegEx).search(plain) != null:
+			return true
+	return false
+
+
+func _autosave_log_line(plain: String) -> void:
+	DirAccess.make_dir_recursive_absolute("user://logs")
+	var dt := Time.get_datetime_dict_from_system()
+	var path := "user://logs/phia_%04d%02d%02d.log" % [int(dt.year), int(dt.month), int(dt.day)]
+	var f := FileAccess.open(path, FileAccess.READ_WRITE)
+	if f == null:
+		f = FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.seek_end()
+		f.store_line(plain)
+		f.close()
+
+
+func _save_log_format(html: bool) -> void:
+	var dir_path := _log_dir_path
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(dir_path) if dir_path.begins_with("user://") else dir_path)
+	var dt := Time.get_datetime_dict_from_system()
+	var ext := "html" if html else "log"
+	var path := dir_path.path_join("phia_%04d%02d%02d_%02d%02d%02d.%s" % [
+		int(dt.year), int(dt.month), int(dt.day), int(dt.hour),
+		int(dt.minute), int(dt.second), ext])
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		_log("ログを保存できませんでした: " + path)
+		return
+	if html:
+		f.store_string(PhiaFeatures.log_html("PHIA log", _log_lines))
+	else:
+		f.store_string("\n".join(_log_lines))
+	f.close()
+	_log("ログを保存しました: " + path)
+
+
+func _on_log_gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
+			_show_log_copy_popup()
+			get_viewport().set_input_as_handled()
+
+
+func _show_log_copy_popup() -> void:
+	var popup := PopupMenu.new()
+	popup.add_theme_font_size_override("font_size", 18)
+	var items := ["タグ付きでコピー", "タグ無しでコピー", "時刻を削除してコピー",
+		"名前を削除してコピー", "タグを無効化してコピー", "-", "発言欄にコピー", "発言する"]
+	for i in items.size():
+		if items[i] == "-":
+			popup.add_separator()
+		else:
+			popup.add_item(items[i], i)
+	popup.id_pressed.connect(func(id: int) -> void:
+		var selected := _log_label.get_selected_text()
+		var text := selected if selected != "" else "\n".join(_log_lines)
+		if id in [0, 1]:
+			DisplayServer.clipboard_set(_strip_phi_tags(text))
+		elif id == 2:
+			var re := RegEx.new()
+			re.compile("^\\[\\d\\d:\\d\\d\\] ", true)
+			DisplayServer.clipboard_set(re.sub(text, "", true))
+		elif id == 3:
+			var re2 := RegEx.new()
+			re2.compile("^[^>\\n]+ > ", true)
+			DisplayServer.clipboard_set(re2.sub(text, "", true))
+		elif id == 4:
+			DisplayServer.clipboard_set(text.replace("/*", "/ *"))
+		elif id == 6:
+			_chat_edit.text = text
+			_history_boundary = 0
+			_chat_edit.grab_focus()
+		elif id == 7:
+			for line in text.split("\n"):
+				if line.strip_edges() != "":
+					_send_command(line)
+	)
+	_ui_layer.add_child(popup)
+	popup.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i(1, 1)))
+
+
+func _submit_chat_text(text: String, party: bool) -> void:
+	if text.strip_edges().is_empty():
+		return
+	_last_sent_text = text
+	var out := text
+	if _talk_add != "" and not out.begins_with(_talk_add):
+		out = _talk_add + out
+	if _loud:
+		out = "*" + out
+	elif party and _party_ctrl:
+		out = "+" + out
+	elif _loud_asterisk == 2 and out.begins_with("*"):
+		pass
+	if _online and _net != null:
+		_net.send_line(out)
+	_log("> " + out)
+	_advance_chat_history()
+
+
+func _advance_chat_history() -> void:
+	if _chat_edit == null:
+		return
+	var text := _chat_edit.text
+	if text != "" and not text.ends_with("\n"):
+		text += "\n"
+	while text.split("\n").size() > 200:
+		var nl := text.find("\n")
+		if nl < 0:
+			break
+		text = text.substr(nl + 1)
+	_chat_edit.text = text
+	_history_boundary = text.length()
+	var last := maxi(_chat_edit.get_line_count() - 1, 0)
+	_chat_edit.set_caret_line(last, true, true, 0, false)
+	_chat_edit.set_caret_column(_chat_edit.get_line(last).length())
+
+
+func _submit_input(party: bool = false) -> void:
+	# NeoPHI: Enter sends only the caret line; empty last line
+	# resends the previous line; focus stays in the chat window.
+	var caret_line := _chat_edit.get_caret_line()
+	var line := _chat_edit.get_line(caret_line) \
+		if caret_line < _chat_edit.get_line_count() else ""
+	if line.is_empty():
+		if caret_line < _chat_edit.get_line_count() - 1:
+			return
+		line = _last_sent_text
+		if line.is_empty():
+			return
+	if _loud and party == false:
+		# Loud toggle already marks with * in _submit_chat_text.
+		pass
+	_submit_chat_text(line, party)
+
+
+func _show_tag_popup() -> void:
+	var popup := PopupMenu.new()
+	popup.add_theme_font_size_override("font_size", 18)
+	var items := PhiaFeatures.tag_items()
+	for i in items.size():
+		popup.add_item(String((items[i] as Array)[0]), i)
+	popup.add_separator()
+	popup.add_item("切り取り", 1000)
+	popup.add_item("コピー", 1001)
+	popup.add_item("貼り付け", 1002)
+	popup.add_item("すべて選択", 1003)
+	popup.add_separator()
+	popup.add_item("履歴をクリア", 1004)
+	popup.id_pressed.connect(func(id: int) -> void:
+		if id < 1000:
+			var item: Array = items[id]
+			_insert_tag(String(item[1]), String(item[2]))
+		elif id == 1000:
+			_chat_edit.cut()
+		elif id == 1001:
+			_chat_edit.copy()
+		elif id == 1002:
+			_chat_edit.paste()
+		elif id == 1003:
+			_chat_edit.select_all()
+		elif id == 1004:
+			var draft := _chat_edit.text.substr(
+				clampi(_history_boundary, 0, _chat_edit.text.length()))
+			_chat_edit.text = draft
+			_history_boundary = 0
+			_last_sent_text = "")
+	_ui_layer.add_child(popup)
+	popup.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i(1, 1)))
+
+
+func _insert_tag(tag: String, closetag: String) -> void:
+	_chat_edit.grab_focus()
+	var selected := _chat_edit.get_selected_text()
+	if selected != "":
+		_chat_edit.insert_text_at_caret(tag + selected + closetag)
+		return
+	var line := _chat_edit.get_caret_line()
+	var col := _chat_edit.get_caret_column()
+	_chat_edit.insert_text_at_caret(tag + closetag)
+	_chat_edit.set_caret_line(line)
+	_chat_edit.set_caret_column(col + tag.length())
+
+
+# ------------------------------------------------------------ keys
+## NeoPHI/Philly key operation. Camera uses Shift+WASD/QE/R/C/M,
+## Shift+PageUp/PageDown/Home, free Shift+numpad keys and
+## Ctrl+Shift+arrows. Shift+arrows and Shift+cardinal numpad stay
+## NeoPHI movement, so they are deliberately not camera keys.
+
+func _key_code_name(k: InputEventKey) -> String:
+	if k.unicode >= 0x20 and k.unicode != 0x7F:
+		if k.unicode == 0x20 or k.unicode == 0x3000:
+			return "Space"
+		if k.unicode >= 0x61 and k.unicode <= 0x7A:
+			return "Key" + String.chr(k.unicode - 0x20)
+		if k.unicode >= 0x41 and k.unicode <= 0x5A:
+			return "Key" + String.chr(k.unicode)
+		if k.unicode >= 0x30 and k.unicode <= 0x39:
+			return "Digit" + String.chr(k.unicode)
+	var code := k.physical_keycode
+	if code == 0:
+		code = k.keycode
+	match code:
+		KEY_UP: return "ArrowUp"
+		KEY_DOWN: return "ArrowDown"
+		KEY_LEFT: return "ArrowLeft"
+		KEY_RIGHT: return "ArrowRight"
+		KEY_KP_0: return "Numpad0"
+		KEY_KP_1: return "Numpad1"
+		KEY_KP_2: return "Numpad2"
+		KEY_KP_3: return "Numpad3"
+		KEY_KP_4: return "Numpad4"
+		KEY_KP_5: return "Numpad5"
+		KEY_KP_6: return "Numpad6"
+		KEY_KP_7: return "Numpad7"
+		KEY_KP_8: return "Numpad8"
+		KEY_KP_9: return "Numpad9"
+		KEY_KP_ADD: return "NumpadAdd"
+		KEY_KP_SUBTRACT: return "NumpadSubtract"
+		KEY_KP_MULTIPLY: return "NumpadMultiply"
+		KEY_KP_DIVIDE: return "NumpadDivide"
+		KEY_KP_ENTER: return "NumpadEnter"
+		KEY_KP_PERIOD: return "NumpadDecimal"
+		KEY_SPACE: return "Space"
+		KEY_TAB: return "Tab"
+		KEY_HOME: return "Home"
+		KEY_END: return "End"
+		KEY_PAGEUP: return "PageUp"
+		KEY_PAGEDOWN: return "PageDown"
+		KEY_INSERT: return "Insert"
+		KEY_DELETE: return "Delete"
+		KEY_PAUSE: return "Pause"
+		KEY_MINUS: return "Minus"
+		KEY_SEMICOLON: return "Semicolon"
+		KEY_SLASH: return "Slash"
+		KEY_APOSTROPHE: return "Quote"
+		KEY_PERIOD: return "Period"
+		KEY_COMMA: return "Comma"
+		KEY_EQUAL: return "Equal"
+	if code >= KEY_F1 and code <= KEY_F12:
+		return "F%d" % (code - KEY_F1 + 1)
+	if code >= KEY_A and code <= KEY_Z:
+		return "Key" + String.chr(0x41 + code - KEY_A)
+	if code >= KEY_0 and code <= KEY_9:
+		return "Digit" + String.chr(0x30 + code - KEY_0)
+	return ""
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if _float_drag != null:
+			_float_drag.position = mm.global_position - _float_offset
+			_clamp_float(_float_drag)
+			get_viewport().set_input_as_handled()
+			return
+		if _float_resize != null:
+			var min_size := Vector2(220, 130) if _float_resize == _log_panel else Vector2(220, 70)
+			var ns := _float_start_size + (mm.global_position - _float_start_mouse)
+			_float_resize.size = Vector2(maxf(min_size.x, ns.x), maxf(min_size.y, ns.y))
+			_apply_float_fonts()
+			get_viewport().set_input_as_handled()
+			return
+		if _toolbar_dragging:
+			_toolbar_panel.position = mm.global_position - _toolbar_offset
+			get_viewport().set_input_as_handled()
+			return
+		if _toolbar_resizing:
+			_toolbar_cols = clampi(int((_toolbar_start_w + mm.global_position.x - _toolbar_start_mouse.x) / 62.0), 1, 9)
+			if _toolbar_panel.has_meta("grid"):
+				(_toolbar_panel.get_meta("grid") as GridContainer).columns = _toolbar_cols
+			get_viewport().set_input_as_handled()
+			return
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			_end_float_drag()
+			_toolbar_dragging = false
+			_toolbar_resizing = false
+		return
+	if not (event is InputEventKey):
+		return
+	var k := event as InputEventKey
+	if not k.pressed:
+		_release_held(k)
+		return
+	if k.echo:
+		return
+	if _handle_key(k):
+		get_viewport().set_input_as_handled()
+
+
+func _text_focused() -> bool:
+	var focus := get_viewport().gui_get_focus_owner()
+	return focus is LineEdit or focus is TextEdit or focus is SpinBox
+
+
+func _handle_key(k: InputEventKey) -> bool:
+	var code := _key_code_name(k)
+	var shift := k.shift_pressed
+	var ctrl := k.ctrl_pressed
+	var alt := k.alt_pressed
+	var meta := k.meta_pressed
+	# Global NeoPHI keys.
+	if code == "Tab" and ctrl and not alt and not meta:
+		if _tabs.size() > 1:
+			_switch_tab((_active_tab + (-1 if shift else 1) + _tabs.size()) % _tabs.size())
+		return true
+	if alt and not shift and not ctrl and code == "KeyG":
+		_send_command(_alt_g_word)
+		return true
+	if shift and not ctrl and not alt and code == "F6":
+		_show_priv_window()
+		return true
+	if code == "Pause" and not ctrl and not meta and k.unicode == 0:
+		if alt:
+			_disconnect_all_tabs(true)
+		else:
+			_force_disconnect_active()
+		return true
+	if code == "F1" and shift and not ctrl and not alt and k.unicode == 0:
+		_force_disconnect_active()
+		return true
+	if ctrl and not shift and not alt and code == "KeyK":
+		_show_palette()
+		return true
+	# PHIA camera keys. Shift+arrows / Shift+cardinal numpad are
+	# NeoPHI movement, so camera uses Shift+WASD (direction cluster),
+	# free Shift+numpad keys, and Ctrl+Shift+arrows. Text input
+	# (uppercase typing, selection) always wins.
+	if not _text_focused() and _camera_key(code, shift, ctrl, alt, meta):
+		return true
+	# Alt magic (focus-independent in NeoPHI).
+	if alt and not ctrl and not meta:
+		if not shift and code.begins_with("Digit"):
+			var digit_no := int(code.trim_prefix("Digit"))
+			if digit_no >= 1 and digit_no <= 7:
+				_magic_key(digit_no)
+				return true
+		var alt_action := _alt_action_for(code, shift)
+		if alt_action != "":
+			_suppress_lists = 1
+			_do_action(alt_action)
+			return true
+		if not shift and code == "KeyH":
+			_send_command("hi")
+			return true
+		if not shift and code == "KeyT":
+			_log("3D表示は北固定の盤面をカメラで回します（回転マップは2D項目のため除外）")
+			return true
+	# Esc / Tab / Enter.
+	if k.keycode == KEY_ESCAPE or k.physical_keycode == KEY_ESCAPE:
+		if _chat_edit.has_focus():
+			_chat_edit.release_focus()
+			_held_moves.clear()
+		elif _list_active:
+			_send_list_answer(".")
+		elif _generic_panel.visible:
+			_generic_panel.visible = false
+		elif _palette_panel.visible:
+			_palette_panel.visible = false
+		return true
+	if code == "Tab":
+		if _chat_edit.has_focus():
+			_chat_edit.release_focus()
+			_held_moves.clear()
+		else:
+			_chat_edit.grab_focus()
+		return true
+	var is_enter := k.keycode == KEY_ENTER or k.keycode == KEY_KP_ENTER \
+		or k.physical_keycode == KEY_ENTER or k.physical_keycode == KEY_KP_ENTER
+	if is_enter:
+		if _chat_edit.has_focus():
+			if not shift:
+				_submit_input(ctrl)
+				return true
+			return false
+		if _list_active and not alt and not meta:
+			_send_list_selected()
+			return true
+		if not _text_focused():
+			_chat_edit.grab_focus()
+			return true
+		return false
+	if ctrl and not shift and not alt and code == "KeyC" and not _chat_edit.has_focus():
+		var selected := _log_label.get_selected_text()
+		if selected != "":
+			DisplayServer.clipboard_set(selected)
+			return true
+	# List keys first, except digits go to chat while it has focus.
+	if _list_active and not (_chat_edit.has_focus() and code.begins_with("Digit")):
+		if _handle_list_key(code, shift, ctrl, alt):
+			return true
+	if _text_focused():
+		return false
+	# F1-F12.
+	if not shift and not ctrl and not alt and not meta and code.begins_with("F") \
+			and code.length() <= 3 and code.substr(1).is_valid_int():
+		var fno := int(code.substr(1))
+		if fno >= 1 and fno <= 7:
+			_magic_key(fno)
+			return true
+		if fno >= 8 and fno <= 12:
+			_shortcut_key(fno)
+			return true
+	if _list_active and _handle_list_key(code, shift, ctrl, alt):
+		return true
+	# Movement.
+	var moved := _move_input(code, shift, ctrl, alt, meta)
+	if not moved.is_empty():
+		if _press_held(k, String(moved[0]), String(moved[1])):
+			_send_move_step(String(moved[0]), String(moved[1]))
+		return true
+	if code == "KeyP" and not shift and not ctrl and not alt and not meta:
+		_do_action("Pay")
+		return true
+	var send := _key_send(code, shift, ctrl, alt, meta)
+	if send == "#ex-map size=57":
+		_log("7x7は選択できません（7マス世界では表示が追随します）")
+		return true
+	if send == "#ex-map size=121":
+		_do_action("M11x11")
+		return true
+	if send != "":
+		if code == "End":
+			_suppress_lists = 1
+		_send_command(send)
+		return true
+	return false
+
+
+
+func _camera_key(code: String, shift: bool, ctrl: bool, alt: bool, meta: bool) -> bool:
+	if alt or meta or not shift:
+		return false
+	if ctrl:
+		match code:
+			"ArrowLeft":
+				_rotate_camera(45.0, 0.0)
+			"ArrowRight":
+				_rotate_camera(-45.0, 0.0)
+			"ArrowUp":
+				_rotate_camera(0.0, 5.0)
+			"ArrowDown":
+				_rotate_camera(0.0, -5.0)
+			"Equal", "NumpadAdd", "PageUp":
+				_dist_target = clampf(_dist_target - 2.0, 9.0, 64.0)
+			"Minus", "NumpadSubtract", "PageDown":
+				_dist_target = clampf(_dist_target + 2.0, 9.0, 64.0)
+			"KeyR", "Home":
+				_reset_camera()
+			"KeyC":
+				_cycle_roof()
+			"KeyM":
+				_menu_panel.visible = not _menu_panel.visible
+			_:
+				return false
+		return true
+	match code:
+		"KeyA", "Numpad1":
+			_rotate_camera(15.0, 0.0)
+		"KeyD", "Numpad3":
+			_rotate_camera(-15.0, 0.0)
+		"KeyW":
+			_rotate_camera(0.0, 5.0)
+		"KeyS":
+			_rotate_camera(0.0, -5.0)
+		"KeyE", "PageUp", "NumpadAdd":
+			_dist_target = clampf(_dist_target - 2.0, 9.0, 64.0)
+		"KeyQ", "PageDown", "NumpadSubtract":
+			_dist_target = clampf(_dist_target + 2.0, 9.0, 64.0)
+		"KeyR", "Home", "Numpad0":
+			_reset_camera()
+		"KeyC":
+			_cycle_roof()
+		"KeyM":
+			_menu_panel.visible = not _menu_panel.visible
+		_:
+			return false
+	return true
+
+func _alt_action_for(code: String, shift: bool) -> String:
+	if shift:
+		return String({"KeyA": "Appear", "KeyC": "ChargeSpell", "KeyD": "Destroy",
+			"KeyE": "EagleEyeText", "KeyL": "List", "KeyU": "Disappear",
+			"KeyW": "WizardLight"}.get(code, ""))
+	return String({"KeyA": "Analyze", "KeyB": "Call", "KeyC": "Create",
+		"KeyD": "Detect", "KeyE": "EagleEye", "KeyF": "Forget",
+		"KeyI": "Identify", "KeyL": "WizardLock", "KeyP": "PartyEye",
+		"KeyR": "Return", "KeyS": "Search", "KeyU": "Unlock",
+		"KeyW": "WizardEye"}.get(code, ""))
+
+
+func _magic_key(no: int) -> void:
+	_suppress_lists = 1
+	if _func_magic_fix and String(_magic_f[no - 1]) != "":
+		_send_command("cast\n" + String(_magic_f[no - 1]))
+	else:
+		_send_command("cast\n%d" % no)
+
+
+func _shortcut_key(no: int) -> void:
+	var idx := no - 8
+	var text := String(_list_shortcut_f[idx]) if _list_active else String(_shortcut_f[idx])
+	if text.is_empty():
+		return
+	if not _list_active:
+		_suppress_lists = int(_shortcut_cancel[idx])
+	_send_command(text)
+
+
+func _normalize_key(code: String, shift: bool, ctrl: bool, alt: bool, meta: bool) -> Array:
+	if meta or (ctrl and (shift or alt)):
+		return []
+	var mods := "none"
+	if alt:
+		mods = "shiftAlt" if shift else "alt"
+	elif shift:
+		mods = "shift"
+	elif ctrl:
+		mods = "ctrl"
+	if not alt:
+		var full := {"KeyM": "Numpad0", "KeyJ": "Numpad1", "KeyK": "Numpad2",
+			"KeyL": "Numpad3", "KeyU": "Numpad4", "KeyI": "Numpad5",
+			"KeyO": "Numpad6", "Digit7": "Numpad7", "Digit8": "Numpad8",
+			"Digit9": "Numpad9", "Minus": "NumpadSubtract",
+			"Semicolon": "NumpadAdd", "Slash": "NumpadDivide",
+			"Quote": "NumpadMultiply"}
+		code = String(full.get(code, code))
+	return [code, mods]
+
+
+func _move_input(code: String, shift: bool, ctrl: bool, alt: bool, meta: bool) -> Array:
+	var norm := _normalize_key(code, shift, ctrl, alt, meta)
+	if norm.is_empty():
+		return []
+	var ncode := String(norm[0])
+	var mods := String(norm[1])
+	if mods in ["alt", "shiftAlt"]:
+		return []
+	if mods == "shift" and ncode == "Space":
+		return []
+	var table := {"Numpad2": "2", "Numpad4": "4", "Numpad5": "5",
+		"Numpad6": "6", "Numpad7": "7", "Numpad8": "8", "Numpad9": "9",
+		"ArrowUp": "up", "ArrowDown": "down", "ArrowLeft": "left",
+		"ArrowRight": "right"}
+	if not table.has(ncode):
+		return []
+	return [String(table[ncode]), mods]
+
+
+func _move_command(key: String, mods: String) -> String:
+	# North-fix table (PHIA board is north-fixed; camera rotates).
+	var tables := {
+		"none": {"2": "go S", "4": "go W", "5": "turn b", "6": "go E",
+			"7": "turn l", "8": "go N", "9": "turn r", "down": "go S",
+			"up": "go N", "left": "go W", "right": "go E"},
+		"shift": {"2": "go S", "4": "go W", "5": "turn b", "6": "go E",
+			"7": "turn l", "8": "go N", "9": "turn r", "down": "go b",
+			"up": "go", "left": "turn l", "right": "turn r"},
+		"ctrl": {"2": "go s", "4": "go w", "5": "turn b", "6": "go e",
+			"7": "turn l", "8": "go n", "9": "turn r", "down": "go s",
+			"up": "go n", "left": "go w", "right": "go e"},
+	}
+	return String((tables[mods] as Dictionary).get(key, ""))
+
+
+func _key_send(code: String, shift: bool, ctrl: bool, alt: bool, meta: bool) -> String:
+	var norm := _normalize_key(code, shift, ctrl, alt, meta)
+	if norm.is_empty():
+		return ""
+	var ncode := String(norm[0])
+	var mods := String(norm[1])
+	if mods == "shift":
+		return "hit" if ncode == "Space" else ""
+	if mods == "ctrl":
+		return String({"Numpad1": "hit", "Numpad3": "cast", "Space": "hit"}.get(ncode, ""))
+	if mods == "alt":
+		return "hi" if ncode == "KeyH" else ""
+	if mods == "shiftAlt":
+		return String({"Digit7": "#ex-map size=57", "Numpad7": "#ex-map size=57",
+			"Digit9": "#ex-map size=121", "Numpad9": "#ex-map size=121"}.get(ncode, ""))
+	var table := {
+		"KeyA": "read", "KeyB": "board", "KeyC": "use", "KeyD": "erase",
+		"KeyF": "floor item", "KeyM": "check\nlook", "KeyN": "n",
+		"KeyQ": "equip", "KeyR": "spells", "KeyS": "write", "KeyV": "sort",
+		"KeyW": "unequip", "KeyX": "put", "KeyY": "y", "KeyZ": "get",
+		"Period": ".", "Space": "hit", "Home": "equip\nsort",
+		"End": "unequip\n1", "Digit1": "1", "Digit2": "2", "Digit3": "3",
+		"Digit4": "4", "Digit5": "5", "Digit6": "6", "Digit7": "7",
+		"Digit8": "8", "Digit9": "9", "Digit0": ".",
+		"Numpad0": "check\nlook", "Numpad1": "hit", "Numpad3": "cast",
+		"NumpadAdd": "get", "NumpadSubtract": "put", "NumpadEnter": "cast",
+		"NumpadDivide": "equip", "NumpadMultiply": "use",
+		"NumpadDecimal": ".",
+	}
+	if ncode.begins_with("F") and ncode.length() <= 3:
+		var fno := int(ncode.substr(1))
+		if fno >= 1 and fno <= 7:
+			return "cast\n%d" % fno
+	return String(table.get(ncode, ""))
+
+
+func _direction_of(key: String) -> String:
+	match key:
+		"8", "up": return "N"
+		"2", "down": return "S"
+		"4", "left": return "W"
+		"6", "right": return "E"
+	return ""
+
+
+func _held_identity(k: InputEventKey) -> int:
+	var code := _key_code_name(k)
+	var table := {"ArrowUp": KEY_UP, "ArrowDown": KEY_DOWN, "ArrowLeft": KEY_LEFT,
+		"ArrowRight": KEY_RIGHT, "Space": KEY_SPACE, "Tab": KEY_TAB}
+	if table.has(code):
+		return int(table[code])
+	if code.begins_with("Numpad") and code.length() == 7 and code[6].is_valid_int():
+		return KEY_KP_0 + int(code[6])
+	if code.begins_with("Key") and code.length() == 4:
+		return KEY_A + code.unicode_at(3) - 0x41
+	if code.begins_with("Digit"):
+		return KEY_0 + int(code[5])
+	if int(k.physical_keycode) != 0:
+		return int(k.physical_keycode)
+	return int(k.keycode)
+
+
+func _collapse_key(key: String) -> String:
+	var dir := _direction_of(key)
+	return dir if dir != "" else key
+
+
+func _press_held(k: InputEventKey, key: String, mods: String) -> bool:
+	_prune_held()
+	var identity := _held_identity(k)
+	if _held_moves.is_empty():
+		_held_seq_sent = false
+		_held_repeat_started = false
+		_held_last_dir = ""
+		_held_gate = false
+	for i in _held_moves.size():
+		if int((_held_moves[i] as Dictionary)["code"]) == identity:
+			var rec: Dictionary = _held_moves[i]
+			_held_moves.remove_at(i)
+			rec["key"] = key
+			rec["mods"] = mods
+			_held_moves.append(rec)
+			return false
+	var same := false
+	for held_v in _held_moves:
+		if _collapse_key(String((held_v as Dictionary)["key"])) == _collapse_key(key):
+			same = true
+	_held_moves.append({"code": identity, "key": key, "mods": mods})
+	if same:
+		return false
+	if not _held_repeat_started:
+		_held_base_msec = Time.get_ticks_msec()
+		_held_gate = _move_repeat_start_ms > 0
+	else:
+		_held_gate = false
+	return true
+
+
+func _release_held(k: InputEventKey) -> void:
+	var identity := _held_identity(k)
+	var before: Array = []
+	for held_v in _held_moves:
+		var ck := _collapse_key(String((held_v as Dictionary)["key"]))
+		if ck not in before:
+			before.append(ck)
+	var removed := false
+	for i in _held_moves.size():
+		if int((_held_moves[i] as Dictionary)["code"]) == identity:
+			_held_moves.remove_at(i)
+			removed = true
+			break
+	if not removed:
+		return
+	if _held_moves.is_empty():
+		_held_seq_sent = false
+		_held_base_msec = 0
+		_held_repeat_started = false
+		_held_last_dir = ""
+		_held_gate = false
+	elif not _held_repeat_started:
+		var after: Array = []
+		for held_v in _held_moves:
+			var ck2 := _collapse_key(String((held_v as Dictionary)["key"]))
+			if ck2 not in after:
+				after.append(ck2)
+		if after != before:
+			_held_base_msec = Time.get_ticks_msec()
+			_held_gate = _move_repeat_start_ms > 0
+
+
+func _prune_held() -> void:
+	var kept: Array = []
+	for held_v in _held_moves:
+		var code := int((held_v as Dictionary)["code"])
+		if code == 0 or Input.is_physical_key_pressed(code as Key):
+			kept.append(held_v)
+	_held_moves = kept
+	if _held_moves.is_empty():
+		_held_seq_sent = false
+		_held_repeat_started = false
+		_held_gate = false
+
+
+func _send_move_step(key: String, mods: String) -> void:
+	var cmd := _move_command(key, mods)
+	if cmd == "":
+		return
+	if _direction_of(key) != "":
+		_note_movement_started()
+	if _online and _net != null:
+		_send_command(cmd)
+	else:
+		# Offline sample town: same directions, local move.
+		var dir := _direction_of(key)
+		if dir != "":
+			var delta: Vector2i = {"N": Vector2i(0, -1), "S": Vector2i(0, 1),
+				"W": Vector2i(-1, 0), "E": Vector2i(1, 0)}[dir]
+			_move_player(delta.x, delta.y, dir)
+	_held_seq_sent = true
+	_held_last_dir = _direction_of(key)
+	_held_last_send = Time.get_ticks_msec()
+	_last_step_msec = _held_last_send
+	_step_times.append(_held_last_send)
+
+
+func _repeat_held_step() -> Array:
+	if _held_moves.is_empty():
+		return []
+	for i in range(_held_moves.size() - 1, -1, -1):
+		var key := String((_held_moves[i] as Dictionary)["key"])
+		if key in ["7", "9", "5"]:
+			return [key, String((_held_moves[i] as Dictionary)["mods"])]
+	var dirs: Array = []
+	for held_v in _held_moves:
+		if _direction_of(String((held_v as Dictionary)["key"])) != "":
+			dirs.append(held_v)
+	if dirs.is_empty():
+		return []
+	if dirs.size() == 1:
+		return [String((dirs[0] as Dictionary)["key"]), String((dirs[0] as Dictionary)["mods"])]
+	var last: Dictionary = dirs[dirs.size() - 1]
+	var prev: Dictionary = dirs[dirs.size() - 2]
+	var d_last := _direction_of(String(last["key"]))
+	var d_prev := _direction_of(String(prev["key"]))
+	var last_v := d_last in ["N", "S"]
+	var prev_v := d_prev in ["N", "S"]
+	if last_v != prev_v:
+		var vertical: Dictionary = prev if prev_v else last
+		var horizontal: Dictionary = last if prev_v else prev
+		var chosen: Dictionary
+		if _held_last_dir == _direction_of(String(vertical["key"])):
+			chosen = horizontal
+		elif _held_last_dir == _direction_of(String(horizontal["key"])):
+			chosen = vertical
+		else:
+			chosen = horizontal
+		return [String(chosen["key"]), String(chosen["mods"])]
+	return [String(last["key"]), String(last["mods"])]
+
+
+func _repeat_effective_start() -> int:
+	if _move_repeat_start_ms <= 0:
+		return 0
+	return (_move_repeat_start_ms / 100 + 1) * 100
+
+
+func _repeat_ready() -> bool:
+	if _held_moves.is_empty() or not _held_seq_sent or _list_active:
+		return false
+	if _chat_edit != null and _chat_edit.has_focus():
+		return false
+	var now := Time.get_ticks_msec()
+	if _held_last_send > 0 and now - _held_last_send < _move_repeat_ms:
+		return false
+	if not _held_repeat_started and _held_base_msec > 0 \
+			and now - _held_base_msec < _repeat_effective_start():
+		return false
+	if _held_gate and not _held_repeat_started and _move_repeat_start_ms > 0:
+		return false
+	return true
+
+
+func _send_held_repeat() -> void:
+	var step := _repeat_held_step()
+	if step.is_empty():
+		return
+	_send_move_step(String(step[0]), String(step[1]))
+	_held_repeat_started = true
+	_held_gate = false
+
+
+func _repeat_on_map() -> void:
+	if _held_gate and not _held_repeat_started and _move_repeat_start_ms > 0:
+		_held_gate = false
+		return
+	_prune_held()
+	if _repeat_ready():
+		_send_held_repeat()
+
+
+func _repeat_ticks() -> void:
+	# Start tick + 500ms fallback, as in NeoPHI.
+	if _held_moves.is_empty() or not _held_seq_sent:
+		return
+	if not _held_repeat_started:
+		if _held_base_msec > 0 and Time.get_ticks_msec() - _held_base_msec >= _repeat_effective_start():
+			if _held_gate and _move_repeat_start_ms > 0:
+				_held_gate = false
+				return
+			_prune_held()
+			if _repeat_ready():
+				_send_held_repeat()
+		return
+	if Time.get_ticks_msec() - _held_last_send >= 500:
+		_prune_held()
+		if _repeat_ready():
+			_send_held_repeat()
+
+
+# ------------------------------------------------------------ list overlay
+func _show_list_overlay(lines: Array) -> void:
+	_list_lines_v012 = lines.duplicate()
+	_list_selected = 0
+	_list_checks.clear()
+	_list_active = true
+	if _list_panel == null:
+		return
+	_list_panel.position = Vector2(470, 84)
+	_list_panel.size = Vector2(460, 0)
+	_refresh_list_overlay()
+	_list_panel.visible = true
+	_list_panel.move_to_front()
+
+
+func _refresh_list_overlay() -> void:
+	for child in _list_box.get_children():
+		child.queue_free()
+	for i in _list_lines_v012.size():
+		var line := String(_list_lines_v012[i])
+		var btn := Button.new()
+		UiStyle.apply_metal_button(btn)
+		var mark := "☑ " if bool(_list_checks.get(i, false)) else "☐ "
+		btn.text = ("▶ " if i == _list_selected else "　") + mark + line.strip_edges()
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.custom_minimum_size.x = 420
+		btn.clip_text = true
+		btn.pressed.connect(_send_list_row.bind(i))
+		_list_box.add_child(btn)
+
+
+func _close_list() -> void:
+	_list_active = false
+	if _list_panel != null:
+		_list_panel.visible = false
+
+
+func _send_list_answer(text: String) -> void:
+	_close_list()
+	_send_command(text)
+
+
+func _send_list_row(index: int) -> void:
+	if index < 0 or index >= _list_lines_v012.size():
+		_send_list_answer(".")
+		return
+	var checked: Array = []
+	for key in _list_checks:
+		if bool(_list_checks[key]):
+			checked.append(int(key) + 1)
+	if not checked.is_empty():
+		checked.sort()
+		var parts: Array = []
+		for n in checked:
+			parts.append(str(n))
+		_send_list_answer(",".join(parts))
+		return
+	var line := String(_list_lines_v012[index]).strip_edges()
+	var re := RegEx.new()
+	re.compile("^(\\d+)\\s*[:.)]?\\s")
+	var m := re.search(line)
+	_send_list_answer(m.get_string(1) if m != null else str(index + 1))
+
+
+func _send_list_selected() -> void:
+	_send_list_row(_list_selected)
+
+
+func _handle_list_key(code: String, shift: bool, ctrl: bool, alt: bool) -> bool:
+	if alt:
+		return false
+	if shift or ctrl:
+		if code in ["Digit0", "Numpad0", "Period", "NumpadDecimal"]:
+			_list_checks.clear()
+			_refresh_list_overlay()
+			return true
+		if code in ["Minus", "NumpadSubtract", "NumpadAdd"]:
+			for i in _list_lines_v012.size():
+				_list_checks[i] = not bool(_list_checks.get(i, false))
+			_refresh_list_overlay()
+			return true
+		if code == "ArrowUp":
+			_list_checks[_list_selected] = not bool(_list_checks.get(_list_selected, false))
+			_list_selected = clampi(_list_selected - 1, 0, maxi(0, _list_lines_v012.size() - 1))
+			_refresh_list_overlay()
+			return true
+		if code == "ArrowDown":
+			_list_checks[_list_selected] = not bool(_list_checks.get(_list_selected, false))
+			_list_selected = clampi(_list_selected + 1, 0, maxi(0, _list_lines_v012.size() - 1))
+			_refresh_list_overlay()
+			return true
+		var digit := _list_digit(code)
+		if digit >= 1 and digit <= 8:
+			_list_checks[digit - 1] = not bool(_list_checks.get(digit - 1, false))
+			_refresh_list_overlay()
+			return true
+		return false
+	if code == "ArrowUp":
+		_list_selected = clampi(_list_selected - 1, 0, maxi(0, _list_lines_v012.size() - 1))
+		_refresh_list_overlay()
+		return true
+	if code == "ArrowDown":
+		_list_selected = clampi(_list_selected + 1, 0, maxi(0, _list_lines_v012.size() - 1))
+		_refresh_list_overlay()
+		return true
+	if code == "Space":
+		_list_checks[_list_selected] = not bool(_list_checks.get(_list_selected, false))
+		_list_selected = clampi(_list_selected + 1, 0, maxi(0, _list_lines_v012.size() - 1))
+		_refresh_list_overlay()
+		return true
+	if code in ["Digit0", "Numpad0", "Period", "NumpadDecimal", "ArrowLeft", "ArrowRight"]:
+		_send_list_answer(".")
+		return true
+	if code in ["Minus", "NumpadSubtract", "NumpadAdd"]:
+		_send_list_answer("-")
+		return true
+	var digit2 := _list_digit(code)
+	if digit2 >= 1 and digit2 <= 9:
+		if digit2 - 1 < _list_lines_v012.size():
+			_send_list_row(digit2 - 1)
+		else:
+			_send_list_answer(".")
+		return true
+	return false
+
+
+func _list_digit(code: String) -> int:
+	if code.length() == 6 and code.begins_with("Digit"):
+		return int(code[5])
+	if code.length() == 7 and code.begins_with("Numpad"):
+		return int(code[6])
+	return -1
+
+
+# ------------------------------------------------------------ priv / master / sign
+func _show_priv_window() -> void:
+	_show_generic("プリブウィンドウ")
+	var lab := Label.new()
+	lab.text = "宛先を選んで送信（priv <番号> <本文>）。受信は [名前] > 本文。"
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(lab)
+	var option := OptionButton.new()
+	option.add_item("宛先を選択")
+	for user_v in _users:
+		var user: Dictionary = user_v
+		option.add_item("%s (%d)" % [String(user["name"]), int(user["no"])])
+		option.set_item_metadata(option.item_count - 1, int(user["no"]))
+	_generic_box.add_child(option)
+	var no_edit := LineEdit.new()
+	no_edit.placeholder_text = "またはユーザ番号を直接入力"
+	_generic_box.add_child(no_edit)
+	var edit := LineEdit.new()
+	edit.placeholder_text = "priv の言葉"
+	_generic_box.add_child(edit)
+	var hist := Label.new()
+	hist.text = "\n".join(_priv_history.slice(maxi(0, _priv_history.size() - 8)))
+	hist.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(hist)
+	_generic_button("送信", func() -> void:
+		var no := int(no_edit.text) if no_edit.text.strip_edges().is_valid_int() else 0
+		if no == 0 and option.selected > 0:
+			no = int(option.get_item_metadata(option.selected))
+		if no <= 0 or edit.text.strip_edges().is_empty():
+			_log("priv: 宛先と本文を入れてください")
+			return
+		_send_command("priv %d %s" % [no, edit.text])
+		_priv_history.append("> priv %d %s" % [no, edit.text])
+		edit.clear())
+	_generic_button("宛先一覧を更新 (wizeye)", func() -> void:
+		_send_command("wizeye"))
+	_generic_close_button()
+
+
+func _show_master_magic() -> void:
+	if not _master_always and _self_name == "":
+		_log("超魔法メニュー（マスター以外は表示メニューで常時表示にできます）")
+	_show_generic("超魔法メニュー")
+	var vb := _generic_scroll()
+	for item_v in PhiaFeatures.master_magic_items():
+		var item: Array = item_v
+		_scroll_button(vb, String(item[0]), _run_master_steps.bind(item[1], 0, "", ""))
+	_generic_close_button()
+
+
+func _run_master_steps(steps: Array, index: int, int_value: String, string_value: String) -> void:
+	if index >= steps.size():
+		_generic_panel.visible = false
+		return
+	var step: Array = steps[index]
+	match String(step[0]):
+		"send":
+			var text := String(step[1]).replace("%int", int_value).replace("%string", string_value)
+			_send_command(text)
+			_run_master_steps(steps, index + 1, int_value, string_value)
+		"int":
+			_ask("超魔法", String(step[1]), func(a: String, _b: String) -> void:
+				_run_master_steps(steps, index + 1, a, string_value))
+		"string":
+			_ask("超魔法", String(step[1]), func(a: String, _b: String) -> void:
+				_run_master_steps(steps, index + 1, int_value, a))
+		"ok":
+			_confirm(String(step[1]), func() -> void:
+				_run_master_steps(steps, index + 1, int_value, string_value))
+
+
+func _on_edit_event(mode: String) -> void:
+	if mode == "end":
+		if _generic_panel != null:
+			_generic_panel.visible = false
+		return
+	_show_sign_editor(mode == "single")
+
+
+func _show_sign_editor(single: bool = false) -> void:
+	_show_generic("看板を書く" + (" — " + _self_name if _self_name != "" else ""))
+	var tag_row := HBoxContainer.new()
+	tag_row.add_theme_constant_override("separation", 3)
+	_generic_box.add_child(tag_row)
+	for color_name in ["red", "blue", "cyan", "magenta", "navy", "lime",
+			"purple", "yellow", "silver", "olive", "teal", "maroon",
+			"white", "green", "gray", "black"]:
+		var btn := Button.new()
+		btn.custom_minimum_size = Vector2(22, 22)
+		btn.tooltip_text = color_name
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color.html(String({"red": "#ff0000", "blue": "#0000ff",
+			"cyan": "#00ffff", "magenta": "#ff00ff", "navy": "#000080",
+			"lime": "#00ff00", "purple": "#800080", "yellow": "#ffff00",
+			"silver": "#c0c0c0", "olive": "#808000", "teal": "#008080",
+			"maroon": "#800000", "white": "#ffffff", "green": "#008000",
+			"gray": "#808080", "black": "#000000"}.get(color_name, "#ffffff")))
+		style.set_border_width_all(1)
+		style.border_color = Color(0.1, 0.1, 0.12)
+		style.set_corner_radius_all(3)
+		btn.add_theme_stylebox_override("normal", style)
+		btn.add_theme_stylebox_override("hover", style)
+		btn.pressed.connect(_insert_sign_tag.bind("/*color=%s*/" % color_name, "/*.*/"))
+		tag_row.add_child(btn)
+	for spec in [["A↑", "/*size=large*/"], ["A↓", "/*size=small*/"],
+			["B", "/*style=bold*/"], ["I", "/*style=italic*/"],
+			["S", "/*style=strike*/"], ["U", "/*style=under*/"]]:
+		var btn2 := Button.new()
+		btn2.text = String(spec[0])
+		btn2.pressed.connect(_insert_sign_tag.bind(String(spec[1]), "/*.*/"))
+		tag_row.add_child(btn2)
+	_sign_edit = TextEdit.new()
+	_sign_edit.custom_minimum_size = Vector2(600, 180)
+	_sign_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	_sign_edit.text_changed.connect(_refresh_sign_preview)
+	_generic_box.add_child(_sign_edit)
+	var paper := PanelContainer.new()
+	var paper_style := StyleBoxFlat.new()
+	paper_style.bg_color = Color(0.97, 0.97, 0.95)
+	paper_style.set_corner_radius_all(4)
+	paper_style.set_content_margin_all(8)
+	paper.add_theme_stylebox_override("panel", paper_style)
+	_sign_preview = RichTextLabel.new()
+	_sign_preview.bbcode_enabled = true
+	_sign_preview.custom_minimum_size = Vector2(600, 150)
+	_sign_preview.add_theme_color_override("default_color", Color(0.08, 0.08, 0.10))
+	paper.add_child(_sign_preview)
+	_generic_box.add_child(paper)
+	var hint := Label.new()
+	hint.text = "送信すると本文と '.' が送られます。やめる時は '.!' が送られます。"
+	_generic_box.add_child(hint)
+	_generic_button("送信", func() -> void:
+		for line in _sign_edit.text.split("\n"):
+			_send_command(line)
+		_send_command(".")
+		_generic_panel.visible = false)
+	_generic_button("キャンセル", func() -> void:
+		_send_command(".!")
+		_generic_panel.visible = false)
+	_refresh_sign_preview()
+	_sign_edit.grab_focus()
+
+
+func _insert_sign_tag(tag: String, closetag: String) -> void:
+	if _sign_edit == null:
+		return
+	_sign_edit.grab_focus()
+	var selected := _sign_edit.get_selected_text()
+	if selected != "":
+		_sign_edit.insert_text_at_caret(tag + selected + closetag)
+	else:
+		_sign_edit.insert_text_at_caret(tag + closetag)
+		_sign_edit.set_caret_column(maxi(0, _sign_edit.get_caret_column() - closetag.length()))
+	_refresh_sign_preview()
+
+
+func _refresh_sign_preview() -> void:
+	if _sign_preview == null or _sign_edit == null:
+		return
+	var dt := Time.get_datetime_dict_from_system()
+	var head := "%s (%04d/%02d/%02d %02d:%02d:%02d)\n%s\n" % [
+		_self_name, int(dt.year), int(dt.month), int(dt.day),
+		int(dt.hour), int(dt.minute), int(dt.second), "-".repeat(46)]
+	_sign_preview.text = head.replace("[", "[lb]") + _log_bbcode(_sign_edit.text)
+
+
+# ------------------------------------------------------------ appraisal / bubbles
+func _sync_appraisal_context() -> void:
+	if _appr_item == null:
+		return
+	for store in [_appr_item, _appr_magic]:
+		store.appr_world = _world_name
+		store.appr_area = _area_name
+		if _self_name != "":
+			store.appraisal_bind(_self_name)
+
+
+func _feed_v012_server_line(raw: String, plain: String) -> void:
+	if _appr_item != null:
+		_sync_appraisal_context()
+		var got_item := _appr_item.appraisal_feed(plain)
+		if not got_item.is_empty():
+			_log("鑑定リストへ記録: " + String(got_item.get("name", "")))
+		var got_magic := _appr_magic.appraisal_feed(plain)
+		if not got_magic.is_empty():
+			_log("魔法鑑定リストへ記録: " + String(got_magic.get("name", "")))
+	if plain.begins_with("[") and plain.contains("] > "):
+		_priv_history.append(plain)
+	_maybe_bubble(plain)
+	var url_re := RegEx.new()
+	url_re.compile("https?://[^\\s<>\"']+")
+	for m in url_re.search_all(plain):
+		var url := m.get_string().trim_suffix(".,;:!?)]}")
+		if _image_refs.size() < 100 and url not in _image_refs:
+			_image_refs.append(url)
+
+
+func _show_appraisal(kind: String) -> void:
+	var store := _appr_item if kind == "item" else _appr_magic
+	_show_generic("アイテム鑑定リスト" if kind == "item" else "魔法鑑定リスト")
+	var search := LineEdit.new()
+	search.placeholder_text = "検索（名前・本文・メモ）"
+	_generic_box.add_child(search)
+	var vb := _generic_scroll()
+	var refresh := func() -> void:
+		for child in vb.get_children():
+			child.queue_free()
+		var q := search.text.strip_edges().to_lower()
+		var entries := store.appraisal_entries()
+		if entries.is_empty():
+			var lab := Label.new()
+			lab.text = "まだ記録がありません。Detect / Analyze の結果が自動で入ります。"
+			vb.add_child(lab)
+		for entry_v in entries:
+			var entry: Dictionary = entry_v
+			var hay := (String(entry.get("name", "")) + "\n" + String(entry.get("text", "")) + "\n" + String(entry.get("note", ""))).to_lower()
+			if q != "" and not hay.contains(q):
+				continue
+			_scroll_button(vb, "%s  %s  %s" % [String(entry.get("name", "")),
+				String(entry.get("date", "")), String(entry.get("note", ""))],
+				_show_appraisal_entry.bind(kind, entry))
+	search.text_changed.connect(func(_t: String) -> void: refresh.call())
+	refresh.call()
+	_generic_close_button()
+
+
+func _show_appraisal_entry(kind: String, entry: Dictionary) -> void:
+	var store := _appr_item if kind == "item" else _appr_magic
+	_show_generic(String(entry.get("name", "")))
+	var lab := Label.new()
+	lab.text = "%s\n%s / %s\n\n%s" % [String(entry.get("date", "")),
+		String(entry.get("world", "")), String(entry.get("area", "")),
+		String(entry.get("text", ""))]
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(lab)
+	var note := LineEdit.new()
+	note.placeholder_text = "メモ"
+	note.text = String(entry.get("note", ""))
+	_generic_box.add_child(note)
+	_generic_button("メモを保存", func() -> void:
+		store.appraisal_set_note(String(entry.get("id", "")), note.text)
+		_log("鑑定メモを保存しました"))
+	_generic_button("削除", func() -> void:
+		store.appraisal_remove(String(entry.get("id", "")))
+		_show_appraisal(kind))
+	_generic_button("一覧へ戻る", func() -> void: _show_appraisal(kind))
+	_generic_close_button()
+
+
+func _maybe_bubble(plain: String) -> void:
+	var speaker := ""
+	var body := ""
+	if plain.contains(" > "):
+		var parts := plain.split(" > ", false, 1)
+		speaker = String(parts[0]).strip_edges()
+		body = String(parts[1]).strip_edges() if parts.size() > 1 else ""
+		if speaker == "DM":
+			# DM > Name「dialogue」 / DM > Name body
+			var open := body.find("「")
+			var close := body.rfind("」")
+			if open > 0 and close > open:
+				speaker = body.substr(0, open).strip_edges()
+				body = body.substr(open + 1, close - open - 1)
+			else:
+				var sp := body.find(" ")
+				if sp > 0:
+					speaker = body.substr(0, sp)
+					body = body.substr(sp + 1)
+	if speaker.is_empty() or body.is_empty() or speaker == "DM":
+		return
+	_show_bubble(speaker, body)
+
+
+func _show_bubble(speaker: String, body: String) -> void:
+	var root: Node3D = null
+	if speaker == _self_name and _player_root != null:
+		root = _player_root
+	else:
+		for key in _actor_nodes:
+			if String(key).begins_with(speaker + "|"):
+				root = (_actor_nodes[key] as Dictionary)["root"]
+				break
+	if root == null or not is_instance_valid(root):
+		return
+	if _bubbles.has(speaker):
+		var old: Dictionary = _bubbles[speaker]
+		if is_instance_valid(old.get("node")):
+			(old["node"] as Node).queue_free()
+	var label := Label3D.new()
+	label.text = body
+	label.position = Vector3(0, 1.95, 0)
+	label.font_size = 44
+	label.pixel_size = 0.0055
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.modulate = Color(0.08, 0.10, 0.16)
+	label.outline_size = 14
+	label.outline_modulate = Color(1, 1, 1, 0.95)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.width = 420.0
+	root.add_child(label)
+	_bubbles[speaker] = {"node": label, "until": _time + 4.0}
+
+
+func _update_bubbles() -> void:
+	for speaker in _bubbles.keys():
+		var entry: Dictionary = _bubbles[speaker]
+		if _time > float(entry.get("until", 0.0)):
+			if is_instance_valid(entry.get("node")):
+				(entry["node"] as Node).queue_free()
+			_bubbles.erase(speaker)
+
+
+# ------------------------------------------------------------ BGM / sound
+func _soundfont_path() -> String:
+	var candidates := ["res://assets/FluidR3_GM.sf2"]
+	for root_v in _sound_roots():
+		var root := String(root_v)
+		candidates.append(root.path_join("sound/FluidR3_GM.sf2"))
+		candidates.append(root.path_join("FluidR3_GM.sf2"))
+		candidates.append(root.path_join("sound/GeneralUser_GS.sf2"))
+		candidates.append(root.path_join("GeneralUser_GS.sf2"))
+	for path in candidates:
+		if FileAccess.file_exists(path):
+			return path
+	return ""
+
+
+func _stop_bgm() -> void:
+	if _midi_player != null:
+		_midi_player.stop()
+	if _bgm_player != null:
+		_bgm_player.stop()
+	_bgm_current = ""
+	_bgm_path = ""
+
+
+func _play_bgm_named(name: String) -> void:
+	if not _bgm_enabled or name == "":
+		_stop_bgm()
+		return
+	if name == _bgm_current:
+		return
+	var path := _find_sound(name)
+	if path == "":
+		_log("BGMファイルが見つかりません: " + name)
+		return
+	_play_bgm_path(path, name)
+
+
+func _play_bgm_path(path: String, label: String = "") -> bool:
+	_stop_bgm()
+	var ext := path.get_extension().to_lower()
+	if ext in ["mid", "midi"]:
+		var sf := _soundfont_path()
+		if sf == "":
+			_log("MIDI用サウンドフォントが見つかりません")
+			return false
+		if _midi_player == null:
+			_midi_player = MidiPlayer.new()
+			_midi_player.load_all_voices_from_soundfont = true
+			_midi_player.max_polyphony = 64
+			_midi_player.volume_db = -10.0
+			_midi_player.loop = true
+			add_child(_midi_player)
+			_midi_player.soundfont = sf
+		_midi_player.play_speed = clampf(float(_bgm_speed) / 100.0, 0.1, 4.0)
+		_midi_player.file = path
+		_midi_player.play()
+		if not _midi_player.playing:
+			_log("MIDIを再生できませんでした: " + path)
+			return false
+	else:
+		var stream := _load_audio(path)
+		if stream == null:
+			_log("BGM形式未対応: " + path)
+			return false
+		if stream is AudioStreamWAV:
+			(stream as AudioStreamWAV).loop_mode = AudioStreamWAV.LOOP_FORWARD
+		elif stream is AudioStreamOggVorbis:
+			(stream as AudioStreamOggVorbis).loop = true
+		elif stream is AudioStreamMP3:
+			(stream as AudioStreamMP3).loop = true
+		_bgm_player.stream = stream
+		_bgm_player.play()
+	_bgm_current = label if label != "" else path.get_file()
+	_bgm_path = path
+	return true
+
+
+func _scan_sound_files() -> Dictionary:
+	var bgm: Array = []
+	var se: Array = []
+	var seen := {}
+	for root_v in _sound_roots():
+		var root := String(root_v)
+		for sub in ["sound/bgm", "sound/se", "bgm", "se", "sound"]:
+			var dir := DirAccess.open(root.path_join(sub))
+			if dir == null:
+				continue
+			for file_name in dir.get_files():
+				var ext := file_name.get_extension().to_lower()
+				if ext not in ["mid", "midi", "wav", "ogg", "mp3"]:
+					continue
+				var path := root.path_join(sub).path_join(file_name)
+				if seen.has(path):
+					continue
+				seen[path] = true
+				if sub.contains("se") and ext not in ["mid", "midi"]:
+					se.append(path)
+				else:
+					bgm.append(path)
+	bgm.sort()
+	se.sort()
+	return {"bgm": bgm, "se": se}
+
+
+func _show_sound_test_window() -> void:
+	_show_generic("サウンドテスト")
+	if not _bgm_enabled:
+		var lab := Label.new()
+		lab.text = "BGMはOFFです（表示メニューでON）"
+		_generic_box.add_child(lab)
+	if not _se_enabled:
+		var lab2 := Label.new()
+		lab2.text = "SEはOFFです（表示メニューでON）"
+		_generic_box.add_child(lab2)
+	var found := _scan_sound_files()
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 10)
+	_generic_box.add_child(cols)
+	for kind in ["bgm", "se"]:
+		var col := VBoxContainer.new()
+		col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cols.add_child(col)
+		var title := Label.new()
+		title.text = "BGM" if kind == "bgm" else "SE"
+		col.add_child(title)
+		var scroll := ScrollContainer.new()
+		scroll.custom_minimum_size = Vector2(290, 380)
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		col.add_child(scroll)
+		var vb := VBoxContainer.new()
+		vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		scroll.add_child(vb)
+		var files: Array = found[kind]
+		if files.is_empty():
+			var none := Label.new()
+			none.text = "見つかりません"
+			vb.add_child(none)
+		for path_v in files.slice(0, 300):
+			var path := String(path_v)
+			var btn := Button.new()
+			UiStyle.apply_metal_button(btn)
+			btn.text = path.get_file()
+			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			btn.custom_minimum_size.x = 280
+			btn.clip_text = true
+			if kind == "bgm":
+				btn.pressed.connect(func() -> void:
+					_bgm_override = path.get_file()
+					_play_bgm_path(path))
+			else:
+				btn.pressed.connect(_play_se_path.bind(path))
+			vb.add_child(btn)
+	_generic_button("BGM停止", func() -> void:
+		_bgm_override = ""
+		_stop_bgm())
+	_generic_close_button()
+
+
+func _play_se_path(path: String) -> void:
+	if not _se_enabled:
+		return
+	var stream := _load_audio(path)
+	if stream == null:
+		return
+	var player: AudioStreamPlayer = _se_players[_se_next]
+	_se_next = (_se_next + 1) % _se_players.size()
+	player.stream = stream
+	player.play()
+
+
+# ------------------------------------------------------------ unew / update
+func _data_root() -> String:
+	# unew extraction root: user:// by default so chara_*/chip_*/
+	# sound packs land where runtime search already looks
+	# (user://graphics is searched; user:// itself is a sound root
+	# and graphics candidates include user://graphics subfolders).
+	# Packs whose dest is chara_*/chip_* go under <root>/graphics.
+	return _unew_root_path
+
+
+func _unew_dest_root(item: Dictionary) -> String:
+	var dest := String(item.get("dest_dir", "")).to_lower()
+	if dest.begins_with("chara") or dest.begins_with("chip"):
+		return _unew_root_path.path_join("graphics")
+	return _data_root()
+
+
+func _show_unew() -> void:
+	_show_generic("キャラグラとマップチップを取得する (unew)")
+	var lab := Label.new()
+	lab.text = "取得先: chara_*/chip_* は " + _global_path(_unew_root_path.path_join("graphics")) + " 配下、sound は " + _global_path(_unew_root_path) + " 配下へ展開します。"
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(lab)
+	_generic_button("展開先フォルダを選ぶ", func() -> void:
+		_show_file_dialog("unew展開先フォルダを選択", FileDialog.FILE_MODE_OPEN_DIR,
+			_unew_root_path, "", [],
+			func(path: String) -> void:
+				_unew_root_path = path
+				_save_config()
+				_reload_graphics()
+				_show_unew()))
+	_generic_button("一覧を取得", func() -> void: _fetch_unew_ini())
+	var vb := _generic_scroll()
+	if _unew_items.is_empty():
+		var none := Label.new()
+		none.text = "「一覧を取得」を押してください。"
+		vb.add_child(none)
+	var record := PhiaFeatures.unew_load_record()
+	for item_v in _unew_items:
+		var item: Dictionary = item_v
+		var status := PhiaFeatures.unew_status(item, record)
+		_scroll_button(vb, "%s  %s  %s" % [String(item.get("title", "")),
+			String(item.get("date", "")), status],
+			_download_unew_item.bind(item))
+	_generic_close_button()
+
+
+func _fetch_unew_ini() -> void:
+	_http_kind = "unew_ini"
+	_log("unew一覧を取得中...")
+	var err := _http.request(PhiaFeatures.UNEW_URL)
+	if err != OK:
+		_log("unew一覧を取得できませんでした")
+
+
+func _download_unew_item(item: Dictionary) -> void:
+	_unew_pending = item.duplicate()
+	var url := String(item.get("url", ""))
+	var twin := PhiaFeatures.unew_zip_twin(url)
+	_http_kind = "unew_zip" if twin != "" else "unew_file"
+	_log("unew取得中: " + String(item.get("title", "")))
+	var err := _http.request(twin if twin != "" else url)
+	if err != OK:
+		_log("unew取得を開始できませんでした")
+
+
+func _check_update(manual: bool) -> void:
+	if _http == null:
+		return
+	_http_kind = "update_manual" if manual else "update_auto"
+	var headers := PackedStringArray(["Accept: application/vnd.github+json",
+		"User-Agent: PHIA/" + VERSION])
+	var err := _http.request(PhiaFeatures.UPDATE_API_URL, headers)
+	if err != OK and manual:
+		_log("更新確認を開始できませんでした")
+
+
+func _on_http_completed(result: int, code: int, _headers: PackedStringArray,
+		body: PackedByteArray) -> void:
+	var kind := _http_kind
+	_http_kind = ""
+	if kind.begins_with("update"):
+		if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300:
+			if kind == "update_manual":
+				_log("更新確認できませんでした（リリース未公開の可能性）")
+			return
+		var rel := PhiaFeatures.parse_latest_release(body.get_string_from_utf8())
+		if rel.is_empty():
+			if kind == "update_manual":
+				_log("最新リリース情報がありません")
+			return
+		if PhiaFeatures.version_is_newer(String(rel["tag"]), VERSION):
+			_show_generic("更新があります")
+			var lab := Label.new()
+			lab.text = "PHIA %s が公開されています（現在 v%s）。" % [String(rel["tag"]), VERSION]
+			_generic_box.add_child(lab)
+			_generic_button("リリースページを開く", func() -> void:
+				OS.shell_open(String(rel.get("url", PhiaFeatures.UPDATE_RELEASES_URL))))
+			_generic_close_button()
+		elif kind == "update_manual":
+			_log("PHIAは最新です (v%s)" % VERSION)
+		return
+	if kind == "unew_ini":
+		if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300 \
+				or not PhiaFeatures.unew_valid_ini(body):
+			_log("unew一覧を取得できませんでした")
+			return
+		_unew_items = PhiaFeatures.unew_parse_items(Cp932.decode(body))
+		_log("unew一覧 %d件" % _unew_items.size())
+		_show_unew()
+		return
+	if kind in ["unew_zip", "unew_file"]:
+		if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300 \
+				or body.size() > PhiaFeatures.UNEW_MAX_BYTES:
+			if kind == "unew_zip":
+				_http_kind = "unew_file"
+				_log("ZIP版が無いためLZH版を取得します")
+				_http.request(String(_unew_pending.get("url", "")))
+			else:
+				_log("unew取得に失敗しました")
+			return
+		var url := String(_unew_pending.get("url", ""))
+		var extract_url := PhiaFeatures.unew_zip_twin(url) if kind == "unew_zip" else url
+		var report := PhiaFeatures.unew_extract(body, extract_url)
+		if not bool(report.get("ok", false)):
+			if kind == "unew_zip":
+				_http_kind = "unew_file"
+				_http.request(url)
+			else:
+				_log("unew展開に失敗: " + String(report.get("error", "")))
+			return
+		var root := _unew_dest_root(_unew_pending)
+		var count := PhiaFeatures.unew_write_files(root, _unew_pending, report["files"])
+		if count < 0:
+			_log("unew書き込みに失敗しました")
+			return
+		var record := PhiaFeatures.unew_load_record()
+		record[url.get_file()] = String(_unew_pending.get("date", ""))
+		PhiaFeatures.unew_save_record(record)
+		_reload_graphics()
+		_log("unew取得完了: %s（%dファイル、%s配下）" % [
+			String(_unew_pending.get("title", "")), count, root])
+		_show_unew()
+
+
+# ------------------------------------------------------------ automap list
+func _load_automap_store() -> void:
+	if FileAccess.file_exists("user://automap.json"):
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("user://automap.json"))
+		if parsed is Dictionary:
+			_automap_store = parsed
+
+
+func _save_automap_store() -> void:
+	var f := FileAccess.open("user://automap.json", FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(_automap_store))
+		f.close()
+
+
+func _automap_segments(cells: Dictionary) -> Array:
+	var seen := {}
+	var segments: Array = []
+	for key_v in cells:
+		var key := String(key_v)
+		if seen.has(key):
+			continue
+		var parts := key.split(",")
+		var start := Vector2i(int(parts[0]), int(parts[1]))
+		var queue: Array = [start]
+		seen[key] = true
+		var count := 0
+		var min_p := start
+		var max_p := start
+		while not queue.is_empty():
+			var cell: Vector2i = queue.pop_back()
+			count += 1
+			min_p = Vector2i(mini(min_p.x, cell.x), mini(min_p.y, cell.y))
+			max_p = Vector2i(maxi(max_p.x, cell.x), maxi(max_p.y, cell.y))
+			for delta in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var next: Vector2i = cell + delta
+				var nkey := "%d,%d" % [next.x, next.y]
+				if cells.has(nkey) and not seen.has(nkey):
+					seen[nkey] = true
+					queue.append(next)
+		segments.append({"count": count, "min": min_p, "max": max_p})
+	segments.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a["count"]) > int(b["count"]))
+	return segments
+
+
+func _show_automap_list() -> void:
+	_show_generic("マッピング一覧")
+	var vb := _generic_scroll()
+	if _automap_store.is_empty():
+		var lab := Label.new()
+		lab.text = "記録がありません。歩くと自動で記録されます。"
+		vb.add_child(lab)
+	for world in _automap_store:
+		var cells: Dictionary = _automap_store[world]
+		var segments := _automap_segments(cells)
+		_scroll_button(vb, "%s  記録%dセル  区画%d" % [String(world), cells.size(), segments.size()],
+			_show_automap_world.bind(String(world)))
+	_generic_close_button()
+
+
+func _show_automap_world(world: String) -> void:
+	_show_generic("マッピング: " + world)
+	var cells: Dictionary = _automap_store.get(world, {})
+	var segments := _automap_segments(cells)
+	var lab := Label.new()
+	lab.text = "記録%dセル / 区画%d" % [cells.size(), segments.size()]
+	_generic_box.add_child(lab)
+	var vb := _generic_scroll()
+	for i in segments.size():
+		var seg: Dictionary = segments[i]
+		_scroll_button(vb, "区画%d  %dセル  (%d,%d)-(%d,%d)" % [i + 1,
+			int(seg["count"]), (seg["min"] as Vector2i).x, (seg["min"] as Vector2i).y,
+			(seg["max"] as Vector2i).x, (seg["max"] as Vector2i).y],
+			func() -> void:
+				_automap_world = world
+				_automap_cells = cells.duplicate()
+				_update_automap_image()
+				_automap_panel.visible = true)
+	_generic_button("この世界の記録を削除", func() -> void:
+		_confirm(world + " のマッピング記録を削除しますか？", func() -> void:
+			_automap_store.erase(world)
+			_save_automap_store()
+			_show_automap_list()))
+	_generic_button("一覧へ戻る", func() -> void: _show_automap_list())
+	_generic_close_button()
+
+
+# ------------------------------------------------------------ chara viewer / images
+func _scan_chara_graphics() -> Array:
+	var found: Dictionary = {}
+	for dir_v in _graphics_candidates():
+		if String(dir_v).get_file().to_lower().begins_with("chip"):
+			continue
+		var dir := DirAccess.open(String(dir_v))
+		if dir == null:
+			continue
+		for file_name in dir.get_files():
+			if file_name.get_extension().to_lower() == "bmp":
+				var base := file_name.get_basename()
+				if not found.has(base):
+					found[base] = String(dir_v).path_join(file_name)
+	var names := found.keys()
+	names.sort()
+	var out: Array = []
+	for name in names:
+		out.append([String(name), String(found[name])])
+	return out
+
+
+func _show_chara_viewer() -> void:
+	_show_generic("キャラグラ確認")
+	var search := LineEdit.new()
+	search.placeholder_text = "検索"
+	_generic_box.add_child(search)
+	var status := Label.new()
+	status.text = _graphics_status()
+	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(status)
+	var vb := _generic_scroll()
+	var all := _scan_chara_graphics()
+	var refresh := func() -> void:
+		for child in vb.get_children():
+			child.queue_free()
+		var q := search.text.strip_edges().to_lower()
+		var shown := 0
+		for entry_v in all:
+			var entry: Array = entry_v
+			if q != "" and not String(entry[0]).to_lower().contains(q):
+				continue
+			_scroll_button(vb, String(entry[0]), _preview_chara.bind(String(entry[0])))
+			shown += 1
+			if shown >= 400:
+				break
+		if all.is_empty():
+			var lab := Label.new()
+			lab.text = _graphics_status() + "\nunew取得でも入手できます。"
+			vb.add_child(lab)
+	search.text_changed.connect(func(_t: String) -> void: refresh.call())
+	refresh.call()
+	_generic_close_button()
+
+
+func _preview_chara(graphic: String) -> void:
+	if _preview_root != null and is_instance_valid(_preview_root):
+		_preview_root.queue_free()
+	var actor := {"x": _map_w / 2, "y": _map_h / 2, "name": graphic,
+		"dir": "S", "graphic": graphic, "debu": false, "color": "#4a7ab5"}
+	_build_actor(actor, false)
+	_preview_root = _last_actor_root
+	_focus_target = _preview_root.position + Vector3(0, 0.55, 0)
+	_dist_target = 6.0
+	_generic_panel.visible = false
+	_log("立体化プレビュー: " + graphic)
+
+
+func _show_image_list() -> void:
+	_show_generic("画像一覧")
+	var vb := _generic_scroll()
+	if _image_refs.is_empty():
+		var lab := Label.new()
+		lab.text = "ログ中の画像参照はまだありません。"
+		vb.add_child(lab)
+	for url_v in _image_refs:
+		var url := String(url_v)
+		_scroll_button(vb, url, func() -> void:
+			_pending_image_url = url
+			_image_http.request(url))
+	_generic_close_button()
+
+
+# ------------------------------------------------------------ v0.1.2 self test
+func _run_test_v012() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_log_rect_cfg = Rect2()
+	_chat_rect_cfg = Rect2()
+	_place_log_chat()
+	_apply_float_fonts()
+	var failures: Array = []
+	var check := func(name: String, ok: bool) -> void:
+		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
+		if not ok:
+			failures.append(name)
+	check.call("version", VERSION == "0.1.2")
+	check.call("log window", _log_panel != null and _log_panel.visible
+		and _log_title.text == "Log Window")
+	check.call("chat window", _chat_panel != null and _chat_panel.visible
+		and _chat_title.text == "Chat Window"
+		and _chat_edit.placeholder_text.begins_with("入力欄"))
+	check.call("command pallet", _toolbar_panel != null and _toolbar_panel.visible
+		and _toolbar_buttons.size() >= 30)
+	check.call("talk button", _talk_button != null and _talk_button.visible
+		and _talk_button.text == "Talk")
+	check.call("camera guide visible", _camera_guide != null
+		and _camera_guide.visible and _camera_guide.text.contains("Shift+WASD"))
+	# Camera: north default, Shift+WASD rotates, Shift+arrows stay
+	# NeoPHI movement, FIX locks, auto returns north on move start.
+	_camera_fixed = false
+	_reset_camera()
+	_yaw = 0.0
+	check.call("camera north default", _yaw_target == 0.0 and _pitch == BASE_PITCH)
+	check.call("shift WASD camera", _camera_key("KeyA", true, false, false, false)
+		and _yaw_target == 15.0)
+	check.call("shift arrow not camera", not _camera_key("ArrowUp", true, false, false, false))
+	check.call("shift arrow is NeoPHI move",
+		_move_command("up", "shift") == "go"
+		and _move_command("down", "shift") == "go b")
+	check.call("ctrl shift arrow camera",
+		_camera_key("ArrowRight", true, true, false, false) and _yaw_target == -30.0)
+	_last_step_msec = 0
+	_note_movement_started()
+	check.call("auto camera starts return", _auto_camera_returning)
+	for i in 240:
+		_update_auto_camera(1.0 / 60.0)
+	check.call("auto camera back north", not _auto_camera_returning
+		and absf(_yaw_target) < 0.1 and absf(_pitch - BASE_PITCH) < 0.1)
+	_rotate_camera(60.0, 10.0)
+	_set_camera_fixed(true)
+	check.call("camera fix snaps north", _camera_fixed and _yaw_target == 0.0)
+	check.call("camera fix blocks keys",
+		_camera_key("KeyA", true, false, false, false) and _yaw_target == 0.0)
+	_last_step_msec = 0
+	_note_movement_started()
+	check.call("camera fix no auto return", not _auto_camera_returning)
+	_set_camera_fixed(false)
+	# NeoPHI keys / repeat.
+	check.call("move north table", _move_command("8", "none") == "go N"
+		and _move_command("up", "ctrl") == "go n")
+	check.call("send keys", _key_send("KeyA", false, false, false, false) == "read"
+		and _key_send("Space", true, false, false, false) == "hit")
+	check.call("repeat timing", _repeat_effective_start() == 300
+		and _move_repeat_ms == 60)
+	check.call("alt magic", _alt_action_for("KeyW", false) == "WizardEye"
+		and _alt_action_for("KeyW", true) == "WizardLight")
+	# Features (pure logic).
+	check.call("unew parse", PhiaFeatures.unew_parse_items(
+		"[Schedule1]\nTitle=T\nURL=https://example.invalid/chara_x.lzh\nexOption=chara_x\\\nDate=20261222\n").size() == 1)
+	check.call("unew zip twin", PhiaFeatures.unew_zip_twin(
+		"https://example.invalid/a.lzh").ends_with("a.zip"))
+	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.3", "0.1.2")
+		and not PhiaFeatures.version_is_newer("v0.1.2", "0.1.2"))
+	check.call("log html", PhiaFeatures.log_html("t", ["<x>"]).contains("&lt;x&gt;"))
+	check.call("log filter", PhiaFeatures.log_filter_patterns("desc\n/priv/\n").size() == 1)
+	check.call("tags", PhiaFeatures.tag_items().size() >= 10)
+	check.call("master magic", PhiaFeatures.master_magic_items().size() >= 20)
+	check.call("soundfont bundled", _soundfont_path() != "")
+	check.call("action inventory", _action_defs().has("CameraFix"))
+	# NeoPHI chrome: menu order, character menu, connect dialog.
+	var menu_names: Array = []
+	for menu_v in _menu_defs():
+		menu_names.append(String((menu_v as Array)[0]))
+	check.call("menu order", menu_names == ["ファイル", "操作", "行動", "魔法", "表示", "ツール"]
+		and _character_menu_popup != null and _master_menu_button != null)
+	_rebuild_character_menu()
+	check.call("character menu", _character_menu_popup.get_item_text(0) == "新規キャラクター作成..."
+		and _character_menu_popup.get_item_text(1) == "キャラデータを読み込む...")
+	_show_connect_dialog(-1)
+	check.call("connect dialog", _connect_panel.visible and _id_edit.text == ""
+		and _char_option.get_item_text(0) == "（手入力）")
+	_connect_panel.visible = false
+	_show_register_dialog()
+	check.call("register dialog", _register_panel.visible
+		and _register_world_select.item_count >= 1
+		and _register_help.text == REGISTER_HELP_NAME)
+	_register_panel.visible = false
+	check.call("config beside app", _global_path(_config_file_path).get_base_dir() == _app_dir()
+		or _config_file_path == "user://phia.ini")
+	check.call("paths text", _paths_text().contains("設定ファイル:")
+		and _paths_text().contains("グラフィックス:"))
+	check.call("graphics status", _graphics_status().contains("キャラグラ:"))
+	check.call("graphics candidates", _graphics_candidates().size() > 0)
+	# Appraisal capture + bubble.
+	_self_name = "Guest"
+	_sync_appraisal_context()
+	_feed_v012_server_line("  Name  : Test Sword   Wp  : 10", "  Name  : Test Sword   Wp  : 10")
+	_feed_v012_server_line("  Type  : sword", "  Type  : sword")
+	_feed_v012_server_line(" Effect : none", " Effect : none")
+	_feed_v012_server_line("done", "done")
+	check.call("appraisal capture", _appr_item.appraisal_entries().size() >= 1)
+	_feed_v012_server_line("Guest > hello", "Guest > hello")
+	check.call("speech bubble", _bubbles.has("Guest"))
+	# MIDI playback with bundled SF2 (tiny generated SMF).
+	var midi_bytes := PackedByteArray([
+		0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0,
+		0x4D, 0x54, 0x72, 0x6B, 0, 0, 0, 0x14,
+		0, 0xC0, 0, 0, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 64,
+		0, 0xFF, 0x2F, 0])
+	var mf := FileAccess.open("user://phia_test.mid", FileAccess.WRITE)
+	mf.store_buffer(midi_bytes)
+	mf.close()
+	var midi_ok := _play_bgm_path(ProjectSettings.globalize_path("user://phia_test.mid"))
+	await get_tree().create_timer(0.5).timeout
+	check.call("midi bgm plays", midi_ok and _midi_player != null
+		and _midi_player.playing)
+	_stop_bgm()
+	# Window-opening smoke (offline-safe).
+	_show_priv_window()
+	_show_master_magic()
+	_show_sign_editor()
+	_show_appraisal("item")
+	_show_automap_list()
+	_show_image_list()
+	_show_sound_test_window()
+	_show_chara_viewer()
+	_show_unew()
+	_generic_panel.visible = false
+	_show_list_overlay(["1: one", "2: two"])
+	check.call("list overlay", _list_active and _list_panel.visible)
+	_close_list()
+	_write_log_file(ProjectSettings.globalize_path("user://logs/phia_test.html"), true)
+	check.call("log file written", FileAccess.file_exists("user://logs/phia_test.html"))
+	_choose_config_load()
+	await get_tree().process_frame
+	check.call("file dialog opens", _file_dialog != null and _file_dialog.visible)
+	_file_dialog.hide()
+	_show_connect_dialog(-1)
+	_log("PHIA v0.1.2 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	print("PHIA v012 test: failures=", failures.size(), " ", failures)
+	if _shot_path != "":
+		await RenderingServer.frame_post_draw
+		var img := get_viewport().get_texture().get_image()
+		img.save_png(_shot_path)
+		print("PHIA screenshot saved: ", _shot_path, " ", img.get_size())
+	get_tree().quit(1 if not failures.is_empty() else 0)
+
+
+# ------------------------------------------------------------ file dialogs
+## Every file choose / save-destination operation goes through a
+## real FileDialog (Godot's own, so it appears on every OS even
+## without a native portal). Defaults are shown in the dialog and
+## chosen paths are saved to the config.
+
+func _global_path(path: String) -> String:
+	if path.begins_with("user://") or path.begins_with("res://"):
+		return ProjectSettings.globalize_path(path)
+	return path
+
+
+func _show_file_dialog(title: String, mode: FileDialog.FileMode,
+		current_dir: String, current_file: String, filters: Array,
+		callback: Callable) -> void:
+	if _file_dialog == null:
+		_file_dialog = FileDialog.new()
+		_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_file_dialog.use_native_dialog = false
+		_file_dialog.show_hidden_files = true
+		_file_dialog.file_selected.connect(func(path: String) -> void:
+			if _file_dialog_callback.is_valid():
+				_file_dialog_callback.call(path))
+		_file_dialog.dir_selected.connect(func(path: String) -> void:
+			if _file_dialog_callback.is_valid():
+				_file_dialog_callback.call(path))
+		_ui_layer.add_child(_file_dialog)
+	_file_dialog_callback = callback
+	_file_dialog.title = title
+	_file_dialog.file_mode = mode
+	_file_dialog.filters = PackedStringArray(filters)
+	var dir := _global_path(current_dir)
+	DirAccess.make_dir_recursive_absolute(dir)
+	_file_dialog.current_dir = dir
+	_file_dialog.current_file = current_file
+	_file_dialog.popup_centered(Vector2i(920, 640))
+	_log(title + "（既定: " + dir + "）")
+
+
+func _choose_config_load() -> void:
+	_show_file_dialog("設定ファイルを選択", FileDialog.FILE_MODE_OPEN_FILE,
+		_config_file_path.get_base_dir(), _config_file_path.get_file(),
+		["*.ini ; 設定ファイル", "* ; すべてのファイル"],
+		func(path: String) -> void:
+			if _load_config(path):
+				_apply_config_to_ui()
+				_place_log_chat()
+				_apply_float_fonts()
+				_save_config()
+				_log("設定ファイルを読み込みました: " + path)
+			else:
+				_log("設定ファイルを読み込めませんでした: " + path))
+
+
+func _choose_config_save() -> void:
+	_show_file_dialog("設定ファイルの保存先を選択", FileDialog.FILE_MODE_SAVE_FILE,
+		_config_file_path.get_base_dir(), _config_file_path.get_file(),
+		["*.ini ; 設定ファイル"],
+		func(path: String) -> void:
+			_config_file_path = path
+			_save_config()
+			_log("設定ファイルを保存しました: " + path))
+
+
+func _choose_character_load(connect_now: bool = false) -> void:
+	_show_file_dialog("キャラデータを選択（.charaフォルダ／.phirc）",
+		FileDialog.FILE_MODE_OPEN_ANY, _character_dir_path, "",
+		[".phirc ; キャラデータ", "* ; すべてのファイル"],
+		func(path: String) -> void:
+			var entry := _character_entry_from_path(path)
+			if entry.is_empty():
+				_log("キャラデータを読み込めませんでした: " + path)
+				return
+			_character_dir_path = path.get_base_dir()
+			_save_config()
+			_open_character(entry, connect_now))
+
+
+func _character_entry_from_path(path: String) -> Dictionary:
+	var phirc := path
+	var name := ""
+	if DirAccess.open(path) != null:
+		phirc = path.path_join(".phirc")
+		name = path.get_file().trim_suffix(".chara")
+	else:
+		name = path.get_base_dir().get_file().trim_suffix(".chara")
+	if not FileAccess.file_exists(phirc):
+		return {}
+	var lines := Cp932.decode(FileAccess.get_file_as_bytes(phirc)).split("\n")
+	if lines.size() < 2:
+		return {}
+	var addr := lines[1].strip_edges().rsplit(":", false, 1)
+	if addr.size() != 2:
+		return {}
+	return {"name": name, "host": addr[0], "port": int(addr[1]),
+		"id": lines[0].strip_edges()}
+
+
+func _choose_character_save() -> void:
+	var display_name := _self_name if _self_name != "" else _id_edit.text
+	_show_file_dialog("キャラデータの保存先フォルダを選択",
+		FileDialog.FILE_MODE_OPEN_DIR, _character_dir_path, "", [],
+		func(path: String) -> void:
+			_character_dir_path = path
+			var saved := _save_character_data(display_name, _id_edit.text,
+				_host_edit.text, int(_port_edit.text), path)
+			_save_config()
+			_refresh_characters()
+			_log("キャラデータを保存しました: " + path.path_join(saved + ".chara")
+				if saved != "" else "キャラデータを保存できませんでした"))
+
+
+func _choose_character_import() -> void:
+	# NeoPHI: choose the Philly folder; *.chara under it are
+	# imported into the character folder without overwriting.
+	_show_file_dialog("Philly のフォルダを選択", FileDialog.FILE_MODE_OPEN_DIR,
+		_character_dir_path, "", [],
+		func(path: String) -> void:
+			var found := 0
+			var imported := 0
+			var skipped := 0
+			DirAccess.make_dir_recursive_absolute(_global_path(_character_dir_path))
+			var dir := DirAccess.open(path)
+			if dir != null:
+				for sub in dir.get_directories():
+					if not sub.ends_with(".chara"):
+						continue
+					if not FileAccess.file_exists(path.path_join(sub).path_join(".phirc")):
+						continue
+					found += 1
+					var dest := _global_path(_character_dir_path).path_join(sub)
+					if DirAccess.open(dest) != null:
+						skipped += 1
+						continue
+					DirAccess.make_dir_recursive_absolute(dest)
+					var src_dir := DirAccess.open(path.path_join(sub))
+					if src_dir != null:
+						for file_name in src_dir.get_files():
+							DirAccess.copy_absolute(
+								path.path_join(sub).path_join(file_name),
+								dest.path_join(file_name))
+					imported += 1
+			_refresh_characters()
+			_rebuild_character_menu()
+			if found == 0:
+				_log("選択したフォルダにキャラクターデータ (*.chara) が見つかりませんでした。")
+			elif imported > 0:
+				_log("%d 件のキャラクターを読み込みました。%s" % [imported,
+					"%d 件は既に登録済みのためスキップしました。" % skipped if skipped > 0 else ""])
+			else:
+				_log("見つかった %d 件はすべて既に登録済みでした。" % found))
+
+
+func _choose_neophi_settings() -> void:
+	_show_file_dialog("NeoPHI設定を選択（フォルダ／.chara／.phirc／NeoPHI.ini）",
+		FileDialog.FILE_MODE_OPEN_ANY, _app_dir(), "",
+		["*.ini ; NeoPHI.ini", ".phirc ; キャラデータ", "* ; すべてのファイル"],
+		func(path: String) -> void:
+			var entries := _entries_from_path(path)
+			if entries.is_empty():
+				_log("NeoPHIの接続設定が見つかりませんでした: " + path)
+				return
+			var chara_entries: Array = []
+			for entry_v in entries:
+				var entry: Dictionary = entry_v
+				if String(entry.get("name", "")) == "NeoPHI.ini":
+					_config["host"] = String(entry.get("host", ""))
+					_config["port"] = str(int(entry.get("port", 20017)))
+					_host_edit.text = String(entry.get("host", ""))
+					_port_edit.text = str(int(entry.get("port", 20017)))
+				else:
+					chara_entries.append(entry)
+			if not chara_entries.is_empty():
+				_character_dir_path = path.get_base_dir() if FileAccess.file_exists(path) else path
+			_save_config()
+			_refresh_characters()
+			_rebuild_character_menu()
+			_log("NeoPHI設定を読み込みました: %s（%d件、保存先 %s）" % [
+				path, entries.size(), _global_path(_config_file_path)])
+			_show_connect_dialog(-1))
+
+func _entries_from_path(path: String) -> Array:
+	var out: Array = []
+	if FileAccess.file_exists(path):
+		if path.get_file() == "NeoPHI.ini":
+			var cfg := ConfigFile.new()
+			if cfg.load(path) == OK:
+				var host := String(cfg.get_value("Connection", "Host", ""))
+				var port := int(cfg.get_value("Connection", "Port", 0))
+				if host != "" and port > 0:
+					out.append({"name": "NeoPHI.ini", "host": host,
+						"port": port, "id": "guest"})
+			return out
+		var entry := _character_entry_from_path(path)
+		if not entry.is_empty():
+			out.append(entry)
+		return out
+	var entry2 := _character_entry_from_path(path)
+	if not entry2.is_empty():
+		out.append(entry2)
+		return out
+	_scan_phirc(path, out, 0)
+	var ini := path.path_join("NeoPHI.ini")
+	if FileAccess.file_exists(ini):
+		out.append_array(_entries_from_path(ini))
+	return out
+
+
+func _choose_log_save() -> void:
+	var dt := Time.get_datetime_dict_from_system()
+	var ext := "html" if _log_html else "log"
+	var file_name := "phia_%04d%02d%02d_%02d%02d%02d.%s" % [
+		int(dt.year), int(dt.month), int(dt.day), int(dt.hour),
+		int(dt.minute), int(dt.second), ext]
+	_show_file_dialog("ログの保存先を選択", FileDialog.FILE_MODE_SAVE_FILE,
+		_log_dir_path, file_name,
+		["*.html ; HTML", "*.log ; テキスト"],
+		func(path: String) -> void:
+			_log_dir_path = path.get_base_dir()
+			_save_config()
+			_write_log_file(path, path.get_extension().to_lower() == "html"))
+
+
+func _write_log_file(path: String, html: bool) -> void:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		_log("ログを保存できませんでした: " + path)
+		return
+	if html:
+		f.store_string(PhiaFeatures.log_html("PHIA log", _log_lines))
+	else:
+		f.store_string("\n".join(_log_lines))
+	f.close()
+	_log("ログを保存しました: " + path)
+
+
+func _choose_log_dir() -> void:
+	_show_file_dialog("ログの保存先フォルダを選択", FileDialog.FILE_MODE_OPEN_DIR,
+		_log_dir_path, "", [],
+		func(path: String) -> void:
+			_log_dir_path = path
+			_save_config()
+			_log("ログ保存先: " + path))
+
+
+func _choose_screenshot_save() -> void:
+	# Capture first so the dialog itself is not in the picture.
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var dt := Time.get_datetime_dict_from_system()
+	var file_name := "phia_%04d%02d%02d_%02d%02d%02d.png" % [
+		int(dt.year), int(dt.month), int(dt.day), int(dt.hour),
+		int(dt.minute), int(dt.second)]
+	_show_file_dialog("スクリーンショットの保存先を選択",
+		FileDialog.FILE_MODE_SAVE_FILE, _screenshot_dir_path, file_name,
+		["*.png ; PNG画像"],
+		func(path: String) -> void:
+			_screenshot_dir_path = path.get_base_dir()
+			_save_config()
+			DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+			if img.save_png(path) == OK:
+				_log("スクリーンショットを保存しました: " + path)
+			else:
+				_log("スクリーンショットを保存できませんでした: " + path))
+
+
+func _choose_graphics_dir() -> void:
+	_show_file_dialog("グラフィックスフォルダを選択（chara_* 自体／その親／Phillyフォルダ）",
+		FileDialog.FILE_MODE_OPEN_DIR,
+		_graphics_dir if _graphics_dir != "" else _app_dir().path_join("graphics"), "", [],
+		func(path: String) -> void:
+			_graphics_dir = path
+			_save_config()
+			_reload_graphics()
+			_log("グラフィックスフォルダ: " + path + "（設定に保存: " + _global_path(_config_file_path) + "）"))
+
+func _choose_config_folder() -> void:
+	OS.shell_open(_global_path(_config_file_path).get_base_dir())
+	_log("設定フォルダ: " + _global_path(_config_file_path).get_base_dir())

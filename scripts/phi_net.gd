@@ -8,9 +8,8 @@ extends RefCounted
 ## characters (#mXX O), notices (name / mapset / area / world),
 ## chat and log lines, lists, time-of-day (#fx tod), and the
 ## automatic replies (#lag -> #end-lag, #remap -> #map).
-## World transfer (#ch-srv) is not followed yet: the move is
-## declined with #no-srv so the session stays usable instead of
-## hanging. phidm-v6 frames are not requested.
+## World transfer (#ch-srv) is followed with the reserve/trans
+## handshake (different-host moves ask first).
 ##
 ## Events are Dictionaries with a "type" key, delivered through
 ## the event_received signal from poll().
@@ -25,7 +24,7 @@ const KEEPALIVE_AFTER := 120.0
 var host := ""
 var port := 0
 var char_id := ""
-var map_size := 121  # requested: 57=7x7, 121=11x11, 315=21x15
+var map_size := 121  # requested: 121=11x11, 315=21x15 (only two)
 
 var _tcp := StreamPeerTCP.new()
 var _state := "idle"  # idle | connecting | open | closed
@@ -54,19 +53,31 @@ var _chara_clear_pending := true
 var _eagle_cells: Array = []
 var _eagle_w := 0
 var _eagle_h := 0
+var desired_map_size := 121
+var login_override: Array[String] = []
+var _dst_tcp: StreamPeerTCP = null
+var _dst_in := PackedByteArray()
+var _dst_out := PackedByteArray()
+var _transfer_stage := ""
+var _transfer_host := ""
+var _transfer_port := 0
+var _transfer_deadline := 0.0
+var _skipped_lines: Array = []
 
 
-static func login_lines(p_char_id: String, p_map_size: int) -> Array[String]:
+static func login_lines(p_char_id: String, p_map_size: int, include_open: bool = true) -> Array[String]:
 	# Same shape as NeoPHI's login (Philly defaults), trimmed to
 	# what PHIA displays: north-fixed solid map, absolute position,
 	# height / edge / scene / tod declarations so the server sends
 	# the H / E rows and phantom-view actors in the normal frame.
-	return [
-		"#open " + p_char_id,
+	var lines: Array[String] = []
+	if include_open:
+		lines.append("#open " + p_char_id)
+	lines.append_array([
 		"#version-cli 05107100",
 		"#map-iv 2",
 		"#status-iv 2",
-		"#ex-map size=%d" % p_map_size,
+		"#ex-map size=121",  # enter at 11x11; upgrade to new map after login if desired
 		"#ex-map style=solid",
 		"#ex-switch ex-move-recv=true",
 		"#ex-switch ex-list-mode-end=true",
@@ -81,7 +92,8 @@ static func login_lines(p_char_id: String, p_map_size: int) -> Array[String]:
 		"#ex-switch pet=1",
 		"#ex-switch fastmove=1",
 		"#ex-switch ex-disp-magic=true",
-	]
+	])
+	return lines
 
 
 func is_open() -> bool:
@@ -103,6 +115,7 @@ func connect_to(p_host: String, p_port: int, p_char_id: String) -> void:
 	_logged_in = false
 	_logout_pending = false
 	_keepalive_sent = false
+	_cancel_transfer()
 	var err := _tcp.connect_to_host(host, port)
 	if err != OK:
 		_state = "closed"
@@ -148,7 +161,9 @@ func poll() -> void:
 		if status == StreamPeerTCP.STATUS_CONNECTED:
 			_state = "open"
 			_last_recv_msec = Time.get_ticks_msec()
-			for line in login_lines(char_id, map_size):
+			var lines := login_override if not login_override.is_empty() \
+				else login_lines(char_id, map_size)
+			for line in lines:
 				_send_queue.append(line)
 			_flush_queue()
 			_try_flush()
@@ -166,7 +181,12 @@ func poll() -> void:
 		_logout_pending = false
 		session_closed.emit()
 		return
-	_drain()
+	if _transfer_stage == "trans":
+		_poll_transfer()
+	else:
+		_drain()
+		if _transfer_stage != "":
+			_poll_transfer()
 	if _logout_pending and Time.get_ticks_msec() / 1000.0 > _logout_deadline:
 		_close_now()
 		return
@@ -355,11 +375,29 @@ func _dispatch(text: String) -> void:
 		if not ev.is_empty():
 			_emit(ev)
 	elif text.begins_with("#ch-srv "):
-		# World transfer is not implemented in PHIA yet. Decline so
-		# the session stays in this world instead of hanging.
-		_send_queue.append("#no-srv")
-		_emit({"type": "message",
-			"text": "（PHIA: 世界移動は未対応のため、この世界に留まります）"})
+		_begin_transfer(text.substr(8).strip_edges())
+	elif text.begins_with("#set-user-id"):
+		_emit({"type": "registered",
+			"id": text.substr(12).strip_edges()})
+	elif text.begins_with("#bgm"):
+		var rest := text.substr(4).strip_edges()
+		if not rest.is_empty():
+			if not rest.contains("."):
+				rest += ".mid"
+			_emit({"type": "bgm", "name": rest})
+	elif text.begins_with("#ex-bgm-speed"):
+		var digits := ""
+		for ch in text.substr(13).strip_edges():
+			if ch >= "0" and ch <= "9":
+				digits += ch
+			else:
+				break
+		if not digits.is_empty():
+			_emit({"type": "bgmSpeed", "speed": int(digits)})
+	elif text.begins_with("#ex-disp-magic "):
+		var dm := _parse_disp_magic(text)
+		if not dm.is_empty():
+			_emit(dm)
 	elif text.begins_with("#status ") or text == "#status":
 		_emit({"type": "status", "text": text})
 	elif text == "#ex-eagleeye start":
@@ -375,10 +413,266 @@ func _dispatch(text: String) -> void:
 			_emit(pet)
 	elif text.begins_with("#cond "):
 		_emit({"type": "cond", "text": text.substr(6)})
+	elif text == "#m-edit":
+		_emit({"type": "edit", "mode": "multi"})
+	elif text == "#s-edit":
+		_emit({"type": "edit", "mode": "single"})
+	elif text == "#.":
+		_emit({"type": "edit", "mode": "end"})
+	elif text.begins_with("#user "):
+		var rest := text.substr(6)
+		if rest.length() >= 5:
+			var no_text := rest.substr(0, 4).strip_edges()
+			var uname := rest.substr(5).strip_edges()
+			if no_text.is_valid_int() and uname != "":
+				_emit({"type": "user", "no": int(no_text), "name": uname})
 	elif text.begins_with("#fx "):
-		_emit({"type": "fx", "kind": text.substr(4).split(" ")[0],
+		var rest := text.substr(4)
+		var sp := rest.find(" ")
+		_emit({"type": "fx",
+			"kind": rest if sp < 0 else rest.substr(0, sp),
+			"args": "" if sp < 0 else rest.substr(sp + 1),
 			"text": text})
-	# Everything else (#bgm, #ex-*, unknown) is ignored for now.
+	# Everything else (unknown #ex-*) is ignored for now.
+
+
+
+func answer_transfer(yes: bool) -> void:
+	if _transfer_stage != "confirm":
+		return
+	_transfer_stage = ""
+	if not yes:
+		_send_queue.append("#no-srv")
+		_emit({"type": "message", "text": "世界移動をやめました"})
+		return
+	_start_gate(_transfer_host, _transfer_port)
+
+
+func _begin_transfer(server: String) -> void:
+	if _transfer_stage != "":
+		return
+	var idx := server.rfind(":")
+	if idx <= 0 or not server.substr(idx + 1).is_valid_int():
+		_send_queue.append("#no-srv")
+		_emit({"type": "message", "text": "転送先の世界が見つかりません"})
+		return
+	_transfer_host = server.substr(0, idx)
+	_transfer_port = int(server.substr(idx + 1))
+	if _transfer_host.to_lower() != host.to_lower():
+		_transfer_stage = "confirm"
+		_transfer_deadline = Time.get_ticks_msec() / 1000.0 + CONNECT_TIMEOUT
+		_emit({"type": "transferConfirm", "host": _transfer_host,
+			"port": _transfer_port})
+		return
+	_start_gate(_transfer_host, _transfer_port)
+
+
+func _start_gate(p_host: String, p_port: int) -> void:
+	_transfer_host = p_host
+	_transfer_port = p_port
+	_dst_tcp = StreamPeerTCP.new()
+	_dst_in = PackedByteArray()
+	_dst_out = PackedByteArray()
+	if _dst_tcp.connect_to_host(p_host, p_port) != OK:
+		_fail_stay("転送先の世界が見つかりません", "#no-srv")
+		return
+	_transfer_stage = "connecting"
+	_transfer_deadline = Time.get_ticks_msec() / 1000.0 + CONNECT_TIMEOUT
+	_emit({"type": "message", "text": "転送先世界へゲート接続開始..."})
+
+
+func _close_dst() -> void:
+	if _dst_tcp != null:
+		_dst_tcp.disconnect_from_host()
+		_dst_tcp = null
+	_dst_in = PackedByteArray()
+	_dst_out = PackedByteArray()
+
+
+func _cancel_transfer() -> void:
+	_close_dst()
+	_transfer_stage = ""
+	_skipped_lines.clear()
+
+
+func _fail_stay(message: String, src_line: String) -> void:
+	if not message.is_empty():
+		_emit({"type": "message", "text": message})
+	if not src_line.is_empty():
+		_send_queue.append(src_line)
+	_close_dst()
+	_transfer_stage = ""
+	_last_recv_msec = Time.get_ticks_msec()
+
+
+func _fail_trans() -> void:
+	_send_queue.append("#ch-srv-no")
+	_emit({"type": "message", "text": "転送失敗"})
+	_close_dst()
+	_transfer_stage = ""
+	_last_recv_msec = Time.get_ticks_msec()
+	var skipped := _skipped_lines.duplicate()
+	_skipped_lines.clear()
+	for line in skipped:
+		_process_line(line)
+
+
+func _dst_flush() -> void:
+	if _dst_tcp == null or _dst_out.is_empty():
+		return
+	var result := _dst_tcp.put_partial_data(_dst_out)
+	if result[0] != OK:
+		return
+	var sent: int = result[1]
+	_dst_out = _dst_out.slice(sent) if sent < _dst_out.size() \
+		else PackedByteArray()
+
+
+func _dst_read_lines() -> Array:
+	var out: Array = []
+	if _dst_tcp == null:
+		return out
+	var guard := 0
+	while _dst_tcp.get_available_bytes() > 0 and guard < 64:
+		guard += 1
+		var result := _dst_tcp.get_data(_dst_tcp.get_available_bytes())
+		if result[0] != OK:
+			break
+		var chunk: PackedByteArray = result[1]
+		if chunk.is_empty():
+			break
+		_dst_in.append_array(chunk)
+	while true:
+		var nl := _dst_in.find(10)
+		if nl < 0:
+			break
+		var line := _dst_in.slice(0, nl)
+		_dst_in = _dst_in.slice(nl + 1)
+		if not line.is_empty() and line[line.size() - 1] == 13:
+			line = line.slice(0, line.size() - 1)
+		out.append(line)
+	return out
+
+
+func _complete_transfer() -> void:
+	var lines: Array[String] = ["#ch-srv-ok"]
+	map_size = 57
+	lines.append_array(login_lines("", map_size, false))
+	for line in lines:
+		_dst_out.append_array(Cp932.encode(line))
+		_dst_out.append(10)
+	_dst_flush()
+	var old_tcp := _tcp
+	_tcp = _dst_tcp
+	_dst_tcp = null
+	_in = _dst_in
+	_out = _dst_out
+	_dst_in = PackedByteArray()
+	_dst_out = PackedByteArray()
+	host = _transfer_host
+	port = _transfer_port
+	_send_queue.clear()
+	_skipped_lines.clear()
+	_transfer_stage = ""
+	_cells = []
+	_chars = []
+	_in_list = false
+	_in_more = false
+	_abs_pos = null
+	_dz_self = null
+	_chara_clear_pending = true
+	_last_recv_msec = Time.get_ticks_msec()
+	_keepalive_sent = false
+	old_tcp.disconnect_from_host()
+	_emit({"type": "message", "text": "転送完了"})
+	_emit({"type": "transferDone", "host": host, "port": port})
+
+
+func _poll_transfer() -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	match _transfer_stage:
+		"confirm":
+			if now > _transfer_deadline:
+				answer_transfer(false)
+		"connecting":
+			_dst_tcp.poll()
+			var st := _dst_tcp.get_status()
+			if st == StreamPeerTCP.STATUS_CONNECTED:
+				_dst_out.append_array(Cp932.encode("#reserve " + char_id))
+				_dst_out.append(10)
+				_dst_flush()
+				_transfer_stage = "reserve"
+				_transfer_deadline = now + CONNECT_TIMEOUT
+			elif st == StreamPeerTCP.STATUS_ERROR or now > _transfer_deadline:
+				_fail_stay("転送先の世界が見つかりません", "#no-srv")
+		"reserve":
+			if now > _transfer_deadline:
+				_fail_stay("転送準備失敗", "#no-srv")
+				return
+			_dst_tcp.poll()
+			if _dst_tcp.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+				_fail_stay("転送準備失敗", "#no-srv")
+				return
+			_dst_flush()
+			for line in _dst_read_lines():
+				var text := Cp932.decode(line)
+				if text == "#rsv-ok":
+					_skipped_lines.clear()
+					_send_queue.append("#trans %s %d" % [
+						_transfer_host, _transfer_port])
+					_transfer_stage = "trans"
+					_transfer_deadline = now + CONNECT_TIMEOUT
+					return
+				if text == "#rsv-no" or text == "#x":
+					_fail_stay("転送準備失敗", "#no-srv")
+					return
+		"trans":
+			if now > _transfer_deadline:
+				_fail_trans()
+				return
+			var guard := 0
+			while _tcp.get_available_bytes() > 0 and guard < 64:
+				guard += 1
+				var result := _tcp.get_data(_tcp.get_available_bytes())
+				if result[0] != OK:
+					break
+				var chunk: PackedByteArray = result[1]
+				if chunk.is_empty():
+					break
+				_last_recv_msec = Time.get_ticks_msec()
+				_in.append_array(chunk)
+			while true:
+				var nl := _in.find(10)
+				if nl < 0:
+					break
+				var line := _in.slice(0, nl)
+				_in = _in.slice(nl + 1)
+				if not line.is_empty() and line[line.size() - 1] == 13:
+					line = line.slice(0, line.size() - 1)
+				var text := Cp932.decode(line)
+				if text == "#trs-ok":
+					_complete_transfer()
+					return
+				if text == "#trs-no":
+					_fail_trans()
+					return
+				_skipped_lines.append(line)
+
+
+func _parse_disp_magic(text: String) -> Dictionary:
+	# #ex-disp-magic <effect> <fn> <power> <sx> <sy> <seffect><sparam>
+	#                <ex> <ey> <eeffect><eparam>  (hex numbers)
+	var parts := text.split(" ", false)
+	if parts.size() < 10:
+		return {}
+	var nums: Array = []
+	for i in [1, 2, 3, 4, 5, 7, 8]:
+		nums.append(parts[i].hex_to_int())
+	return {"type": "dispMagic", "effect": nums[0], "fn": nums[1],
+		"power": nums[2], "sx": nums[3], "sy": nums[4],
+		"ex": nums[5], "ey": nums[6],
+		"startEffect": parts[6].substr(0, 1),
+		"endEffect": parts[9].substr(0, 1)}
 
 
 func _parse_tod(args: String) -> Dictionary:
