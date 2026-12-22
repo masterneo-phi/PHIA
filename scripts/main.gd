@@ -1,4 +1,6 @@
 extends Node3D
+
+const VERSION := "0.1.0"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -62,6 +64,95 @@ var _pocket_serial := 0
 var _circle_items: Dictionary = {}  # cell index -> top item in the circle
 var _rock_depth: Array = []  # distance into a rock mass per cell
 
+# --- server session (PHIA online mode) ---
+var _net: PhiNet = null
+var _online := false
+var _self_name := ""
+var _mapset := ""
+var _mapset_defines: Dictionary = {}  # slot -> chip sheet name
+var _world_name := ""
+var _area_name := ""
+var _board_sig := ""
+var _actor_nodes: Dictionary = {}  # char key -> {root, cell, dir, gra}
+var _env_node: WorldEnvironment
+var _sun: DirectionalLight3D
+var _fill: DirectionalLight3D
+var _ui_layer: CanvasLayer
+var _log_label: RichTextLabel
+var _status_label: Label
+var _chat_edit: LineEdit
+var _connect_panel: PanelContainer
+var _host_edit: LineEdit
+var _port_edit: LineEdit
+var _id_edit: LineEdit
+var _pass_edit: LineEdit
+var _connect_btn: Button
+var _tod_mode := "off"
+var _tod_sec := 12 * 3600
+var _tod_phase := "day"
+var _auto_connect := {}  # from --connect=host:port --id=... (tests)
+var _test_walk := ""     # from --test-walk=NNES... (tests)
+var _test_chat := ""
+var _test_done := false
+var _frames_online := 0
+var _palette_cache: Dictionary = {}
+var _last_actor_root: Node3D
+var _held_dirs: Array = []       # held movement dirs, press order
+var _held_since_msec := 0
+var _last_repeat_msec := 0
+var _last_step_dir := ""
+var _perf_frames := 0
+var _perf_dt_sum := 0.0
+var _perf_dt_max := 0.0
+var _perf_rebuilds := 0
+var _perf_rebuild_ms_sum := 0.0
+var _perf_rebuild_ms_max := 0.0
+var _perf_rebuild_list: Array = []
+var _perf_steps := 0
+var _test_fast := 0
+var _origin := Vector2i.ZERO     # absolute coords of board cell (0,0)
+var _cell_holders: Dictionary = {}  # abs key -> {holder, sig, wall, water, built_origin}
+var _obj_holders: Dictionary = {}
+var _roof_nodes: Array = []
+var _edge_nodes: Array = []
+var _slab_nodes: Array = []
+var _fast_mode := false
+var _step_times: Array = []
+var _last_step_msec := 0
+var _prev_chip_ids: Array = []
+var _prev_board_w := 0
+var _prev_board_h := 0
+var _chip_mapping_cache: Dictionary = {}
+var _prof: Dictionary = {}       # rebuild section ms sums
+var _fast_forced := -1           # -1 auto, 0 off, 1 on (--fast=)
+var _test_fast_next_msec := 0
+var _test_fast_sent := 0
+var _pending_step_msec := 0
+var _latency_list: Array = []
+var _graphic_cache: Dictionary = {}
+var _candidates_cache: Array = []
+var _mesh_cache: Dictionary = {}
+var _roof_sig := ""
+var _roof_built_origin := Vector2i.ZERO
+var _edge_sig := ""
+var _edge_built_origin := Vector2i.ZERO
+var _roof_panels_cache: Array = []
+var _overlay_nodes: Array = []
+var _overlay_sig := ""
+var _overlay_built_origin := Vector2i.ZERO
+var _sample_overlays: Array = []
+var _no_ui := false
+var _show_menu := false
+var _eagle_active := false
+var _pets: Dictionary = {}        # owner name -> pet entry
+var _fx_nodes: Array = []         # {node, ttl}
+var _menu_panel: PanelContainer = null
+var _tod_anchor_msec := 0
+var _tod_fade_ms := 0
+var _tod_flow: Dictionary = {}
+var _hp_text := ""
+var _cond_text := ""
+
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
@@ -96,13 +187,41 @@ func _ready() -> void:
 			if parts.size() == 2:
 				_focus_cell = Vector2i(int(parts[0]), int(parts[1]))
 				_focus_locked = true
+		elif arg.begins_with("--connect="):
+			var hp := arg.trim_prefix("--connect=").rsplit(":", true, 1)
+			if hp.size() == 2:
+				_auto_connect = {"host": hp[0], "port": int(hp[1])}
+		elif arg.begins_with("--id="):
+			_auto_connect["id"] = arg.trim_prefix("--id=")
+		elif arg.begins_with("--test-walk="):
+			_test_walk = arg.trim_prefix("--test-walk=")
+		elif arg.begins_with("--test-chat="):
+			_test_chat = arg.trim_prefix("--test-chat=")
+		elif arg.begins_with("--test-fast="):
+			_test_fast = int(arg.trim_prefix("--test-fast="))
+		elif arg == "--noui":
+			_no_ui = true
+		elif arg == "--menu":
+			_show_menu = true
+		elif arg.begins_with("--fast="):
+			var fv := arg.trim_prefix("--fast=")
+			_fast_forced = 1 if fv == "on" else (0 if fv == "off" else -1)
 	var sample := _load_json(_map_path)
 	_build_environment(String(sample.get("style", "")))
 	_build_camera()
 	_build_ui()
+	if _no_ui and _ui_layer != null:
+		_ui_layer.visible = false
+	if _show_menu and _menu_panel != null:
+		_menu_panel.visible = true
 	var mapping := _load_json("res://data/chip_parts.json")
 	_build_town(sample, mapping)
-	if _shot_path != "":
+	if not _auto_connect.is_empty() and _auto_connect.has("id"):
+		_host_edit.text = String(_auto_connect.get("host", "127.0.0.1"))
+		_port_edit.text = str(int(_auto_connect.get("port", 20017)))
+		_id_edit.text = String(_auto_connect.get("id", ""))
+		_on_connect_pressed()
+	if _shot_path != "" and _auto_connect.is_empty():
 		await get_tree().process_frame
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
@@ -114,6 +233,25 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
+	if _online:
+		_perf_frames += 1
+		_perf_dt_sum += delta
+		_perf_dt_max = maxf(_perf_dt_max, delta)
+		_poll_held_repeat()
+		_update_fast_mode()
+	if _net != null:
+		_net.poll()
+		if _online:
+			_frames_online += 1
+			_run_test_walk()
+	_apply_tod(delta)
+	_update_pets(delta)
+	_update_fx(delta)
+	for key in _actor_nodes:
+		var entry: Dictionary = _actor_nodes[key]
+		var root := entry["root"] as Node3D
+		if is_instance_valid(root):
+			root.position = root.position.lerp(entry["pos"], minf(1.0, delta * 8.0))
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
 	_focus = _focus.lerp(_focus_target, minf(1.0, delta * 5.0))
@@ -139,6 +277,11 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _chat_edit != null and _chat_edit.has_focus():
+		return
+	if _host_edit != null and (_host_edit.has_focus() or _port_edit.has_focus()
+			or _id_edit.has_focus() or _pass_edit.has_focus()):
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -151,8 +294,19 @@ func _unhandled_input(event: InputEvent) -> void:
 		var mm := event as InputEventMouseMotion
 		_yaw_target -= mm.relative.x * 0.35
 		_pitch = clampf(_pitch + mm.relative.y * 0.2, 15.0, 80.0)
+	elif event is InputEventKey and not event.pressed:
+		var rk := event as InputEventKey
+		var rdir := _key_dir(rk.keycode)
+		if rdir != "":
+			_held_dirs.erase(rdir)
+			_held_since_msec = Time.get_ticks_msec()
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var k := event as InputEventKey
+		var pdir := _key_dir(k.keycode)
+		if pdir != "" and not (pdir in _held_dirs):
+			_held_dirs.append(pdir)
+			_held_since_msec = Time.get_ticks_msec()
+			_last_repeat_msec = 0
 		match k.keycode:
 			KEY_Q, KEY_LEFT, KEY_A:
 				_yaw_target += 45.0
@@ -178,6 +332,30 @@ func _unhandled_input(event: InputEvent) -> void:
 				_move_player(-1, 0, "W")
 			KEY_L:
 				_move_player(1, 0, "E")
+			KEY_UP:
+				if _online:
+					_move_player(0, -1, "N")
+			KEY_DOWN:
+				if _online:
+					_move_player(0, 1, "S")
+			KEY_LEFT:
+				if _online:
+					_move_player(-1, 0, "W")
+			KEY_RIGHT:
+				if _online:
+					_move_player(1, 0, "E")
+			KEY_ENTER, KEY_KP_ENTER:
+				if _online and _chat_edit != null:
+					_chat_edit.grab_focus()
+			KEY_M:
+				if _menu_panel != null:
+					_menu_panel.visible = not _menu_panel.visible
+			KEY_V:
+				# Eagle eye: cast the spell; the wide board arrives
+				# as an eagle frame and is drawn overhead in 3D.
+				if _online and _net != null:
+					_net.send_line("cast")
+					_net.send_line("eagle eye")
 			KEY_C:
 				# eaves (default, no roof) -> auto -> cutaway -> always
 				_roof_mode = {"eaves": "auto", "auto": "cutaway",
@@ -188,6 +366,9 @@ func _unhandled_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- setup
 
 func _build_environment(style: String = "") -> void:
+	for old in [_env_node, _sun, _fill]:
+		if old != null and is_instance_valid(old):
+			old.queue_free()
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
@@ -208,6 +389,7 @@ func _build_environment(style: String = "") -> void:
 	env.fog_light_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.42, 0.60, 0.80)
 	env.fog_density = 0.004
 	we.environment = env
+	_env_node = we
 	add_child(we)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52.0, -38.0, 0.0)
@@ -215,6 +397,7 @@ func _build_environment(style: String = "") -> void:
 	sun.shadow_blur = 1.6
 	sun.light_color = Color(1.0, 0.96, 0.88)
 	sun.shadow_enabled = true
+	_sun = sun
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 60.0
 	add_child(sun)
@@ -226,6 +409,7 @@ func _build_environment(style: String = "") -> void:
 	fill.light_energy = 0.30
 	fill.light_color = Color(0.82, 0.90, 1.0)
 	fill.shadow_enabled = false
+	_fill = fill
 	add_child(fill)
 
 
@@ -252,19 +436,122 @@ func _update_camera() -> void:
 
 
 func _build_ui() -> void:
-	var layer := CanvasLayer.new()
-	add_child(layer)
+	_ui_layer = CanvasLayer.new()
+	add_child(_ui_layer)
 	var label := Label.new()
-	# Minimal UI by design: fixed 3D display, no menus, camera help only.
-	label.text = "drag: orbit / wheel: zoom / Q,E: turn / W,S: pitch / IJKL: move / C: eaves/roof / R: reset"
+	# Minimal UI by design: fixed 3D display, no menus. Camera help,
+	# a small connect panel, a log strip and one chat line.
+	label.text = "drag: orbit / wheel: zoom / Q,E: turn / W,S: pitch / IJKL,arrows: move / Enter: chat / C: eaves/roof / R: reset"
 	label.position = Vector2(16, 12)
 	var settings := LabelSettings.new()
-	settings.font_size = 20
+	settings.font_size = 18
 	settings.font_color = Color.WHITE
 	settings.outline_size = 6
 	settings.outline_color = Color(0.1, 0.12, 0.18, 0.85)
 	label.label_settings = settings
-	layer.add_child(label)
+	_ui_layer.add_child(label)
+	_status_label = Label.new()
+	_status_label.label_settings = settings
+	_status_label.text = "PHIA v" + VERSION + " offline (sample town)"
+	var status_band := UiStyle.title_band(_status_label)
+	status_band.position = Vector2(16, 40)
+	_ui_layer.add_child(status_band)
+	# Log strip (chat / messages / lists), bottom-left.
+	_log_label = RichTextLabel.new()
+	_log_label.position = Vector2(16, 470)
+	_log_label.size = Vector2(620, 250)
+	_log_label.bbcode_enabled = false
+	_log_label.scroll_following = true
+	_log_label.add_theme_font_size_override("normal_font_size", 16)
+	_log_label.add_theme_color_override("default_color", Color(1, 1, 1, 0.95))
+	var log_bg := UiStyle.window_plate_stylebox()
+	log_bg.content_margin_left = 10
+	log_bg.content_margin_right = 10
+	log_bg.content_margin_top = 6
+	log_bg.content_margin_bottom = 6
+	_log_label.add_theme_stylebox_override("normal", log_bg)
+	_ui_layer.add_child(_log_label)
+	_chat_edit = LineEdit.new()
+	_chat_edit.position = Vector2(16, 728)
+	_chat_edit.size = Vector2(620, 34)
+	_chat_edit.placeholder_text = "chat / command (Enter to send)"
+	_chat_edit.text_submitted.connect(_on_chat_submitted)
+	_ui_layer.add_child(_chat_edit)
+	_build_connect_panel()
+	_build_menu_panel()
+
+
+func _build_connect_panel() -> void:
+	_connect_panel = PanelContainer.new()
+	_connect_panel.position = Vector2(880, 56)
+	_connect_panel.size = Vector2(360, 0)
+	var bg := UiStyle.window_plate_stylebox()
+	bg.content_margin_left = 18
+	bg.content_margin_right = 18
+	bg.content_margin_top = 14
+	bg.content_margin_bottom = 14
+	_connect_panel.add_theme_stylebox_override("panel", bg)
+	_ui_layer.add_child(_connect_panel)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	_connect_panel.add_child(vb)
+	var logo := TextureRect.new()
+	var logo_path := "res://assets/title_logo.png"
+	if ResourceLoader.exists(logo_path):
+		logo.texture = load(logo_path)
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	logo.custom_minimum_size = Vector2(324, 110)
+	vb.add_child(logo)
+	_host_edit = _field(vb, "接続先ホスト", "127.0.0.1")
+	_port_edit = _field(vb, "ポート", "20017")
+	_id_edit = _field(vb, "ID", "guest")
+	_pass_edit = _field(vb, "パスワード（ID末尾に含まれる場合は空欄）", "")
+	_pass_edit.secret = true
+	_connect_btn = Button.new()
+	UiStyle.apply_metal_button(_connect_btn)
+	_connect_btn.text = "接続"
+	_connect_btn.pressed.connect(_on_connect_pressed)
+	vb.add_child(_connect_btn)
+	var note := Label.new()
+	note.text = "PHIのIDはパスワード込みで発行されます。\n分けて入力する場合だけパスワード欄へ。"
+	note.add_theme_font_size_override("font_size", 13)
+	note.add_theme_color_override("font_color", Color(0.85, 0.88, 0.95))
+	vb.add_child(note)
+
+
+func _field(parent: Container, caption: String, initial: String) -> LineEdit:
+	var lab := Label.new()
+	lab.text = caption
+	lab.add_theme_font_size_override("font_size", 14)
+	lab.add_theme_color_override("font_color", Color(0.9, 0.92, 1.0))
+	parent.add_child(lab)
+	var edit := LineEdit.new()
+	edit.text = initial
+	parent.add_child(edit)
+	return edit
+
+
+func _log(text: String) -> void:
+	if _log_label == null:
+		return
+	# Strip /**/ speech tags and simple color tags for display.
+	var t := text
+	# Strip /*...*/ markup (color=, /**/ speech tags): the log is
+	# plain text, so showing the tags would be noise.
+	var re := RegEx.new()
+	re.compile("/\\*[^*]*\\*/")
+	t = re.sub(t, "", true)
+	_log_label.append_text(t + "\n")
+	print("PHIA log: ", t)
+
+
+func _on_chat_submitted(text: String) -> void:
+	_chat_edit.clear()
+	_chat_edit.release_focus()
+	if _online and _net != null and not text.strip_edges().is_empty():
+		_net.send_line(text)
+		_log("> " + text)
 
 
 func _load_json(path: String) -> Dictionary:
@@ -278,7 +565,7 @@ func _load_json(path: String) -> Dictionary:
 
 # ---------------------------------------------------------------- town
 
-func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
+func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 	_map_w = int(sample.get("width", 0))
 	_map_h = int(sample.get("height", 0))
 	var cells: Array = sample.get("cells", [])
@@ -305,6 +592,7 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	# "item"). As in the original, what shows in an open circle is
 	# the item on top of the pile, i.e. items[0]; a circle with no
 	# entry (or an empty list) is an empty chest.
+	_sample_overlays = sample.get("overlays", [])
 	_circle_items.clear()
 	for entry_v in sample.get("circle_items", []):
 		var entry: Dictionary = entry_v
@@ -324,8 +612,13 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 		_chip_id_grid.append(int(cells[i]))
 		_ground_h.append(0.0)
 	_compute_terrain_heights()
+	var heights: Array = sample.get("heights", [])
+	for i in mini(heights.size(), _terrain_h.size()):
+		# Server height steps (height=1): 1 step = 8px in 2D.
+		_terrain_h[i] = float(_terrain_h[i]) + float(int(heights[i])) * 0.16
 	_compute_rock_depth()
-	_roof_config = _load_json("res://data/roof_parts.json")
+	if _roof_config.is_empty():
+		_roof_config = _load_json("res://data/roof_parts.json")
 	if _focus_cell.x >= 0:
 		_focus = _cell_pos(_focus_cell.x, _focus_cell.y) + Vector3(0, 0.55, 0)
 		_focus_target = _focus
@@ -340,6 +633,12 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 		for x in _map_w:
 			if _part_at(x, y) == "tree" and _near_part(x, y, "stone_floor"):
 				_ground_h[y * _map_w + x] = 0.45
+	# (slab + cells are built by the caller: full build offline,
+	# diff build online)
+
+
+func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
+	_setup_board(sample, mapping)
 	# Diorama base slab.
 	var slab_col := Color(0.16, 0.15, 0.17) if _map_style == "dungeon" else Color(0.36, 0.30, 0.22)
 	var rim_col := Color(0.22, 0.21, 0.24) if _map_style == "dungeon" else _pal_ground(Color(0.30, 0.52, 0.26))
@@ -351,6 +650,7 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 		for x in _map_w:
 			_build_cell(x, y, _chip_opts_grid[y * _map_w + x])
 	_build_roofs()
+	_build_overlays(_sample_overlays)
 	_build_objects(sample)
 	var player_name := String(sample.get("player", "Neo"))
 	for actor_v in sample.get("actors", []):
@@ -430,8 +730,8 @@ func _compute_terrain_heights() -> void:
 			if amp <= 0.0 or not (part in NATURAL_PARTS):
 				_terrain_h.append(0.0)
 				continue
-			var fx := float(x)
-			var fy := float(y)
+			var fx := float(x + _origin.x)
+			var fy := float(y + _origin.y)
 			var wave := 0.55 * sin(fx * 0.32 + 1.7) * cos(fy * 0.27 - 0.6) \
 				+ 0.30 * sin(fx * 0.13 - fy * 0.19 + 4.0) \
 				+ 0.15 * sin((fx + fy) * 0.51)
@@ -778,6 +1078,22 @@ func _player_building() -> int:
 
 
 func _move_player(dx: int, dy: int, dir: String) -> void:
+	if _online and _net != null:
+		_player_dir = dir
+		if _player_root != null and is_instance_valid(_player_root):
+			_player_root.rotation_degrees.y = \
+				{"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(dir, 0.0)
+		_net.send_line("go " + dir)
+		_perf_steps += 1
+		_last_step_dir = dir
+		_last_step_msec = Time.get_ticks_msec()
+		_step_times.append(_last_step_msec)
+		if _pending_step_msec == 0:
+			_pending_step_msec = _last_step_msec
+		while _step_times.size() > 0 and _last_step_msec - int(_step_times[0]) > 1000:
+			_step_times.pop_front()
+		print("PHIA online: go ", dir)
+		return
 	if _player_root == null or _player_cell.x < 0:
 		return
 	_player_dir = dir
@@ -914,7 +1230,7 @@ func _cell_pos(x: int, y: int) -> Vector3:
 
 
 func _hash2(x: int, y: int, salt: int) -> int:
-	var h := (x * 73856093) ^ (y * 19349663) ^ (salt * 83492791)
+	var h := ((x + _origin.x) * 73856093) ^ ((y + _origin.y) * 19349663) ^ (salt * 83492791)
 	return absi(h)
 
 
@@ -923,8 +1239,8 @@ func _vary(color: Color, x: int, y: int, amount: float) -> Color:
 	# cells get nearly the same factor, so large ground / wall areas
 	# drift in tone instead of stepping at every cell boundary
 	# (per-cell hash variation read as tile seams / Minecraft blocks).
-	var fx := float(x)
-	var fy := float(y)
+	var fx := float(x + _origin.x)
+	var fy := float(y + _origin.y)
 	var wave := sin(fx * 0.53 + fy * 0.31) * 0.6 \
 		+ sin(fy * 0.47 - fx * 0.23 + 1.7) * 0.4
 	var f := 1.0 + wave * amount
@@ -1430,6 +1746,14 @@ func _circle_item(holder: Node3D, item: Dictionary) -> void:
 			shaft.rotation_degrees.z = 68
 			_sphere(holder, Vector3(0.34, 0.72, 0), 0.07,
 				Color(0.55, 0.80, 0.95) if kind == "staff" else gold)
+		"sack":
+			# Tied sack (Items.bmp sprite 7): nuts / food / misc.
+			_sphere(holder, Vector3(0, 0.52, 0), 0.20,
+				Color(0.72, 0.56, 0.36), Vector3(1, 0.95, 1))
+			_cylinder(holder, Vector3(0, 0.72, 0), 0.07, 0.10,
+				Color(0.55, 0.40, 0.24))
+			_sphere(holder, Vector3(0.05, 0.79, 0), 0.07,
+				Color(0.62, 0.46, 0.28), Vector3(1.2, 0.7, 1))
 		"ring":
 			_sphere(holder, Vector3(0, 0.52, 0), 0.13, gold, Vector3(1, 1, 0.4))
 			_sphere(holder, Vector3(0, 0.64, 0.03), 0.055,
@@ -2457,7 +2781,8 @@ var _object_table: Dictionary = {}
 
 
 func _build_objects(sample: Dictionary) -> void:
-	_object_table = _load_json("res://data/object_parts.json")
+	if _object_table.is_empty():
+		_object_table = _load_json("res://data/object_parts.json")
 	for obj_v in sample.get("objects", []):
 		_build_object(obj_v)
 
@@ -2848,6 +3173,7 @@ func _build_actor(actor: Dictionary, is_player: bool = false) -> void:
 	var base := 0.12 if _part_at(x, y) == "bridge" \
 		else maxf(_terrain_h_at(x, y), 0.0)
 	var root := Node3D.new()
+	_last_actor_root = root
 	root.position = p + Vector3(0, base, 0)
 	var dir := String(actor.get("dir", "S"))
 	root.rotation_degrees.y = {"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(dir, 0.0)
@@ -2924,6 +3250,8 @@ const KEY_COLOR := Color(0.0, 128.0 / 255.0, 128.0 / 255.0)
 
 
 func _graphics_candidates() -> Array:
+	if not _candidates_cache.is_empty():
+		return _candidates_cache
 	var dirs: Array = []
 	if _graphics_dir != "":
 		dirs.append(_graphics_dir)
@@ -2942,14 +3270,23 @@ func _graphics_candidates() -> Array:
 		var da := DirAccess.open(root)
 		if da != null:
 			for sub in da.get_directories():
-				if sub.begins_with("chara"):
+				if sub.begins_with("chara") or sub.begins_with("chip"):
 					dirs.append(root.path_join(sub))
+	_candidates_cache = dirs
 	return dirs
 
 
 func _find_graphic(name: String) -> String:
 	if name == "":
 		return ""
+	if _graphic_cache.has(name):
+		return String(_graphic_cache[name])
+	var found := _find_graphic_uncached(name)
+	_graphic_cache[name] = found
+	return found
+
+
+func _find_graphic_uncached(name: String) -> String:
 	for dir_v in _graphics_candidates():
 		var dir := String(dir_v)
 		for file in [name + ".bmp", name + ".BMP"]:
@@ -3572,9 +3909,12 @@ func _mat(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 func _box(parent: Node, pos: Vector3, size: Vector3, color: Color,
 		emission: float = 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mesh := BoxMesh.new()
-	mesh.size = size
-	mi.mesh = mesh
+	var mkey := "box|%.3f,%.3f,%.3f" % [size.x, size.y, size.z]
+	if not _mesh_cache.has(mkey):
+		var mesh := BoxMesh.new()
+		mesh.size = size
+		_mesh_cache[mkey] = mesh
+	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
 	mi.material_override = _mat(color, emission)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
@@ -3585,12 +3925,15 @@ func _box(parent: Node, pos: Vector3, size: Vector3, color: Color,
 func _cylinder(parent: Node, pos: Vector3, radius: float, height: float,
 		color: Color) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mesh := CylinderMesh.new()
-	mesh.top_radius = radius
-	mesh.bottom_radius = radius
-	mesh.height = height
-	mesh.radial_segments = 14
-	mi.mesh = mesh
+	var mkey := "cyl|%.3f,%.3f" % [radius, height]
+	if not _mesh_cache.has(mkey):
+		var mesh := CylinderMesh.new()
+		mesh.top_radius = radius
+		mesh.bottom_radius = radius
+		mesh.height = height
+		mesh.radial_segments = 14
+		_mesh_cache[mkey] = mesh
+	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
 	mi.material_override = _mat(color)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
@@ -3601,12 +3944,15 @@ func _cylinder(parent: Node, pos: Vector3, radius: float, height: float,
 func _cone(parent: Node, pos: Vector3, radius: float, height: float,
 		color: Color) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mesh := CylinderMesh.new()
-	mesh.top_radius = 0.0
-	mesh.bottom_radius = radius
-	mesh.height = height
-	mesh.radial_segments = 10
-	mi.mesh = mesh
+	var mkey := "cone|%.3f,%.3f" % [radius, height]
+	if not _mesh_cache.has(mkey):
+		var mesh := CylinderMesh.new()
+		mesh.top_radius = 0.0
+		mesh.bottom_radius = radius
+		mesh.height = height
+		mesh.radial_segments = 10
+		_mesh_cache[mkey] = mesh
+	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
 	mi.material_override = _mat(color)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
@@ -3617,15 +3963,1316 @@ func _cone(parent: Node, pos: Vector3, radius: float, height: float,
 func _sphere(parent: Node, pos: Vector3, radius: float, color: Color,
 		scale_v: Vector3 = Vector3.ONE, emission: float = 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mesh := SphereMesh.new()
-	mesh.radius = radius
-	mesh.height = radius * 2.0
-	mesh.radial_segments = 14
-	mesh.rings = 8
-	mi.mesh = mesh
+	var mkey := "sph|%.3f" % radius
+	if not _mesh_cache.has(mkey):
+		var mesh := SphereMesh.new()
+		mesh.radius = radius
+		mesh.height = radius * 2.0
+		mesh.radial_segments = 14
+		mesh.rings = 8
+		_mesh_cache[mkey] = mesh
+	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
 	mi.scale = scale_v
 	mi.material_override = _mat(color, emission)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 	return mi
+
+
+# ------------------------------------------------------------- online mode
+## Server connection (2026-12-22): same protocol as NeoPHI/Philly.
+## The map frame (chip byte + attr per cell, objects/characters as
+## O rows) is converted into the same board shape the sample town
+## uses, so all terrain/object/character parts are shared. The
+## board is rebuilt only when its signature changes; characters
+## are updated in place and glide between cells.
+
+const _BYTE_TO_CHIP_ID := {
+	0x20: 0, 0x6F: 1, 0x23: 2, 0x48: 3, 0x7C: 4, 0x3D: 5, 0x5B: 6,
+	0x7B: 7, 0x49: 10, 0x54: 13, 0x40: 14, 0x5F: 15, 0x3A: 17,
+	0x2B: 18, 0x78: 19, 0x25: 20, 0x73: 21, 0x2F: 22, 0x3E: 27,
+	0x3C: 27, 0x3F: 25,
+}
+# Chip sheet index per terrain byte (wphi/NeoPHI table), for palette
+# sampling from a runtime chip BMP. Secret doors / barriers / deep
+# water never reach the client as distinct bytes (server dd_char
+# collapses them), so indistinguishability holds by construction.
+
+
+func _on_connect_pressed() -> void:
+	if _online or (_net != null and _net.is_open()):
+		if _net != null:
+			_net.disconnect_graceful()
+		return
+	var host := _host_edit.text.strip_edges()
+	var port := int(_port_edit.text.strip_edges())
+	var uid := _id_edit.text.strip_edges()
+	var password := _pass_edit.text.strip_edges()
+	if password != "":
+		uid += password
+	if host == "" or port <= 0 or uid == "":
+		_log("接続先・ポート・IDを入力してください")
+		return
+	_net = PhiNet.new()
+	_net.map_size = 121
+	_net.event_received.connect(_on_net_event)
+	_net.session_error.connect(func(msg: String) -> void: _log(msg))
+	_net.session_closed.connect(_on_net_closed)
+	_status_label.text = "connecting %s:%d ..." % [host, port]
+	_connect_btn.text = "切断"
+	_log("接続中 %s:%d (ID %s)" % [host, port, _id_edit.text.strip_edges()])
+	_net.connect_to(host, port, uid)
+
+
+func _on_net_closed() -> void:
+	_online = false
+	_connect_btn.text = "接続"
+	_status_label.text = "offline"
+	_log("切断しました")
+	if _test_walk != "" and not _test_done:
+		_test_done = true
+		print("PHIA test: closed before walk finished")
+		get_tree().quit()
+
+
+func _on_net_event(event: Dictionary) -> void:
+	match String(event.get("type", "")):
+		"notice":
+			if event.has("name"):
+				_self_name = String(event["name"]).strip_edges()
+				if not _online:
+					# First login: drop the offline sample town so
+					# only the received board is drawn.
+					_clear_world()
+					_cell_holders.clear()
+					_obj_holders.clear()
+					_roof_nodes.clear()
+					_edge_nodes.clear()
+					_slab_nodes.clear()
+					_origin = Vector2i.ZERO
+					_prev_chip_ids.clear()
+					_board_sig = ""
+				_online = true
+				_connect_panel.visible = false
+				_status_label.text = "%s @ %s" % [_self_name, _world_name]
+				_log("ログイン: " + _self_name)
+				print("PHIA online: login ", _self_name)
+			if event.has("mapset"):
+				_mapset = String(event["mapset"])
+				_board_sig = ""
+			if event.has("mapsetDefine"):
+				var def: Array = event["mapsetDefine"]
+				_mapset_defines[int(def[0])] = String(def[1])
+				_board_sig = ""
+			if event.has("world"):
+				_world_name = String(event["world"])
+			if event.has("area"):
+				_area_name = String(event["area"])
+				_status_label.text = "%s @ %s / %s" % [
+					_self_name, _world_name, _area_name]
+		"map":
+			_apply_map(event)
+		"message":
+			_log(String(event.get("text", "")))
+			_combat_fx_from_log(String(event.get("text", "")))
+		"list":
+			var lines: Array = event.get("lines", [])
+			for line_v in lines:
+				_log(String(line_v))
+		"fx":
+			if String(event.get("kind", "")) == "tod":
+				_tod_mode = String(event.get("mode", "off"))
+				_tod_sec = int(event.get("sec", _tod_sec))
+				_tod_phase = String(event.get("phase", _tod_phase))
+				_tod_anchor_msec = Time.get_ticks_msec()
+				_tod_fade_ms = int(event.get("fade_ms", 0))
+				_tod_flow = event.duplicate() if _tod_mode == "flow" else {}
+		"eagleEye":
+			_apply_eagle(event)
+		"pet":
+			_apply_pet(event)
+		"status":
+			_apply_status(String(event.get("text", "")))
+		"cond":
+			_cond_text = String(event.get("text", ""))
+		"mapSizeReply":
+			print("PHIA online: map size reply ", event.get("size"))
+
+
+func _mapset_style(sheet: String) -> Dictionary:
+	# Mapset sheet name -> board style + chip_parts mapset key.
+	# The sheet design is followed per mapset (2026-12-22 rule):
+	# palette sampling and per-sheet variants key off the sheet.
+	var low := sheet.to_lower()
+	# Pinned classification for sheets in real use whose names do
+	# not carry the keyword (inventory 2026-12-22).
+	var pinned: Dictionary = {
+		"cemetery": "dungeon", "ruin": "dungeon", "kb_ruin": "dungeon",
+		"volcano": "dungeon", "primordial": "dungeon",
+		"nature": "field", "autumn": "field", "vivid": "field",
+		"sakura_m": "field", "field": "field",
+		"mansion": "town", "library_m": "town", "modern": "town",
+		"residence": "town", "saloon": "town", "townmap": "town",
+		"town_night": "town", "town_gray": "town", "basic": "town",
+		"default": "town", "base": "town", "stairs_heaven": "town",
+		"2syoku": "town",
+	}
+	if pinned.has(low):
+		var st := String(pinned[low])
+		return {"style": st, "mapset": {"town": "RealTown",
+			"dungeon": "RealDungeon", "field": "RealField"}[st]}
+	if "snow" in low:
+		return {"style": "field", "mapset": "RealFieldSnow"}
+	if "desert" in low or "sand" in low:
+		return {"style": "field", "mapset": "RealFieldSand"}
+	if "field" in low:
+		return {"style": "field", "mapset": "RealField"}
+	for key in ["dun", "cave", "galley", "prison", "graveyard",
+			"gloomy", "darkness", "castle", "primordial", "abyss"]:
+		if key in low:
+			return {"style": "dungeon", "mapset": "RealDungeon"}
+	return {"style": "town", "mapset": "RealTown"}
+
+
+func _sample_palette(sheet: String) -> Dictionary:
+	# Representative colours from the runtime chip BMP, when the
+	# user's graphics folder has it. The BMP is read, never bundled
+	# or pasted; only colours are extracted (same as convert_crop).
+	if sheet == "":
+		return {}
+	if _palette_cache.has(sheet):
+		return _palette_cache[sheet]
+	var pal := {}
+	var path := _find_graphic(sheet)
+	if path != "":
+		var img := Image.new()
+		if img.load(path) == OK and img.get_width() >= 1024:
+			var chip_index := {0: 0, 17: 1, 18: 2, 13: 3, 15: 4, 1: 5,
+				14: 6, 2: 7, 3: 8, 10: 9, 5: 10, 6: 11, 7: 12, 4: 13,
+				19: 14, 20: 15, 22: 16, 27: 17, 25: 31, 21: 0}
+			for cid in chip_index:
+				var idx: int = chip_index[cid]
+				var cx := (idx % 16) * 32
+				var cy := (idx / 16) * 48
+				var px: Array = []
+				for yy in range(cy, cy + 48, 2):
+					for xx in range(cx, cx + 32, 2):
+						if img.get_pixel(xx + 512, yy).r > 0.5:
+							px.append(img.get_pixel(xx, yy))
+				if px.is_empty():
+					continue
+				px.sort_custom(func(a: Color, b: Color) -> bool:
+					return a.get_luminance() < b.get_luminance())
+				var pick := func(frac: float) -> Array:
+					var c: Color = px[clampi(int(px.size() * frac), 0, px.size() - 1)]
+					return [c.r, c.g, c.b]
+				pal[str(cid)] = {"base": pick.call(0.5),
+					"dark": pick.call(0.15), "light": pick.call(0.85)}
+			if pal.has("17"):
+				pal["ground"] = pal["17"]
+	_palette_cache[sheet] = pal
+	return pal
+
+
+func _clear_world() -> void:
+	for child in get_children().duplicate():
+		if child == _camera or child == _env_node or child == _sun \
+				or child == _fill or child == _ui_layer:
+			continue
+		(child as Node).free()
+	_water_nodes.clear()
+	_walk_actors.clear()
+	_actor_nodes.clear()
+	_player_root = null
+	_alpha_mats.clear()
+
+
+func _apply_map(event: Dictionary) -> void:
+	if _eagle_active:
+		# Eagle board is isolated and discarded; normal frame
+		# rebuilds from scratch so eagle terrain never persists.
+		_eagle_active = false
+		_clear_board_holders()
+		_board_sig = ""
+		_dist_target = 17.0
+		_pitch = 46.0
+	var w := int(event.get("w", 0))
+	var h := int(event.get("h", 0))
+	var cells: Array = event.get("cells", [])
+	if w <= 0 or h <= 0 or cells.size() < w * h:
+		return
+	# Signature over terrain + objects (not characters): rebuild
+	# the board only when it actually changes.
+	var sig := "%s|%dx%d|" % [_mapset, w, h]
+	var objects: Array = []
+	var actors: Array = []
+	for ch_v in event.get("chars", []):
+		var ch: Dictionary = ch_v
+		if int(ch.get("layer", 12)) == 12:
+			actors.append(ch)
+		else:
+			objects.append(ch)
+	for i in w * h:
+		var cell: Dictionary = cells[i]
+		sig += "%d.%d.%d," % [int(cell.get("chip", 0)),
+			int(cell.get("attr", 0)) & 0x78, int(cell.get("height", 0))]
+	for obj_v in objects:
+		var o: Dictionary = obj_v
+		sig += "|%d,%d,%s,%s" % [int(o.get("x", 0)), int(o.get("y", 0)),
+			String(o.get("gra", "")), String(o.get("dir", ""))]
+	if sig != _board_sig:
+		_board_sig = sig
+		var t0 := Time.get_ticks_usec()
+		_rebuild_board(event, w, h, cells, objects)
+		var ms := float(Time.get_ticks_usec() - t0) / 1000.0
+		_perf_rebuilds += 1
+		_perf_rebuild_ms_sum += ms
+		_perf_rebuild_ms_max = maxf(_perf_rebuild_ms_max, ms)
+		_perf_rebuild_list.append(ms)
+		if _pending_step_msec > 0:
+			_latency_list.append(float(Time.get_ticks_msec() - _pending_step_msec))
+			_pending_step_msec = 0
+	_update_actors(event, actors)
+	# Camera follows the self cell (board centre, or dz selfCell).
+	if _player_cell.x >= 0:
+		_focus_target = _cell_pos(_player_cell.x, _player_cell.y) \
+			+ Vector3(0, 0.55, 0)
+		if _dist_target > 20.0:
+			_dist_target = 17.0
+
+
+func _capture_into(holder: Node3D, before_count: int) -> void:
+	# Move nodes added to self since child count `before_count`
+	# under holder (new children append at the end), keeping their
+	# local transforms (holder starts at the origin).
+	var fresh: Array = []
+	for i in range(before_count, get_child_count()):
+		var child := get_child(i)
+		if child != holder:
+			fresh.append(child)
+	for child in fresh:
+		remove_child(child)
+		holder.add_child(child)
+
+
+func _prof_add(key: String, t0: int) -> int:
+	var now := Time.get_ticks_usec()
+	_prof[key] = float(_prof.get(key, 0.0)) + float(now - t0) / 1000.0
+	return now
+
+
+func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
+		objects: Array) -> void:
+	# Diff build: cells/objects are keyed by absolute coordinates
+	# and reused while their signature (own chip + neighbours, for
+	# walls/fences/grooves) is unchanged. One step east therefore
+	# builds only the new column instead of the whole 11x11 board,
+	# which is what makes the 60ms held-key repeat pace reachable.
+	var _pt := Time.get_ticks_usec()
+	var sheet := _mapset
+	var cls := _mapset_style(sheet)
+	var self_cell := Vector2i(w / 2, h / 2)
+	if event.has("selfCell"):
+		var sc: Dictionary = event["selfCell"]
+		self_cell = Vector2i(int(sc.get("x", self_cell.x)),
+			int(sc.get("y", self_cell.y)))
+	if event.has("pos"):
+		var pos: Dictionary = event["pos"]
+		_origin = Vector2i(int(pos.get("x", 0)), int(pos.get("y", 0))) - self_cell
+	var chip_ids: Array = []
+	var heights: Array = []
+	var circle_items: Array = []
+	var edges: Array = []
+	var overlays: Array = []  # {x,y,kind...} floor items + signboards
+	for i in w * h:
+		var cell: Dictionary = cells[i]
+		var byte := int(cell.get("chip", 0x20))
+		chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 25)))
+		heights.append(int(cell.get("height", 0)))
+		var attr := int(cell.get("attr", 0))
+		# Item sprite number (attr & 0x70)>>4, Items.bmp order
+		# viewed 2026-12-22: 1 coins, 2 sword, 3 armor,
+		# 4 accessory, 5 blue gem, 6 pink gem, 7 tied sack.
+		var item_no := (attr & 0x70) >> 4
+		var item_kind: String = {1: "coin", 2: "sword", 3: "armor",
+			4: "ring", 5: "gem", 6: "gem", 7: "sack"}.get(item_no, "")
+		if byte in [0x78, 0x25] and item_no != 0:
+			var it := {"name": "", "kind": item_kind}
+			if item_no == 5:
+				it["color"] = "#3a7bd5"
+			elif item_no == 6:
+				it["color"] = "#d55a7b"
+			circle_items.append({"x": i % w, "y": i / w, "items": [it]})
+		elif item_no != 0:
+			overlays.append({"x": i % w, "y": i / w, "type": "item",
+				"kind": item_kind, "no": item_no})
+		if (attr & 0x08) != 0:
+			# Board overlay (NeoPHI attr 0x08): soft chip 18 =
+			# signpost with plaque, hard chip 20 = wall plaque
+			# for @#H=[{|% cells. Both viewed in Default.bmp.
+			overlays.append({"x": i % w, "y": i / w, "type": "board",
+				"hard": byte in [0x40, 0x23, 0x48, 0x3D, 0x5B, 0x7B,
+					0x7C, 0x25]})
+		if int(cell.get("edge_r", 0)) != 0 or int(cell.get("edge_d", 0)) != 0:
+			edges.append({"x": i % w, "y": i / w,
+				"r": int(cell.get("edge_r", 0)),
+				"d": int(cell.get("edge_d", 0))})
+	if not event.has("pos") and _prev_chip_ids.size() == w * h and _prev_board_w == w and _prev_board_h == h:
+		# No absolute position from this server: infer the scroll
+		# from board overlap (best-matching shift in -2..2).
+		var best := Vector2i.ZERO
+		var best_score := -1
+		for dy in range(-2, 3):
+			for dx in range(-2, 3):
+				var score := 0
+				var total := 0
+				for y in h:
+					for x in w:
+						var px := x + dx
+						var py := y + dy
+						if px < 0 or py < 0 or px >= w or py >= h:
+							continue
+						total += 1
+						if int(chip_ids[y * w + x]) == int(_prev_chip_ids[py * w + px]):
+							score += 1
+				if total > 0 and score * 100 / total > best_score:
+					best_score = score * 100 / total
+					best = Vector2i(dx, dy)
+		if best_score >= 70:
+			_origin += best
+	var board := {
+		"mapset": cls["mapset"], "width": w, "height": h,
+		"cells": chip_ids, "objects": [], "actors": [],
+		"player": _self_name, "style": cls["style"],
+		"chip_sheet": sheet + ".bmp" if sheet != "" else "",
+		"palette": _sample_palette(sheet),
+		"circle_items": circle_items, "heights": heights,
+	}
+	if _env_node == null or not is_instance_valid(_env_node):
+		_build_environment(String(cls["style"]))
+	if _chip_mapping_cache.is_empty():
+		_chip_mapping_cache = _load_json("res://data/chip_parts.json")
+	_setup_board(board, _chip_mapping_cache)
+	_pt = _prof_add("setup", _pt)
+	# Slab: persistent, resized only when the board size changes.
+	if _slab_nodes.is_empty() or not is_instance_valid(_slab_nodes[0]):
+		_slab_nodes.clear()
+		var slab_col := Color(0.16, 0.15, 0.17) if _map_style == "dungeon" else Color(0.36, 0.30, 0.22)
+		var rim_col := Color(0.22, 0.21, 0.24) if _map_style == "dungeon" else _pal_ground(Color(0.30, 0.52, 0.26))
+		_slab_nodes.append(_box(self, Vector3(0, -0.65, 0),
+			Vector3(w + 1.6, 0.9, h + 1.6), slab_col))
+		_slab_nodes.append(_box(self, Vector3(0, -0.25, 0),
+			Vector3(w + 1.2, 0.14, h + 1.2), rim_col))
+	# Cells diff.
+	var seen_cells := {}
+	_water_nodes.clear()
+	for y in h:
+		for x in w:
+			var abs_key := "%d,%d" % [_origin.x + x, _origin.y + y]
+			seen_cells[abs_key] = true
+			var sig := _cell_sig(chip_ids, w, h, x, y, heights, sheet)
+			var entry: Dictionary = _cell_holders.get(abs_key, {})
+			if not entry.is_empty() and String(entry.get("sig", "")) == sig \
+					and is_instance_valid(entry.get("holder")):
+				var holder := entry["holder"] as Node3D
+				var built: Vector2i = entry["built_origin"]
+				holder.position = Vector3(float(built.x - _origin.x), 0,
+					float(built.y - _origin.y))
+				if entry.get("wall") != null and is_instance_valid(entry["wall"]):
+					var bid: int = _cell_building[y * w + x]
+					if bid >= 0:
+						(_buildings[bid]["wall_nodes"] as Dictionary)[y * w + x] = entry["wall"]
+				for wn in entry.get("water", []):
+					if is_instance_valid(wn):
+						_water_nodes.append(wn)
+				continue
+			if not entry.is_empty() and is_instance_valid(entry.get("holder")):
+				(entry["holder"] as Node3D).free()
+			var holder := Node3D.new()
+			add_child(holder)
+			var before := get_child_count()
+			var water_before := _water_nodes.size()
+			_build_cell(x, y, _chip_opts_grid[y * w + x])
+			_capture_into(holder, before)
+			var wall_node: Variant = null
+			var bid2: int = _cell_building[y * w + x]
+			if bid2 >= 0:
+				wall_node = (_buildings[bid2]["wall_nodes"] as Dictionary).get(y * w + x)
+			_cell_holders[abs_key] = {"holder": holder, "sig": sig,
+				"wall": wall_node, "built_origin": _origin,
+				"water": _water_nodes.slice(water_before)}
+	for key in _cell_holders.keys():
+		if not seen_cells.has(key):
+			var entry: Dictionary = _cell_holders[key]
+			if is_instance_valid(entry.get("holder")):
+				(entry["holder"] as Node3D).free()
+			_cell_holders.erase(key)
+	_pt = _prof_add("cells", _pt)
+	# Roofs/eaves: reused while the building layout (absolute wall
+	# cells + roof mode + sheet) is unchanged; only offset shifts.
+	var roof_sig := "%s|%s|" % [sheet, _roof_mode]
+	for b_v in _buildings:
+		var walls: Dictionary = (b_v as Dictionary).get("walls", {})
+		var keys: Array = walls.keys()
+		keys.sort()
+		for idx in keys:
+			roof_sig += "%d,%d;" % [_origin.x + int(idx) % w,
+				_origin.y + int(idx) / w]
+		roof_sig += "|"
+	if roof_sig == _roof_sig and not _roof_nodes.is_empty() \
+			and is_instance_valid(_roof_nodes[0]):
+		var off := Vector3(float(_roof_built_origin.x - _origin.x), 0,
+			float(_roof_built_origin.y - _origin.y))
+		for n in _roof_nodes:
+			if is_instance_valid(n) and (n as Node3D).position != off:
+				(n as Node3D).position = off
+		# _detect_buildings rebuilt _buildings with empty panels;
+		# restore the panel node refs (same layout, same order).
+		for i in mini(_buildings.size(), _roof_panels_cache.size()):
+			(_buildings[i] as Dictionary)["panels"] = _roof_panels_cache[i]
+	else:
+		for n in _roof_nodes:
+			if is_instance_valid(n):
+				(n as Node).free()
+		_roof_nodes.clear()
+		var holder_r := Node3D.new()
+		add_child(holder_r)
+		var before_roof := get_child_count()
+		_build_roofs()
+		_capture_into(holder_r, before_roof)
+		_roof_nodes.append(holder_r)
+		_roof_sig = roof_sig
+		_roof_built_origin = _origin
+		_roof_panels_cache.clear()
+		for b_v in _buildings:
+			_roof_panels_cache.append((b_v as Dictionary).get("panels", []))
+	_pt = _prof_add("roofs", _pt)
+	# Objects diff (absolute key + graphic + direction).
+	var seen_objs := {}
+	if _object_table.is_empty():
+		_object_table = _load_json("res://data/object_parts.json")
+	for obj_v in objects:
+		var o: Dictionary = obj_v
+		var ox := int(o.get("x", 0))
+		var oy := int(o.get("y", 0))
+		var dir_letter := String(o.get("dir", "F"))
+		if String(o.get("gigant", "")) == "*":
+			dir_letter += "D"
+		var key := "%d,%d,%s,%s" % [_origin.x + ox, _origin.y + oy,
+			String(o.get("gra", "")), dir_letter]
+		seen_objs[key] = true
+		var entry: Dictionary = _obj_holders.get(key, {})
+		if not entry.is_empty() and is_instance_valid(entry.get("holder")):
+			var built: Vector2i = entry["built_origin"]
+			(entry["holder"] as Node3D).position = Vector3(
+				float(built.x - _origin.x), 0, float(built.y - _origin.y))
+			continue
+		var holder := Node3D.new()
+		add_child(holder)
+		var before := get_child_count()
+		_build_object({"x": ox, "y": oy,
+			"graphic": String(o.get("gra", "")), "dir": dir_letter,
+			"name": String(o.get("name", ""))})
+		_capture_into(holder, before)
+		_obj_holders[key] = {"holder": holder, "built_origin": _origin}
+	for key in _obj_holders.keys():
+		if not seen_objs.has(key):
+			var entry: Dictionary = _obj_holders[key]
+			if is_instance_valid(entry.get("holder")):
+				(entry["holder"] as Node3D).free()
+			_obj_holders.erase(key)
+	_pt = _prof_add("objects", _pt)
+	# Boundary strips: reused while the absolute edge set is same.
+	var edge_sig := ""
+	for e_v in edges:
+		var e: Dictionary = e_v
+		edge_sig += "%d,%d,%d,%d;" % [_origin.x + int(e["x"]),
+			_origin.y + int(e["y"]), int(e["r"]), int(e["d"])]
+	if edge_sig == _edge_sig and not _edge_nodes.is_empty() \
+			and is_instance_valid(_edge_nodes[0]):
+		var eoff := Vector3(float(_edge_built_origin.x - _origin.x), 0,
+			float(_edge_built_origin.y - _origin.y))
+		for n in _edge_nodes:
+			if is_instance_valid(n):
+				(n as Node3D).position = eoff
+	else:
+		for n in _edge_nodes:
+			if is_instance_valid(n):
+				(n as Node).free()
+		_edge_nodes.clear()
+		var holder_e := Node3D.new()
+		add_child(holder_e)
+		var before_edge := get_child_count()
+		_build_edges(edges)
+		_capture_into(holder_e, before_edge)
+		_edge_nodes.append(holder_e)
+		_edge_sig = edge_sig
+		_edge_built_origin = _origin
+	_build_overlays(overlays)
+	_update_roofs(10.0)
+	_pt = _prof_add("edges", _pt)
+	_prev_chip_ids = chip_ids.duplicate()
+	_prev_board_w = w
+	_prev_board_h = h
+	print("PHIA online: board ", w, "x", h, " mapset=", sheet,
+		" objects=", objects.size(), " origin=", _origin)
+
+
+func _cell_sig(chip_ids: Array, w: int, h: int, x: int, y: int,
+		heights: Array, sheet: String) -> String:
+	var sig := "%s|%d|%d" % [sheet, int(chip_ids[y * w + x]),
+		int(heights[y * w + x])]
+	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+			Vector2i(1, 1), Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1)]:
+		var nx: int = x + d.x
+		var ny: int = y + d.y
+		sig += ",%d" % (int(chip_ids[ny * w + nx])
+			if nx >= 0 and ny >= 0 and nx < w and ny < h else -1)
+	return sig
+
+
+func _build_overlays(overlays: Array) -> void:
+	# Floor items and signboards, reused while the absolute set
+	# is unchanged (same holder-offset trick as edges/roofs).
+	var sig := ""
+	for o_v in overlays:
+		var o: Dictionary = o_v
+		sig += "%d,%d,%s,%s,%s;" % [_origin.x + int(o["x"]),
+			_origin.y + int(o["y"]), String(o["type"]),
+			String(o.get("kind", "")), str(o.get("hard", ""))]
+	if sig == _overlay_sig and not _overlay_nodes.is_empty() \
+			and is_instance_valid(_overlay_nodes[0]):
+		(_overlay_nodes[0] as Node3D).position = Vector3(
+			float(_overlay_built_origin.x - _origin.x), 0,
+			float(_overlay_built_origin.y - _origin.y))
+		return
+	for n in _overlay_nodes:
+		if is_instance_valid(n):
+			(n as Node).free()
+	_overlay_nodes.clear()
+	var holder := Node3D.new()
+	add_child(holder)
+	for o_v in overlays:
+		var o: Dictionary = o_v
+		var p := _cell_pos(int(o["x"]), int(o["y"]))
+		p.y += maxf(_terrain_h_at(int(o["x"]), int(o["y"])), 0.0)
+		if String(o["type"]) == "item":
+			var ih := Node3D.new()
+			ih.position = p + Vector3(0, -0.42, 0)
+			holder.add_child(ih)
+			var it := {"name": "", "kind": String(o["kind"])}
+			if int(o.get("no", 0)) == 5:
+				it["color"] = "#3a7bd5"
+			elif int(o.get("no", 0)) == 6:
+				it["color"] = "#d55a7b"
+			_circle_item(ih, it)
+		else:
+			_signboard(holder, p, bool(o.get("hard", false)))
+	_overlay_nodes.append(holder)
+	_overlay_sig = sig
+	_overlay_built_origin = _origin
+
+
+func _signboard(parent: Node3D, p: Vector3, hard: bool) -> void:
+	# Board overlay as viewed in the chip sheet: soft = wooden
+	# post with a white plaque and text lines; hard = plaque
+	# mounted flat (on a wall face). Plaque faces south, the
+	# readable side in the original.
+	var wood := Color(0.55, 0.40, 0.24)
+	var wood_dark := Color(0.42, 0.30, 0.17)
+	var paper := Color(0.94, 0.92, 0.86)
+	var ink := Color(0.35, 0.33, 0.30)
+	var h := Node3D.new()
+	h.position = p
+	parent.add_child(h)
+	if hard:
+		_box(h, Vector3(0, 0.78, 0.46), Vector3(0.72, 0.44, 0.06), wood)
+		_box(h, Vector3(0, 0.78, 0.50), Vector3(0.60, 0.33, 0.02), paper)
+		for i in 3:
+			_box(h, Vector3(0, 0.87 - float(i) * 0.09, 0.515),
+				Vector3(0.46 - float(i % 2) * 0.12, 0.035, 0.01), ink)
+	else:
+		_box(h, Vector3(0, 0.30, 0), Vector3(0.09, 0.62, 0.09), wood_dark)
+		_box(h, Vector3(0, 0.78, 0), Vector3(0.78, 0.50, 0.07), wood)
+		_box(h, Vector3(0, 0.78, 0.045), Vector3(0.64, 0.37, 0.02), paper)
+		for i in 3:
+			_box(h, Vector3(0, 0.88 - float(i) * 0.10, 0.06),
+				Vector3(0.50 - float(i % 2) * 0.14, 0.04, 0.01), ink)
+		_box(h, Vector3(0, 1.06, 0), Vector3(0.84, 0.07, 0.12), wood_dark)
+
+
+func _build_edges(edges: Array) -> void:
+	# Boundary passage: a low cliff strip on the cell edge, as the
+	# server's B cliff-strip presentation. Only declared edges
+	# arrive (edge=1); undeclared presentation is the server's
+	# composite objects, which come through as normal objects.
+	for e_v in edges:
+		var e: Dictionary = e_v
+		var p := _cell_pos(int(e["x"]), int(e["y"]))
+		var stone := Color(0.52, 0.50, 0.48)
+		if int(e["r"]) != 0:
+			_box(self, p + Vector3(0.47, 0.16, 0),
+				Vector3(0.10, 0.34, 1.0), stone)
+		if int(e["d"]) != 0:
+			_box(self, p + Vector3(0, 0.16, 0.47),
+				Vector3(1.0, 0.34, 0.10), stone)
+
+
+func _update_actors(event: Dictionary, actors: Array) -> void:
+	var seen := {}
+	var self_cell := Vector2i(_map_w / 2, _map_h / 2)
+	if event.has("selfCell"):
+		var sc: Dictionary = event["selfCell"]
+		self_cell = Vector2i(int(sc.get("x", self_cell.x)),
+			int(sc.get("y", self_cell.y)))
+	for ch_v in actors:
+		var ch: Dictionary = ch_v
+		var name := String(ch.get("name", "")).strip_edges()
+		var key := "%s|%s" % [name, String(ch.get("gra", ""))]
+		seen[key] = true
+		var cx := int(ch.get("x", 0))
+		var cy := int(ch.get("y", 0))
+		var dir_letter := String(ch.get("dir", "F"))
+		var dir: String = {"B": "N", "R": "E", "F": "S", "L": "W"}.get(dir_letter, "S")
+		var base := 0.12 if _part_at(cx, cy) == "bridge" \
+			else maxf(_terrain_h_at(cx, cy), 0.0)
+		var pos := _cell_pos(cx, cy) + Vector3(0, base, 0)
+		var is_self := name == _self_name or Vector2i(cx, cy) == self_cell
+		if _actor_nodes.has(key) and is_instance_valid(
+				(_actor_nodes[key] as Dictionary)["root"]):
+			var entry: Dictionary = _actor_nodes[key]
+			entry["pos"] = pos
+			(entry["root"] as Node3D).rotation_degrees.y = \
+				{"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(dir, 0.0)
+		else:
+			var actor := {"x": cx, "y": cy, "name": name, "dir": dir,
+				"graphic": String(ch.get("gra", "")),
+				"debu": String(ch.get("gigant", "")) in ["*", "B"],
+				"color": "#d64541" if is_self else "#4a7ab5"}
+			_build_actor(actor, is_self)
+			_actor_nodes[key] = {"root": _last_actor_root, "pos": pos}
+		_actor_markers(_actor_nodes[key], int(ch.get("cn", 0)),
+			int(ch.get("status", 0)))
+		if is_self:
+			_player_cell = Vector2i(cx, cy)
+			_player_dir = dir
+			_player_root = (_actor_nodes[key] as Dictionary)["root"]
+			_player_pos = pos
+	for key in _actor_nodes.keys():
+		if not seen.has(key):
+			var root := (_actor_nodes[key] as Dictionary)["root"] as Node3D
+			if is_instance_valid(root):
+				root.queue_free()
+			_actor_nodes.erase(key)
+
+
+func _apply_tod(delta: float) -> void:
+	# Time of day: tint sun/ambient by phase. auto/clock/flow carry
+	# seconds of day; fixed carries a phase; off restores daylight.
+	if _sun == null or _env_node == null:
+		return
+	var phase := "day"
+	if _tod_mode == "fixed":
+		phase = _tod_phase
+	elif _tod_mode == "flow" and not _tod_flow.is_empty():
+		# flow <sec> <elapsed> <dur> <then> <phase>...: phases are
+		# spread evenly over dur, then auto schedule or hold.
+		var phases: Array = _tod_flow.get("phases", [])
+		var elapsed := float(_tod_flow.get("elapsed_ms", 0)) \
+			+ float(Time.get_ticks_msec() - _tod_anchor_msec)
+		var dur := maxf(float(_tod_flow.get("dur_ms", 1)), 1.0)
+		if phases.size() >= 2 and elapsed < dur:
+			var t := elapsed / dur * float(phases.size() - 1)
+			phase = String(phases[clampi(int(round(t)), 0,
+				phases.size() - 1)])
+		elif not phases.is_empty():
+			phase = String(phases[phases.size() - 1])
+			if String(_tod_flow.get("then", "")) == "auto":
+				_tod_mode = "auto"
+				_tod_flow = {}
+	elif _tod_mode in ["auto", "clock"]:
+		# Anchor + monotonic clock extrapolation (not int(delta),
+		# which stalls at high frame rates).
+		var sec := _tod_sec + int((Time.get_ticks_msec() \
+			- _tod_anchor_msec) / 1000)
+		var hour := (sec % 86400) / 3600
+		if hour >= 6 and hour < 9:
+			phase = "morning"
+		elif hour >= 9 and hour < 16:
+			phase = "day"
+		elif hour >= 16 and hour < 19:
+			phase = "evening"
+		else:
+			phase = "night"
+	elif _map_style == "dungeon":
+		phase = "dungeon"
+	var target: Array = {
+		"day": [0.88, 0.44, Color(1.0, 0.96, 0.88)],
+		"morning": [0.72, 0.40, Color(1.0, 0.88, 0.72)],
+		"evening": [0.58, 0.34, Color(1.0, 0.70, 0.48)],
+		"night": [0.30, 0.26, Color(0.65, 0.75, 1.0)],
+		"dungeon": [0.88, 0.50, Color(1.0, 0.96, 0.88)],
+	}.get(phase, [0.88, 0.44, Color(1.0, 0.96, 0.88)])
+	var rate := 1.5
+	if _tod_fade_ms > 0:
+		rate = clampf(3000.0 / float(_tod_fade_ms), 0.05, 3.0)
+	var k := minf(1.0, delta * rate)
+	_sun.light_energy = lerpf(_sun.light_energy, float(target[0]), k)
+	_sun.light_color = _sun.light_color.lerp(target[2], k)
+	_env_node.environment.ambient_light_energy = lerpf(
+		_env_node.environment.ambient_light_energy, float(target[1]), k)
+
+
+func _run_test_walk() -> void:
+	if _test_fast > 0 and not _test_done:
+		if _frames_online < 30:
+			return
+		# Wall-clock 60ms pacing (NeoPHI held-key repeat pace),
+		# independent of frame rate: if a frame takes longer than
+		# 60ms the next step goes out immediately after it, which
+		# is exactly the backlog a held key would create.
+		var now := Time.get_ticks_msec()
+		if _test_fast_sent < _test_fast:
+			if _test_fast_next_msec == 0:
+				_test_fast_next_msec = now
+			if now >= _test_fast_next_msec:
+				var fd := _test_walk[0] if _test_walk != "" else "E"
+				var fv: Array = {"N": [0, -1], "S": [0, 1], "W": [-1, 0], "E": [1, 0]}.get(fd, [1, 0])
+				_move_player(int(fv[0]), int(fv[1]), fd)
+				_test_fast_sent += 1
+				_test_fast_next_msec = maxi(_test_fast_next_msec + 60, now)
+			return
+		_test_done = true
+		print(_perf_report())
+		if _shot_path != "":
+			await get_tree().create_timer(1.0).timeout
+			await RenderingServer.frame_post_draw
+			var img := get_viewport().get_texture().get_image()
+			img.save_png(_shot_path)
+			print("PHIA screenshot saved: ", _shot_path, " ", img.get_size())
+		print(_perf_report())
+		if _net != null:
+			_net.disconnect_graceful()
+		await get_tree().create_timer(3.0).timeout
+		get_tree().quit()
+		return
+	# --test-walk=NNES... : one step every ~0.7s after login, then
+	# optional --test-chat, screenshot, disconnect, quit. Used for
+	# the local copy-environment verification only.
+	if _test_walk == "" or _test_done:
+		return
+	if _frames_online < 30:
+		return
+	var step := (_frames_online - 30) / 42
+	if step < _test_walk.length():
+		if (_frames_online - 90) % 42 == 0:
+			var c := _test_walk[step]
+			var d: Array = {"N": [0, -1], "S": [0, 1], "W": [-1, 0], "E": [1, 0]}.get(c, [0, 0])
+			_move_player(int(d[0]), int(d[1]), c)
+			print("PHIA test: step ", c, " cell=", _player_cell)
+		return
+	_test_done = true
+	if _test_chat != "":
+		_net.send_line(_test_chat)
+		_log("> " + _test_chat)
+	print("PHIA test: walk done cell=", _player_cell, " name=", _self_name)
+	print(_perf_report())
+	if _shot_path != "":
+		await get_tree().create_timer(1.2).timeout
+		await RenderingServer.frame_post_draw
+		var img := get_viewport().get_texture().get_image()
+		img.save_png(_shot_path)
+		print("PHIA screenshot saved: ", _shot_path, " ", img.get_size())
+	if _net != null:
+		_net.disconnect_graceful()
+	await get_tree().create_timer(3.0).timeout
+	get_tree().quit()
+
+
+func _key_dir(keycode: int) -> String:
+	match keycode:
+		KEY_I, KEY_UP:
+			return "N"
+		KEY_K, KEY_DOWN:
+			return "S"
+		KEY_J, KEY_LEFT:
+			return "W"
+		KEY_L, KEY_RIGHT:
+			return "E"
+	return ""
+
+
+func _poll_held_repeat() -> void:
+	# Held-key repeat matching NeoPHI/Philly: the press itself sends
+	# one step immediately (in _unhandled_input); repeat starts
+	# after an effective ~300ms (MoveRepeatStartMs 200 quantized to
+	# 100ms checks) and then every 60ms (MoveRepeatMs default).
+	# Diagonal holds alternate the vertical/horizontal components,
+	# one step per send, never two lines at once.
+	if _held_dirs.is_empty() or not _online:
+		return
+	var now := Time.get_ticks_msec()
+	if now - _held_since_msec < 300:
+		return
+	if _last_repeat_msec != 0 and now - _last_repeat_msec < 60:
+		return
+	_last_repeat_msec = now
+	var dir := String(_held_dirs[_held_dirs.size() - 1])
+	if _held_dirs.size() >= 2:
+		var a := String(_held_dirs[_held_dirs.size() - 2])
+		var a_vert := a in ["N", "S"]
+		var d_vert := dir in ["N", "S"]
+		if a_vert != d_vert and _last_step_dir == dir:
+			dir = a
+	var d: Array = {"N": [0, -1], "S": [0, 1], "W": [-1, 0],
+		"E": [1, 0]}.get(dir, [0, 0])
+	_move_player(int(d[0]), int(d[1]), dir)
+
+
+func _perf_report() -> String:
+	var fps := 0.0
+	if _perf_dt_sum > 0.0:
+		fps = float(_perf_frames) / _perf_dt_sum
+	var rebuild_avg := 0.0
+	if _perf_rebuilds > 0:
+		rebuild_avg = _perf_rebuild_ms_sum / float(_perf_rebuilds)
+	var steady: Array = _perf_rebuild_list.slice(3)
+	var steady_avg := 0.0
+	for v in steady:
+		steady_avg += float(v)
+	if not steady.is_empty():
+		steady_avg /= float(steady.size())
+	var lat_avg := 0.0
+	var lat_max := 0.0
+	for v in _latency_list:
+		lat_avg += float(v)
+		lat_max = maxf(lat_max, float(v))
+	if not _latency_list.is_empty():
+		lat_avg /= float(_latency_list.size())
+	var prof_str := ""
+	for key in ["setup", "cells", "roofs", "objects", "edges"]:
+		if _perf_rebuilds > 0:
+			prof_str += " %s=%.2f" % [key,
+				float(_prof.get(key, 0.0)) / float(_perf_rebuilds)]
+	return "PHIA perf: frames=%d fps=%.1f frame_max=%.1fms steps=%d rebuilds=%d rebuild_avg=%.2fms rebuild_max=%.2fms steady_rebuild_avg=%.2fms fast=%s nodes=%d latency_avg=%.1fms latency_max=%.1fms sections_ms_per_rebuild:%s" % [
+		_perf_frames, fps, _perf_dt_max * 1000.0, _perf_steps,
+		_perf_rebuilds, rebuild_avg, _perf_rebuild_ms_max, steady_avg,
+		str(_fast_mode), _count_nodes(self), lat_avg, lat_max, prof_str]
+
+
+func _count_nodes(n: Node) -> int:
+	var c := 1
+	for ch in n.get_children():
+		c += _count_nodes(ch)
+	return c
+
+
+func _update_fast_mode() -> void:
+	# Simplified display while moving fast (user fallback plan
+	# 2026-12-22): enter after 6 steps within 1s (the 60ms repeat
+	# pace), leave after 1.5s without a step (hysteresis, so the
+	# switch does not flicker). Terrain reading and character
+	# position are never dropped; only shadows and fog go.
+	var now := Time.get_ticks_msec()
+	if _fast_forced == 1:
+		if not _fast_mode:
+			_set_fast(true)
+		return
+	if _fast_forced == 0:
+		if _fast_mode:
+			_set_fast(false)
+		return
+	if not _fast_mode and _step_times.size() >= 6:
+		_set_fast(true)
+	elif _fast_mode and now - _last_step_msec > 1500:
+		_step_times.clear()
+		_set_fast(false)
+
+
+func _set_fast(on: bool) -> void:
+	_fast_mode = on
+	if _sun != null and is_instance_valid(_sun):
+		_sun.shadow_enabled = not on
+	if _env_node != null and is_instance_valid(_env_node):
+		_env_node.environment.fog_enabled = not on
+	print("PHIA fast mode: ", "on" if on else "off")
+
+
+# ------------------------------------------------- eagle / pet / fx
+## Eagle eye (2026-12-22): the spell's wide board is drawn as an
+## isolated 3D board with the camera pulled back overhead. Only
+## what the eagle frame carries is shown (terrain, floor items,
+## signboards, person presence as a generic marker); the board
+## is discarded when the next normal frame arrives, so eagle
+## information does not persist into normal display.
+
+func _clear_board_holders() -> void:
+	for key in _cell_holders:
+		var e: Dictionary = _cell_holders[key]
+		if is_instance_valid(e.get("holder")):
+			(e["holder"] as Node).free()
+	_cell_holders.clear()
+	for key in _obj_holders:
+		var e2: Dictionary = _obj_holders[key]
+		if is_instance_valid(e2.get("holder")):
+			(e2["holder"] as Node).free()
+	_obj_holders.clear()
+	for n in _roof_nodes + _edge_nodes + _overlay_nodes + _slab_nodes:
+		if is_instance_valid(n):
+			(n as Node).free()
+	_roof_nodes.clear()
+	_edge_nodes.clear()
+	_overlay_nodes.clear()
+	_slab_nodes.clear()
+	_roof_sig = ""
+	_edge_sig = ""
+	_overlay_sig = ""
+	_origin = Vector2i.ZERO
+	_prev_chip_ids.clear()
+
+
+func _apply_eagle(event: Dictionary) -> void:
+	var w := int(event.get("w", 0))
+	var h := int(event.get("h", 0))
+	var cells: Array = event.get("cells", [])
+	if w <= 0 or h <= 0 or cells.size() < w * h:
+		return
+	_clear_board_holders()
+	_eagle_active = true
+	_rebuild_board({}, w, h, cells, [])
+	# Person presence (attr 0x58): generic marker, no name/graphic,
+	# exactly the information the frame carries.
+	for i in w * h:
+		var cell: Dictionary = cells[i]
+		if int(cell.get("attr", 0)) == 0x58:
+			var p := _cell_pos(i % w, i / w)
+			var mk := _cylinder(self, p + Vector3(0, 0.35, 0), 0.16,
+				0.7, Color(0.92, 0.80, 0.45))
+			mk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_edge_nodes.append(mk)
+	_focus_target = Vector3(0, 0.4, 0)
+	_dist_target = clampf(float(maxi(w, h)) * 1.25, 18.0, 64.0)
+	_pitch = 68.0
+	_log("Eagle eye: %dx%d（移動すると通常表示に戻ります）" % [w, h])
+	print("PHIA eagle: ", w, "x", h)
+
+
+func _apply_pet(event: Dictionary) -> void:
+	var owner := _self_name if bool(event.get("self", false)) \
+		else String(event.get("owner", ""))
+	var ptype := String(event.get("pet_type", "none"))
+	if owner == "" or ptype == "none" or ptype == "":
+		if _pets.has(owner):
+			var old: Dictionary = _pets[owner]
+			if is_instance_valid(old.get("node")):
+				(old["node"] as Node).free()
+			_pets.erase(owner)
+		return
+	if _pets.has(owner):
+		var e: Dictionary = _pets[owner]
+		e["type"] = ptype
+		e["name"] = String(event.get("name", ""))
+		e["active"] = bool(event.get("active", false))
+	else:
+		_pets[owner] = {"type": ptype,
+			"name": String(event.get("name", "")),
+			"active": bool(event.get("active", false)),
+			"node": null, "trail": [], "pos": Vector3.ZERO,
+			"has_pos": false}
+	print("PHIA pet: ", owner, " ", ptype, " ", event.get("name", ""))
+
+
+func _pet_node(ptype: String) -> Node3D:
+	# Procedural small pet (no Pets.bmp dependency): fairy = glowing
+	# orb with wings, cat/dog = small quadruped, bird = small bird.
+	var root := Node3D.new()
+	match ptype:
+		"fairy":
+			var orb := _sphere(root, Vector3(0, 0.55, 0), 0.13,
+				Color(0.85, 0.95, 1.0), Vector3.ONE, 0.8)
+			orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			for dx in [-0.16, 0.16]:
+				var wing := _sphere(root, Vector3(dx, 0.62, -0.05),
+					0.11, Color(0.75, 0.90, 1.0, 0.65),
+					Vector3(1.3, 0.55, 0.25))
+				wing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		"bird":
+			_sphere(root, Vector3(0, 0.42, 0), 0.13,
+				Color(0.45, 0.65, 0.95), Vector3(0.9, 0.85, 1.15))
+			_sphere(root, Vector3(0, 0.56, 0.10), 0.09,
+				Color(0.55, 0.75, 1.0))
+			var beak := _cone(root, Vector3(0, 0.54, 0.22), 0.04, 0.10,
+				Color(0.95, 0.70, 0.25))
+			beak.rotation_degrees.x = 90
+		_:  # cat / dog
+			var col := Color(0.85, 0.62, 0.38) if ptype == "cat" \
+				else Color(0.62, 0.48, 0.34)
+			_sphere(root, Vector3(0, 0.22, 0), 0.17, col,
+				Vector3(0.85, 0.75, 1.25))
+			_sphere(root, Vector3(0, 0.36, 0.20), 0.12, col)
+			for dx in [-0.08, 0.08]:
+				var ear := _cone(root, Vector3(dx, 0.50, 0.16), 0.045,
+					0.11, col)
+				ear.rotation_degrees.z = -dx * 120.0
+			var tail := _cylinder(root, Vector3(0, 0.34, -0.24), 0.03,
+				0.22, col)
+			tail.rotation_degrees.x = -50
+	return root
+
+
+func _update_pets(delta: float) -> void:
+	# Trail replay like NeoPHI: pet stands where the owner was one
+	# step ago. Trail is discarded on jumps (transfer/stairs/view
+	# change) so the pet restarts at the owner's feet, never at a
+	# stale position (NeoPHI stage-166 lesson).
+	for owner in _pets.keys():
+		var pet: Dictionary = _pets[owner]
+		var owner_pos := Vector3.ZERO
+		var found := false
+		for key in _actor_nodes:
+			if String(key).begins_with(owner + "|"):
+				owner_pos = (_actor_nodes[key] as Dictionary)["pos"]
+				found = true
+				break
+		if not found:
+			if is_instance_valid(pet.get("node")):
+				(pet["node"] as Node3D).visible = false
+			pet["trail"] = []
+			pet["has_pos"] = false
+			continue
+		var trail: Array = pet["trail"]
+		if trail.is_empty():
+			trail.append(owner_pos)
+		else:
+			var last: Vector3 = trail[trail.size() - 1]
+			var d := Vector2(owner_pos.x - last.x, owner_pos.z - last.z).length()
+			if d > 1.6:
+				trail = [owner_pos]  # jump: discard trail
+			elif d > 0.9:
+				trail.append(owner_pos)
+				while trail.size() > 8:
+					trail.pop_front()
+		pet["trail"] = trail
+		var target: Vector3 = trail[0] if trail.size() >= 2 else \
+			owner_pos + Vector3(0.45, 0, 0.45)
+		if not is_instance_valid(pet.get("node")):
+			var node := _pet_node(String(pet["type"]))
+			add_child(node)
+			pet["node"] = node
+			pet["pos"] = target
+		var node2 := pet["node"] as Node3D
+		node2.visible = true
+		var bob := sin(_time * 3.0) * 0.03 if bool(pet.get("active", false)) else 0.0
+		pet["pos"] = (pet["pos"] as Vector3).lerp(target, minf(1.0, delta * 6.0))
+		node2.position = (pet["pos"] as Vector3) + Vector3(0, bob, 0)
+
+
+func _apply_status(text: String) -> void:
+	# #status name:hp:maxHp:mp:maxMp:exp:gp:f:w:m:c
+	var body := text.substr(8).strip_edges()
+	var parts := body.split(":")
+	if parts.size() >= 5:
+		_hp_text = "HP %s/%s MP %s/%s" % [parts[1], parts[2],
+			parts[3], parts[4]]
+		_status_label.text = "%s @ %s / %s  %s" % [_self_name,
+			_world_name, _area_name, _hp_text]
+
+
+const _CN_COLORS := {
+	0: "#7fb2e5", 1: "#5a8fd6", 2: "#8a7fd6", 3: "#7fd6a8",
+	4: "#c9a8e8", 5: "#e8a8d0", 6: "#8fe8a8", 7: "#e8c98a",
+	8: "#a8d8e8", 9: "#e8e8f0", 10: "#b8b8c8", 11: "#7ac74f",
+	12: "#e8e85a", 13: "#e85a8a", 14: "#b85ae8", 15: "#e85a5a",
+	16: "#8a8a9a", 17: "#3a3a4a", 18: "#a8e8e0", 22: "#f0d98a",
+	23: "#d98a5a",
+}
+
+
+func _actor_markers(entry: Dictionary, cn: int, status: int) -> void:
+	# Buff/ailment icons (cn mask) + action status, as small
+	# coloured orbs above the head. cn 19/20/21 (RaiseDead/Idle/
+	# Lag) are hidden, matching NeoPHI. Ailments first, max 6.
+	var sig := "%d|%d" % [cn, status]
+	if String(entry.get("marker_sig", "")) == sig:
+		return
+	entry["marker_sig"] = sig
+	if is_instance_valid(entry.get("markers")):
+		(entry["markers"] as Node).free()
+	var root := entry["root"] as Node3D
+	var holder := Node3D.new()
+	holder.position = Vector3(0, 1.55, 0)
+	root.add_child(holder)
+	entry["markers"] = holder
+	var shown: Array = []
+	for i in range(11, 18):
+		if cn & (1 << i):
+			shown.append(i)
+	for i in range(0, 11) + [18, 22, 23]:
+		if cn & (1 << i):
+			shown.append(i)
+	shown = shown.slice(0, 6)
+	for j in shown.size():
+		var orb := _sphere(holder,
+			Vector3((float(j) - float(shown.size() - 1) / 2.0) * 0.17,
+				0, 0), 0.065,
+			Color.html(String(_CN_COLORS.get(shown[j], "#ffffff"))),
+			Vector3.ONE, 0.35)
+		orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if status == 0x01:
+		var slash := _box(holder, Vector3(0, 0.22, 0),
+			Vector3(0.5, 0.05, 0.05), Color(1.0, 0.62, 0.25), 0.6)
+		slash.rotation_degrees.z = -35
+		slash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	elif status in [0x20, 0x21, 0x22]:
+		var ring := _cylinder(holder, Vector3(0, -1.45, 0), 0.42, 0.04,
+			Color(0.45, 0.70, 1.0, 0.55))
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	elif status == 0x70:
+		var lab := Label3D.new()
+		lab.text = "Zzz"
+		lab.font_size = 48
+		lab.pixel_size = 0.005
+		lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lab.no_depth_test = true
+		lab.position = Vector3(0.25, 0.25, 0)
+		holder.add_child(lab)
+
+
+func _combat_fx_from_log(text: String) -> void:
+	# Attack effects are synthesised from the log line, as in
+	# NeoPHI: damage numbers float over the named target, a slash
+	# flash marks the hit, chanting shows a cast ring. Nothing is
+	# shown that the log itself does not say.
+	if _actor_nodes.is_empty():
+		return
+	var target_root: Node3D = null
+	var target_name := ""
+	for key in _actor_nodes:
+		var nm := String(key).split("|")[0]
+		if nm != "" and text.contains(nm):
+			target_name = nm
+			target_root = (_actor_nodes[key] as Dictionary)["root"]
+	var re := RegEx.new()
+	re.compile("\\[(\\d+) (hp|mp)\\]")
+	var m := re.search(text)
+	if m != null and target_root != null and is_instance_valid(target_root):
+		var lab := Label3D.new()
+		lab.text = m.get_string(1)
+		lab.font_size = 72
+		lab.pixel_size = 0.007
+		lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lab.no_depth_test = true
+		lab.modulate = Color(1.0, 0.45, 0.35) if m.get_string(2) == "hp" \
+			else Color(0.45, 0.65, 1.0)
+		lab.outline_size = 12
+		lab.outline_modulate = Color(0.05, 0.05, 0.08)
+		lab.position = target_root.position + Vector3(0, 1.9, 0)
+		add_child(lab)
+		_fx_nodes.append({"node": lab, "ttl": 1.1, "rise": 0.7})
+		var slash := _box(self, target_root.position + Vector3(0, 0.8, 0),
+			Vector3(0.85, 0.07, 0.07), Color(1.0, 0.75, 0.40), 0.9)
+		slash.rotation_degrees = Vector3(0, 30, -40)
+		slash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_fx_nodes.append({"node": slash, "ttl": 0.28, "rise": 0.0})
+	if ("魔法を唱えている" in text or "力を集中している" in text) \
+			and target_root != null and is_instance_valid(target_root):
+		var ring := _cylinder(self, target_root.position + Vector3(0, 0.06, 0),
+			0.48, 0.05, Color(0.45, 0.70, 1.0, 0.6))
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_fx_nodes.append({"node": ring, "ttl": 1.6, "rise": 0.0})
+
+
+func _update_fx(delta: float) -> void:
+	for i in range(_fx_nodes.size() - 1, -1, -1):
+		var e: Dictionary = _fx_nodes[i]
+		e["ttl"] = float(e["ttl"]) - delta
+		var node := e["node"] as Node3D
+		if float(e["ttl"]) <= 0.0 or not is_instance_valid(node):
+			if is_instance_valid(node):
+				node.free()
+			_fx_nodes.remove_at(i)
+		else:
+			node.position.y += float(e.get("rise", 0.0)) * delta
+
+
+func _build_menu_panel() -> void:
+	# Display menu, PHIA-organised from NeoPHI's new style
+	# (2026-12-22): 2D items (map size, old style, 2D chips,
+	# rotation mode, smooth scroll) are removed; camera, quality,
+	# eagle eye, roof/eaves, graphics and tod state are kept.
+	# Ambiguous items (view size, tabs, palette, automapping,
+	# tod on/off) are listed in README as options, not decided.
+	_menu_panel = PanelContainer.new()
+	_menu_panel.position = Vector2(16, 84)
+	_menu_panel.size = Vector2(300, 0)
+	_menu_panel.visible = false
+	var bg := UiStyle.window_plate_stylebox()
+	bg.content_margin_left = 14
+	bg.content_margin_right = 14
+	bg.content_margin_top = 10
+	bg.content_margin_bottom = 10
+	_menu_panel.add_theme_stylebox_override("panel", bg)
+	_ui_layer.add_child(_menu_panel)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	_menu_panel.add_child(vb)
+	var title := Label.new()
+	title.text = "表示メニュー (M)"
+	title.add_theme_font_size_override("font_size", 16)
+	title.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
+	vb.add_child(title)
+	var items := [
+		["カメラリセット (R)", func() -> void:
+			_yaw_target = -32.0
+			_pitch = 46.0
+			_dist_target = 17.0 if _online else 25.5],
+		["カメラを回す (Q/E)", func() -> void: _yaw_target += 45.0],
+		["俯角を上げる (W)", func() -> void:
+			_pitch = clampf(_pitch + 5.0, 15.0, 80.0)],
+		["俯角を下げる (S)", func() -> void:
+			_pitch = clampf(_pitch - 5.0, 15.0, 80.0)],
+		["近づく (+)", func() -> void:
+			_dist_target = clampf(_dist_target - 2.0, 9.0, 64.0)],
+		["離れる (-)", func() -> void:
+			_dist_target = clampf(_dist_target + 2.0, 9.0, 64.0)],
+		["屋根/軒 切替 (C)", func() -> void:
+			_roof_mode = {"eaves": "auto", "auto": "cutaway",
+				"cutaway": "always", "always": "eaves"}.get(_roof_mode, "eaves")
+			_roof_sig = ""
+			_board_sig = ""
+			_log("屋根モード: " + _roof_mode)],
+		["影 ON/OFF", func() -> void:
+			if _sun != null:
+				_sun.shadow_enabled = not _sun.shadow_enabled],
+		["高速表示 自動/常時/切", func() -> void:
+			_fast_forced = { -1: 1, 1: 0, 0: -1}.get(_fast_forced, -1)
+			_log("高速表示: " + ["自動", "常時", "切"][
+				{ -1: 0, 1: 1, 0: 2}[_fast_forced]])],
+		["Eagle eye (V)", func() -> void:
+			if _online and _net != null:
+				_net.send_line("cast")
+				_net.send_line("eagle eye")],
+		["グラフィック再読込", func() -> void:
+			_graphic_cache.clear()
+			_candidates_cache.clear()
+			_palette_cache.clear()
+			_voxel_cache.clear()
+			_board_sig = ""
+			_log("グラフィックキャッシュを破棄しました")],
+		["時間帯の状態", func() -> void:
+			_log("時間帯: mode=%s phase=%s" % [_tod_mode, _tod_phase])],
+		["接続パネル表示/非表示", func() -> void:
+			_connect_panel.visible = not _connect_panel.visible],
+	]
+	for item in items:
+		var btn := Button.new()
+		UiStyle.apply_metal_button(btn)
+		btn.text = String(item[0])
+		btn.pressed.connect(item[1])
+		vb.add_child(btn)
+	var note := Label.new()
+	note.text = "3D表示固定。新スタイルのみ（旧スタイル・切替なし）。"
+	note.add_theme_font_size_override("font_size", 12)
+	note.add_theme_color_override("font_color", Color(0.85, 0.88, 0.95))
+	vb.add_child(note)

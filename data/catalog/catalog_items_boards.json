@@ -1,0 +1,201 @@
+{
+ "comment": "Signboards, floor items (Items.bmp sprite kinds), circle, doors, stairs catalog (2026-12-22).",
+ "mapset": "RealTown",
+ "style": "town",
+ "width": 11,
+ "height": 7,
+ "cells": [
+  2,
+  2,
+  6,
+  2,
+  30,
+  2,
+  7,
+  2,
+  10,
+  2,
+  2,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  19,
+  17,
+  20,
+  17,
+  27,
+  17,
+  1,
+  17,
+  15,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17,
+  17
+ ],
+ "objects": [],
+ "actors": [],
+ "overlays": [
+  {
+   "x": 1,
+   "y": 5,
+   "type": "item",
+   "kind": "coin",
+   "no": 1
+  },
+  {
+   "x": 2,
+   "y": 5,
+   "type": "item",
+   "kind": "sword",
+   "no": 2
+  },
+  {
+   "x": 3,
+   "y": 5,
+   "type": "item",
+   "kind": "armor",
+   "no": 3
+  },
+  {
+   "x": 4,
+   "y": 5,
+   "type": "item",
+   "kind": "ring",
+   "no": 4
+  },
+  {
+   "x": 5,
+   "y": 5,
+   "type": "item",
+   "kind": "gem",
+   "no": 5
+  },
+  {
+   "x": 6,
+   "y": 5,
+   "type": "item",
+   "kind": "gem",
+   "no": 6
+  },
+  {
+   "x": 7,
+   "y": 5,
+   "type": "item",
+   "kind": "sack",
+   "no": 7
+  },
+  {
+   "x": 1,
+   "y": 1,
+   "type": "board",
+   "hard": false
+  },
+  {
+   "x": 9,
+   "y": 0,
+   "type": "board",
+   "hard": true
+  }
+ ],
+ "circle_items": [
+  {
+   "x": 1,
+   "y": 3,
+   "items": [
+    {
+     "name": "",
+     "kind": "sack"
+    }
+   ]
+  }
+ ],
+ "labels": [
+  {
+   "x": 1,
+   "y": 1,
+   "text": "signboard soft",
+   "h": 1.7
+  },
+  {
+   "x": 9,
+   "y": 0,
+   "text": "board hard",
+   "h": 1.7
+  },
+  {
+   "x": 1,
+   "y": 3,
+   "text": "circle+sack",
+   "h": 1.6
+  },
+  {
+   "x": 3,
+   "y": 3,
+   "text": "locked",
+   "h": 1.6
+  },
+  {
+   "x": 5,
+   "y": 3,
+   "text": "stairs",
+   "h": 1.6
+  },
+  {
+   "x": 4,
+   "y": 5,
+   "text": "coins sword armor ring gem gem sack(nuts)",
+   "h": 1.5
+  }
+ ]
+}
