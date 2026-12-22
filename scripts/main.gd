@@ -56,6 +56,7 @@ var _space_pal_entry: Dictionary = {}  # palette of the space chip (barriers / s
 var _space_part := "cobble"            # part of the space chip in this mapset
 var _chip_id_grid: Array = []
 var _map_style := ""
+var _chip_sheet := ""  # mapset chip sheet name, for per-chip design variants
 var _cell_pocket: Array = []   # interior pocket id per cell, -1 = none
 var _pocket_serial := 0
 var _circle_items: Dictionary = {}  # cell index -> top item in the circle
@@ -298,6 +299,7 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	_water_pal_entry = _palette.get("15", {})
 	_space_part = String((table.get("0", {}) as Dictionary).get("part", "cobble"))
 	_map_style = String(sample.get("style", ""))
+	_chip_sheet = String(sample.get("chip_sheet", "")).to_lower()
 	# Circle contents: board data may carry "circle_items", a list of
 	# {x, y, items: [{name, graphic, kind, color}, ...]} (or a single
 	# "item"). As in the original, what shows in an open circle is
@@ -2002,74 +2004,113 @@ func _beam(parent: Node, a: Vector3, b: Vector3, thick: float,
 		mi.look_at_from_position(mid, b, Vector3.UP)
 
 
-func _chain_post(holder: Node3D, pos: Vector3, stone: Color,
-		dark: Color) -> void:
-	# Stone bollard post of the Basic/Base chain-fence chip (terrain I):
-	# squat base, shaft, cap and a dark knob the chains hang from.
-	_box(holder, pos + Vector3(0, 0.06, 0), Vector3(0.26, 0.12, 0.26),
-		stone.darkened(0.12))
-	_box(holder, pos + Vector3(0, 0.40, 0), Vector3(0.16, 0.68, 0.16), stone)
-	_box(holder, pos + Vector3(0, 0.77, 0), Vector3(0.24, 0.09, 0.24),
+func _iron_post(holder: Node3D, pos: Vector3, stone: Color,
+		dark: Color, orb: bool = false) -> void:
+	# Frame post where grille panels meet, turn a corner, or
+	# terminate at an opening. Its pale stone shaft, base and cap
+	# keep the reading of the original chip's stone pillars, while
+	# the panel between posts is a jail grille rather than a chain.
+	_box(holder, pos + Vector3(0, 0.06, 0), Vector3(0.24, 0.12, 0.24),
+		stone.darkened(0.14))
+	_box(holder, pos + Vector3(0, 0.79, 0), Vector3(0.15, 1.34, 0.15), stone)
+	_box(holder, pos + Vector3(0, 1.38, 0), Vector3(0.19, 0.07, 0.19), dark)
+	_box(holder, pos + Vector3(0, 1.51, 0), Vector3(0.23, 0.10, 0.23),
 		stone.lightened(0.10))
-	_sphere(holder, pos + Vector3(0, 0.86, 0), 0.065, dark)
+	if orb:
+		# TownMap / Town_Night chips cap their pillars with a blue orb.
+		_sphere(holder, pos + Vector3(0, 1.66, 0), 0.095,
+			Color(0.16, 0.34, 0.95), Vector3.ONE, 0.35)
+
+
+func _bars_variant() -> String:
+	# The same terrain is drawn differently by different chip sheets,
+	# and the 3D part follows the sheet in use (user principle
+	# 2026-12-22: if a chip's design was altered, match that design).
+	# Most town/field sheets show pale stone pillars with dark iron
+	# between them; Dun/Town_Gray/Snow/default show a heavy framed
+	# grille; Castle/Prison/Modern show a metal gate panel;
+	# TownMap/Town_Night cap the pillars with blue orbs.
+	match _chip_sheet:
+		"dun.bmp", "town_gray.bmp", "snow_field.bmp", "default.bmp":
+			return "frame"
+		"castle.bmp", "prison.bmp", "modern.bmp":
+			return "gate"
+		"townmap.bmp", "town_night.bmp":
+			return "orb"
+		_:
+			return "frame" if _map_style == "dungeon" else "pillar"
 
 
 func _bars_cell(p: Vector3, x: int, y: int) -> void:
-	# Terrain I. In town/field mapsets its chip is a chain fence
-	# (stone posts with two sagging chains, gaps you can see through);
-	# the old rendering (solid top slab + perimeter bars) read as a
-	# dark wall block, which is what the user flagged. In a dungeon
-	# the same terrain is iron bars: a tall open grille panel along
-	# the connected directions only, no slab on top. Glass walls keep
-	# their translucent panel, so the three stay distinct.
+	# Terrain I is iron bars in every mapset. The town chip reads as
+	# pale stone pillars with dark iron between them; keep that
+	# motif, but even in a village this terrain is also used for a
+	# jail, so the span is not a sagging chain fence. It is thick,
+	# closely spaced vertical iron bars held by three horizontal
+	# rails, as tall as a wall. Panels
+	# follow only connected directions, so corners turn, T junctions
+	# branch, wall anchors close the line, and a missing cell remains
+	# an opening. The panel form follows the chip sheet (see
+	# _bars_variant), so a sheet whose design was altered keeps
+	# its own reading instead of one generic grille.
 	var holder := Node3D.new()
 	_register_wall_holder(holder, x, y)
 	var segs := _fence_segments(x, y, "bars")
-	if _map_style == "dungeon":
-		var iron := _pal(x, y, Color(0.30, 0.31, 0.35), -1, 0.55)
-		_box(holder, p + Vector3(0, 0.69, 0), Vector3(0.10, 1.38, 0.10), iron)
-		_sphere(holder, p + Vector3(0, 1.42, 0), 0.07, iron.lightened(0.15))
-		for seg in segs:
-			var d: Vector2i = seg["dir"]
-			var dv := Vector3(d.x, 0, d.y)
-			var len: float = seg["len"]
-			for h in [1.30, 0.16]:
-				_beam(holder, p + Vector3(0, h, 0),
-					p + dv * len + Vector3(0, h, 0), 0.06, iron)
-			for off in [0.14, 0.28, 0.42]:
-				if off < len:
-					_box(holder, p + dv * off + Vector3(0, 0.73, 0),
-						Vector3(0.045, 1.14, 0.045), iron.lightened(0.08))
-			if seg["end_post"]:
-				_box(holder, p + dv * len + Vector3(0, 0.69, 0),
-					Vector3(0.10, 1.38, 0.10), iron)
-		return
-	var stone := _vary(_pal(x, y, Color(0.66, 0.63, 0.56), 1, 0.75), x, y, 0.05)
-	var chain := _pal(x, y, Color(0.23, 0.22, 0.21), -1, 0.65)
-	_chain_post(holder, p, stone, chain)
+	# Keep the sampled chip tone as a faint influence only; the bars
+	# themselves stay iron grey in every mapset.
+	var variant := _bars_variant()
+	var framed := variant in ["frame", "gate"]
+	var iron := _pal(x, y, Color(0.36, 0.38, 0.42), 0,
+		0.55 if framed else 0.22)
+	var dark := iron.darkened(0.30)
+	var bar_col := iron.lightened(0.10)
+	# Pillar tone follows the sheet: Darkness pillars are blue-grey,
+	# Autumn reddish, Gloomy/Graveyard grey-green, the rest pale stone.
+	var stone_base := Color(0.64, 0.62, 0.57)
+	match _chip_sheet:
+		"darkness.bmp":
+			stone_base = Color(0.42, 0.46, 0.72)
+		"autumn.bmp":
+			stone_base = Color(0.72, 0.52, 0.46)
+		"gloomy.bmp", "graveyard.bmp":
+			stone_base = Color(0.52, 0.56, 0.50)
+		"desolate.bmp", "ruin.bmp":
+			stone_base = Color(0.68, 0.63, 0.54)
+	var stone := _vary(_pal(x, y, stone_base, 1, 0.35), x, y, 0.04)
+	if framed:
+		stone = dark
+	_iron_post(holder, p, stone, dark, variant == "orb")
 	for seg in segs:
 		var d: Vector2i = seg["dir"]
 		var dv := Vector3(d.x, 0, d.y)
 		var len: float = seg["len"]
-		# Two chains sagging between this post and the next one. A
-		# connected half-segment is half of a 1-cell span, so the sag
-		# curve is sampled over t in [0, 0.5]; a stub/isolated panel
-		# sags over its own shorter span.
-		for spec in [[0.66, 0.15], [0.38, 0.12]]:
-			var h: float = spec[0]
-			var sag: float = spec[1]
-			var prev := p + Vector3(0, h, 0)
-			for i in range(1, 5):
-				var f := float(i) / 4.0
-				var t := f * len
-				var yy := h - sag * 4.0 * t * (1.0 - t) if len >= 0.5 \
-					else h - sag * 0.7 * 4.0 * f * (1.0 - f)
-				var pt := p + dv * t + Vector3(0, yy, 0)
-				_beam(holder, prev, pt, 0.038, chain)
-				_sphere(holder, pt, 0.034, chain.lightened(0.12))
-				prev = pt
+		# Three flat rails: sill, waist, and head. Their centres are
+		# on the panel line, so a corner reads as one welded frame.
+		var rail_h := 0.13 if framed else 0.09
+		var rail_d := 0.11 if framed else 0.075
+		for h in [0.14, 0.78, 1.44]:
+			var rail_pos := p + dv * (len * 0.5) + Vector3(0, h, 0)
+			var rail_size := Vector3(len, rail_h, rail_d) if d.x != 0 \
+				else Vector3(rail_d, rail_h, len)
+			_box(holder, rail_pos, rail_size, dark)
+		if variant == "gate":
+			# Castle/Prison/Modern chips read as a metal gate: a solid
+			# kick plate and header behind the bars, centre seam kept.
+			for spec in [[0.30, 0.44], [1.27, 0.26]]:
+				var plate_pos := p + dv * (len * 0.5) + Vector3(0, spec[0], 0)
+				var plate_size := Vector3(len, spec[1], 0.04) if d.x != 0 \
+					else Vector3(0.04, spec[1], len)
+				_box(holder, plate_pos, plate_size, iron.darkened(0.12))
+		# Four thick round bars in each half-cell gives eight bars
+		# per full cell at a uniform 0.125 pitch across cell joins.
+		# The centre post occupies the remaining pitch position.
+		var off := 0.0625
+		while off < len:
+			_cylinder(holder, p + dv * off + Vector3(0, 0.77, 0),
+				0.038, 1.42, bar_col)
+			off += 0.125
 		if seg["end_post"]:
-			_chain_post(holder, p + dv * len, stone, chain)
+			_iron_post(holder, p + dv * len, stone, dark, variant == "orb")
 
 
 func _eave_segment(holder: Node3D, p: Vector3, dir: Vector2i,
