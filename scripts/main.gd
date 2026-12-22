@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.5"
+const VERSION := "0.1.6"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -181,6 +181,17 @@ var _file_dialog: FileDialog
 var _file_dialog_callback: Callable
 var _view_size := 315
 var _upgrade_requested := false
+var _login_announced_name := ""
+var _last_map_reply := 0
+var _map_reply_count := 0
+var _m315_frame_count := 0
+var _login_notice_count := 0
+var _debug_log_path := ""
+var _bigmap_pending_since := 0
+var _bigmap_attempts := 0
+var _newmap_fell_back := false
+var _map_w_now := 0
+var _map_h_now := 0
 var _tod_enabled := true
 var _bgm_enabled := true
 var _se_enabled := true
@@ -492,6 +503,8 @@ func _ready() -> void:
 		_apply_fx({"kind": "text", "args": "C 36 3000 FXテスト"})
 	_log("接続待ちです。キャラクターメニューから接続してください")
 	_log("設定ファイル: " + _global_path(_config_file_path))
+	_log("デバッグログ: " + _debug_log_path_resolved())
+	_debug_log("PHIA v" + VERSION + " start")
 	_log(_graphics_status())
 	if _test_register != "":
 		var rp := _test_register.split(":")
@@ -532,6 +545,7 @@ func _process(delta: float) -> void:
 		_perf_dt_max = maxf(_perf_dt_max, delta)
 		_poll_held_repeat()
 	_v012_process(delta)
+	_check_bigmap_watchdog()
 	if _online:
 		_update_fast_mode()
 	for tab_v in _tabs:
@@ -564,12 +578,15 @@ func _process(delta: float) -> void:
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
 	_focus = _focus.lerp(_focus_target, minf(1.0, delta * 5.0))
-	if _player_root != null:
+	if _player_root != null and is_instance_valid(_player_root):
 		_player_root.position = _player_root.position.lerp(
 			_player_pos, minf(1.0, delta * 8.0))
 	_update_camera()
 	_update_roofs(delta)
-	for i in _water_nodes.size():
+	for i in range(_water_nodes.size() - 1, -1, -1):
+		if not is_instance_valid(_water_nodes[i]):
+			_water_nodes.remove_at(i)
+			continue
 		var n: Node3D = _water_nodes[i]
 		if not n.has_meta("base_y"):
 			n.set_meta("base_y", n.position.y)
@@ -578,8 +595,13 @@ func _process(delta: float) -> void:
 		n.position.y = float(n.get_meta("base_y")) \
 			+ sin(_time * 1.6 + (n.position.x + n.position.z) * 0.8) * 0.008
 	# Walk animation: toggle the two sprite frames.
-	for entry in _walk_actors:
+	for i in range(_walk_actors.size() - 1, -1, -1):
+		var entry: Dictionary = _walk_actors[i]
 		var frames: Array = entry["frames"]
+		if frames.size() < 2 or not is_instance_valid(frames[0]) \
+				or not is_instance_valid(frames[1]):
+			_walk_actors.remove_at(i)
+			continue
 		var on := int((_time + float(entry["phase"])) / 0.30) % 2 == 0
 		(frames[0] as Node3D).visible = on
 		(frames[1] as Node3D).visible = not on
@@ -703,9 +725,10 @@ func _build_ui() -> void:
 	# NeoPHI new-style menu bar and tabs are always visible; display
 	# menu items are limited to the 3D-relevant set.
 	_camera_guide = label
+	_camera_guide.visible = false
 	_refresh_camera_guide()
 	label.position = Vector2(16, 704)
-	label.visible = true
+	label.visible = false
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var settings := LabelSettings.new()
 	settings.font_size = 15
@@ -1076,6 +1099,25 @@ func _on_register_world_selected(index: int) -> void:
 	_register_comment.text = String(world.get("comment", ""))
 	_register_url = String(world.get("url", ""))
 	_register_url_button.disabled = not (_register_url.begins_with("http://") or _register_url.begins_with("https://"))
+
+func _debug_log_path_resolved() -> String:
+	if _debug_log_path != "":
+		return _debug_log_path
+	var dir := _app_dir().path_join("Logs")
+	DirAccess.make_dir_recursive_absolute(dir)
+	_debug_log_path = dir.path_join("phia_debug.log")
+	return _debug_log_path
+
+func _debug_log(text: String) -> void:
+	var path := _debug_log_path_resolved()
+	var f := FileAccess.open(path, FileAccess.READ_WRITE)
+	if f == null:
+		f = FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.seek_end()
+		f.store_line(Time.get_datetime_string_from_system() + " " + text)
+		f.close()
+	print("PHIA debug: ", text)
 
 func _log(text: String, from_server: bool = false) -> void:
 	if _log_label == null:
@@ -1736,7 +1778,10 @@ func _move_player(dx: int, dy: int, dir: String) -> void:
 		" building=", _player_building(), " roof_mode=", _roof_mode)
 
 
-func _set_alpha(node: Node, alpha: float) -> void:
+func _set_alpha(node_v: Variant, alpha: float) -> void:
+	if not is_instance_valid(node_v):
+		return
+	var node := node_v as Node
 	# GeometryInstance3D.transparency alone does not fade the opaque
 	# shared materials here, so swap in a cached alpha duplicate of
 	# the original material (quantised, so fades reuse a few copies).
@@ -1776,7 +1821,11 @@ func _update_roofs(delta: float) -> void:
 			_camera.position.z - center_w.z)
 		cam_dir = cam_dir.normalized() if cam_dir.length() > 0.01 else Vector2(0, 1)
 		var has_interior := not (b["interior"] as Dictionary).is_empty()
-		for panel in b["panels"]:
+		for panel_i in range((b["panels"] as Array).size() - 1, -1, -1):
+			var panel: Dictionary = (b["panels"] as Array)[panel_i]
+			if not is_instance_valid(panel.get("node")):
+				(b["panels"] as Array).remove_at(panel_i)
+				continue
 			var normal: Vector2 = panel["normal"]
 			var target := 1.0
 			match _roof_mode:
@@ -1803,7 +1852,10 @@ func _update_roofs(delta: float) -> void:
 		# the interior reads at normal pitch, not only from overhead.
 		# This stays in the default eaves mode: no roof, but the near
 		# wall would still hide the room at low pitch.
-		for idx in b["wall_nodes"]:
+		for idx in (b["wall_nodes"] as Dictionary).keys():
+			if not is_instance_valid((b["wall_nodes"] as Dictionary)[idx]):
+				(b["wall_nodes"] as Dictionary).erase(idx)
+				continue
 			var cx := int(idx) % _map_w
 			var cy := int(idx) / _map_w
 			var rel := Vector2(float(cx) - center2.x, float(cy) - center2.y)
@@ -5205,7 +5257,7 @@ func _on_connect_pressed() -> void:
 			break
 	tab["title"] = display_name
 	_net = PhiNet.new()
-	_net.map_size = _view_size
+	_net.map_size = 57
 	_net.desired_map_size = _view_size
 	tab["net"] = _net
 	var tab_id := int(tab["id"])
@@ -5233,6 +5285,9 @@ func _take_pristine_tab_index() -> int:
 
 func _on_net_closed() -> void:
 	_online = false
+	_login_announced_name = ""
+	_last_map_reply = 0
+	_upgrade_requested = false
 	_connect_btn.text = "接続"
 	_status_label.text = "offline"
 	_log("切断しました")
@@ -5244,38 +5299,78 @@ func _on_net_closed() -> void:
 		print("PHIA test: register closed")
 
 
+func _check_bigmap_watchdog() -> void:
+	# NeoPHI shape: enter at 57, wait 800ms, request desired
+	# 121/315 once, watch 1500ms, retry/fall back. No request is
+	# driven by repeated #name or map-size replies.
+	if not _online or _net == null or not _net.is_open():
+		return
+	var now := Time.get_ticks_msec()
+	if _bigmap_pending_since != 0:
+		if now - _bigmap_pending_since >= 800:
+			_bigmap_pending_since = 0
+			var target := 121 if _newmap_fell_back else _view_size
+			if target > _net.map_size:
+				_bigmap_attempts = 1
+				_upgrade_requested = target == 315
+				_net.send_line("#ex-map style=solid")
+				_net.send_line("#ex-map size=%d" % target)
+		return
+	if _net.map_size not in [121, 315]:
+		return
+	var reached := (_map_w_now == 21 and _map_h_now == 15) if _net.map_size == 315 else (_map_w_now == 11 and _map_h_now == 11)
+	if reached:
+		_bigmap_attempts = 0
+		return
+	if _bigmap_attempts == 0:
+		_bigmap_attempts = 1
+		_bigmap_pending_since = now - 800 + 1500
+	elif now - _bigmap_pending_since >= 1500 and _bigmap_pending_since != 0:
+		_bigmap_pending_since = 0
+		if _net.map_size == 315 and _bigmap_attempts >= 2:
+			_newmap_fell_back = true
+			_log("この世界は新マップ21x15に未対応のため、11x11で表示します")
+			_net.send_line("#ex-map size=121")
+		elif _bigmap_attempts < 3:
+			_bigmap_attempts += 1
+			_net.send_line("#ex-map size=%d" % _net.map_size)
+			_bigmap_pending_since = now - 800 + 1500
+
 func _on_net_event(event: Dictionary) -> void:
 	match String(event.get("type", "")):
 		"notice":
 			if event.has("name"):
-				_self_name = String(event["name"]).strip_edges()
-				if not _online:
-					# First login: drop the offline sample town so
-					# only the received board is drawn.
-					_clear_world()
-					_cell_holders.clear()
-					_obj_holders.clear()
-					_roof_nodes.clear()
-					_edge_nodes.clear()
-					_slab_nodes.clear()
-					_origin = Vector2i.ZERO
-					_prev_chip_ids.clear()
-					_board_sig = ""
-				_online = true
-				_refresh_title_overlay()
-				_connect_panel.visible = false
-				_status_label.text = "%s @ %s" % [_self_name, _world_name]
-				_log("ログイン: " + _self_name)
-				_sync_appraisal_context()
-				_save_active_tab()
-				_refresh_tab_bar()
-				if _view_size == 315 and _net != null:
-					var net_ref := _net
-					await get_tree().create_timer(0.8).timeout
-					if net_ref.is_open():
-						_upgrade_requested = true
-						net_ref.send_line("#ex-map size=%d" % _view_size)
-				print("PHIA online: login ", _self_name)
+				_login_notice_count += 1
+				var announced := String(event["name"]).strip_edges()
+				if _online and announced == _login_announced_name:
+					pass # repeated #name is not a new login; no log/re-request
+				else:
+					_self_name = announced
+					_login_announced_name = announced
+					if not _online:
+						# First login: drop the offline sample town so
+						# only the received board is drawn.
+						_clear_world()
+						_cell_holders.clear()
+						_obj_holders.clear()
+						_roof_nodes.clear()
+						_edge_nodes.clear()
+						_slab_nodes.clear()
+						_origin = Vector2i.ZERO
+						_prev_chip_ids.clear()
+						_board_sig = ""
+					_online = true
+					_refresh_title_overlay()
+					_connect_panel.visible = false
+					_status_label.text = "%s @ %s" % [_self_name, _world_name]
+					_log("ログイン: " + _self_name)
+					_sync_appraisal_context()
+					_save_active_tab()
+					_refresh_tab_bar()
+					_bigmap_pending_since = Time.get_ticks_msec()
+					_bigmap_attempts = 0
+					_newmap_fell_back = false
+					print("PHIA online: login ", _self_name)
 			if event.has("mapset"):
 				_mapset = String(event["mapset"])
 				_board_sig = ""
@@ -5366,7 +5461,12 @@ func _on_net_event(event: Dictionary) -> void:
 			_cond_text = String(event.get("text", ""))
 		"mapSizeReply":
 			var reply := int(event.get("size", 0))
-			print("PHIA online: map size reply ", reply)
+			_map_reply_count += 1
+			print("PHIA online: map size reply ", reply, " count=", _map_reply_count)
+			if reply == _last_map_reply:
+				return
+			_last_map_reply = reply
+			_debug_log("map size reply %d count=%d login_notices=%d m315_frames=%d" % [reply, _map_reply_count, _login_notice_count, _m315_frame_count])
 			if _view_size == 315 and reply == 121 and _upgrade_requested:
 				_log("この世界は新マップ21x15に未対応のため、11x11で表示します")
 			elif reply == 57:
@@ -5471,6 +5571,9 @@ func _clear_world() -> void:
 	_fx_nodes.clear()
 	_pets.clear()
 	_bubbles.clear()
+	_buildings.clear()
+	_roof_panels_cache.clear()
+	_lava_nodes.clear()
 	_preview_root = null
 	_board_sig = ""
 
@@ -5492,6 +5595,10 @@ func _apply_map(event: Dictionary) -> void:
 	var cells: Array = event.get("cells", [])
 	if w <= 0 or h <= 0 or cells.size() < w * h:
 		return
+	_map_w_now = w
+	_map_h_now = h
+	if w == 21 and h == 15:
+		_m315_frame_count += 1
 	# Signature over terrain + objects (not characters): rebuild
 	# the board only when it actually changes.
 	var sig := "%s|%dx%d|" % [_mapset, w, h]
@@ -6066,14 +6173,14 @@ func _run_test_walk() -> void:
 				_test_fast_next_msec = maxi(_test_fast_next_msec + 60, now)
 			return
 		_test_done = true
-		print(_perf_report())
+		print(_perf_report(), " map_replies=", _map_reply_count, " m315_frames=", _m315_frame_count, " login_notices=", _login_notice_count)
 		if _shot_path != "":
 			await get_tree().create_timer(1.0).timeout
 			await RenderingServer.frame_post_draw
 			var img := get_viewport().get_texture().get_image()
 			img.save_png(_shot_path)
 			print("PHIA screenshot saved: ", _shot_path, " ", img.get_size())
-		print(_perf_report())
+		print(_perf_report(), " map_replies=", _map_reply_count, " m315_frames=", _m315_frame_count, " login_notices=", _login_notice_count)
 		if _net != null:
 			_net.disconnect_graceful()
 		await get_tree().create_timer(3.0).timeout
@@ -6099,7 +6206,7 @@ func _run_test_walk() -> void:
 		_net.send_line(_test_chat)
 		_log("> " + _test_chat)
 	print("PHIA test: walk done cell=", _player_cell, " name=", _self_name)
-	print(_perf_report())
+	print(_perf_report(), " map_replies=", _map_reply_count, " m315_frames=", _m315_frame_count, " login_notices=", _login_notice_count)
 	if _shot_path != "":
 		await get_tree().create_timer(1.2).timeout
 		await RenderingServer.frame_post_draw
@@ -7146,6 +7253,10 @@ func _cycle_view_size() -> void:
 	if _online and _net != null:
 		_net.desired_map_size = _view_size
 		_upgrade_requested = _view_size == 315
+		_newmap_fell_back = false
+		_bigmap_attempts = 1
+		_bigmap_pending_since = Time.get_ticks_msec() - 800 + 1500
+		_net.send_line("#ex-map style=solid")
 		_net.send_line("#ex-map size=%d" % _view_size)
 	_save_config()
 
@@ -7583,7 +7694,7 @@ func _on_register_pressed() -> void:
 	_register_state = {"name": char_name, "password": _make_register_password(),
 		"mail": mail, "host": host, "port": port, "answers": {}}
 	_net = PhiNet.new()
-	_net.map_size = _view_size
+	_net.map_size = 57
 	_net.desired_map_size = _view_size
 	_net.login_override = ["#open newuser", "#version-cli 05107100",
 		"#map-iv 15", "#status-iv 30",
@@ -11986,7 +12097,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.5")
+	check.call("version", VERSION == "0.1.6")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -11996,8 +12107,8 @@ func _run_test_v012() -> void:
 		and _toolbar_buttons.size() >= 30)
 	check.call("talk button", _talk_button != null and _talk_button.visible
 		and _talk_button.text == "TALK")
-	check.call("camera guide visible", _camera_guide != null
-		and _camera_guide.visible and _camera_guide.text.contains("Shift+WASD"))
+	check.call("camera guide hidden", _camera_guide != null
+		and not _camera_guide.visible and _camera_guide.text.contains("Shift+WASD"))
 	# Camera: north default, Shift+WASD rotates, Shift+arrows stay
 	# NeoPHI movement, FIX locks, auto returns north on move start.
 	_camera_fixed = false

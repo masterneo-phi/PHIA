@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="PHIA"
-config/version="0.1.5"
+config/version="0.1.6"
 config/icon="res://assets/icon.png"
 boot_splash/bg_color=Color(0.063, 0.102, 0.188, 1)
 boot_splash/image="res://assets/title_logo.png"
@@ -27,3 +27,8 @@ renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/canvas_textures/default_texture_filter=0
 textures/vram_compression/import_etc2_astc=true
+
+[debug]
+
+file_logging/enable_file_logging=true
+file_logging/log_path="user://logs/godot.log"

@@ -77,21 +77,22 @@ static func login_lines(p_char_id: String, p_map_size: int, include_open: bool =
 		"#version-cli 05107100",
 		"#map-iv 2",
 		"#status-iv 2",
-		"#ex-map size=121",  # enter at 11x11; upgrade to new map after login if desired
+		"#ex-switch eagleeye=form",
+		"#ex-map size=57",  # NeoPHI shape: enter 7x7, upgrade after settling
 		"#ex-map style=solid",
 		"#ex-switch ex-move-recv=true",
 		"#ex-switch ex-list-mode-end=true",
+		"#ex-switch ex-disp-magic=true",
 		"#ex-switch ex-abspos=true",
 		"#ex-switch fx=1",
 		"#ex-switch height=1",
+		"#ex-switch fastmove=1",
+		"#ex-switch pet=1",
+		"#ex-switch job=1",
 		"#ex-switch big=1",
 		"#ex-switch edge=1",
 		"#ex-switch scene=1",
 		"#ex-switch tod=1",
-		"#ex-switch eagleeye=form",
-		"#ex-switch pet=1",
-		"#ex-switch fastmove=1",
-		"#ex-switch ex-disp-magic=true",
 	])
 	return lines
 
@@ -130,6 +131,10 @@ func connect_to(p_host: String, p_port: int, p_char_id: String) -> void:
 func send_line(line: String) -> void:
 	if line.contains("\r") or line.contains("\n"):
 		return
+	if line.begins_with("#ex-map size="):
+		var v := line.trim_prefix("#ex-map size=").strip_edges()
+		if v.is_valid_int():
+			map_size = int(v)
 	_send_queue.append(line)
 
 
