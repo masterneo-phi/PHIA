@@ -1,0 +1,316 @@
+{
+ "comment": "Object (phi.od) graphic -> 3D part. Key 'gra:DIR' (DIR = fixed row letter B/R/F/L, which selects the variant on furniture sheets) wins over 'gra', then patterns (glob), then fallback. Compass dirs N/E/S/W normalize to B/R/F/L for the variant and rotate the solid. Unknown objects fall back to the character inflate solid from their own graphic, or a crate if the graphic is missing: they never vanish.",
+ "fallback": {
+  "part": "inflate"
+ },
+ "entries": {
+  "LANU_Oac:B": {
+   "part": "table_round"
+  },
+  "LANU_Oac:R": {
+   "part": "table_round"
+  },
+  "LANU_Oac:F": {
+   "part": "table_long"
+  },
+  "LANU_Oac:L": {
+   "part": "counter"
+  },
+  "LANU_Oaclong:B": {
+   "part": "counter"
+  },
+  "LANU_Oaclong:R": {
+   "part": "counter"
+  },
+  "LANU_Oaclong:F": {
+   "part": "counter"
+  },
+  "LANU_Oaclong:L": {
+   "part": "counter"
+  },
+  "LANU_Rchair:B": {
+   "part": "fireplace"
+  },
+  "LANU_Rchair:R": {
+   "part": "stool",
+   "color": "#c65b8a"
+  },
+  "LANU_Rchair:F": {
+   "part": "stool"
+  },
+  "LANU_Rchair:L": {
+   "part": "lantern"
+  },
+  "elb_ob01:B": {
+   "part": "bed",
+   "color": "#e8e4da"
+  },
+  "elb_ob01:R": {
+   "part": "crystal_table"
+  },
+  "elb_ob01:F": {
+   "part": "cabinet"
+  },
+  "elb_ob01:L": {
+   "part": "fireplace",
+   "color": "#8a8d92"
+  },
+  "elb_ob02:B": {
+   "part": "cabinet",
+   "color": "#9a9da2"
+  },
+  "elb_ob02:R": {
+   "part": "cabinet",
+   "color": "#9a9da2"
+  },
+  "elb_ob02:F": {
+   "part": "cabinet",
+   "color": "#9a9da2"
+  },
+  "elb_ob02:L": {
+   "part": "cabinet",
+   "color": "#9a9da2"
+  },
+  "bm_bed:R": {
+   "part": "bed"
+  },
+  "bm_bed:F": {
+   "part": "bed"
+  },
+  "bm_bed:L": {
+   "part": "bed"
+  },
+  "bm_bed:B": {
+   "part": "person"
+  },
+  "LANU_ShelfR": {
+   "part": "bookshelf"
+  },
+  "hondana": {
+   "part": "bookshelf"
+  },
+  "barrel": {
+   "part": "barrel"
+  },
+  "mizuoke_phi": {
+   "part": "water_tub"
+  },
+  "bm_sekihi:B": {
+   "part": "stele"
+  },
+  "bm_sekihi:F": {
+   "part": "stele"
+  },
+  "bm_sekihi:R": {
+   "part": "statue"
+  },
+  "bm_sekihi:L": {
+   "part": "rockpile"
+  },
+  "obj_kaidan": {
+   "part": "stairs_obj"
+  },
+  "kamado_phi": {
+   "part": "stove"
+  },
+  "LANU_Flowers": {
+   "part": "flowers"
+  },
+  "Rg_LampFloor": {
+   "part": "torch"
+  },
+  "Rg_Funsui": {
+   "part": "fountain"
+  },
+  "Rg_Mahoujin": {
+   "part": "magic_circle"
+  },
+  "kb-set05:B": {
+   "part": "stele",
+   "color": "#6d7076"
+  },
+  "kb-set05:R": {
+   "part": "magic_circle",
+   "color": "#5a5e66"
+  },
+  "kb-set05:F": {
+   "part": "stone_wall"
+  },
+  "kb-set05:L": {
+   "part": "flowers",
+   "color": "#c23b3b"
+  },
+  "point": {
+   "part": "flag"
+  },
+  "LANU_Crystal": {
+   "part": "crystal"
+  },
+  "LANU_Cabbage": {
+   "part": "cabbage"
+  },
+  "LANU_Carrot": {
+   "part": "carrot"
+  },
+  "bm_t_hako:B": {
+   "part": "chest"
+  },
+  "bm_t_hako:R": {
+   "part": "crystal",
+   "color": "#7fb2e8"
+  },
+  "bm_t_hako:F": {
+   "part": "chest",
+   "color": "#3b5fa8"
+  },
+  "bm_t_hako:L": {
+   "part": "chest",
+   "color": "#e8e8ec"
+  },
+  "bm_door": {
+   "part": "door_panel"
+  },
+  "bm_doorl": {
+   "part": "door_panel",
+   "color": "#7a6a55"
+  },
+  "tokei_phi": {
+   "part": "clock"
+  },
+  "k_kago": {
+   "part": "basket"
+  },
+  "bm_gate": {
+   "part": "gate"
+  },
+  "bm_kazari": {
+   "part": "banner"
+  },
+  "bm_komono": {
+   "part": "flowers"
+  },
+  "bm_mono": {
+   "part": "crate_goods"
+  },
+  "link": {
+   "part": "gate",
+   "color": "#9a9da2"
+  },
+  "obj01": {
+   "part": "stele"
+  },
+  "nabe": {
+   "part": "pot"
+  },
+  "Rg_Board": {
+   "part": "signboard"
+  },
+  "mc_sink": {
+   "part": "counter",
+   "color": "#cfd6da"
+  },
+  "mc_butudan": {
+   "part": "cabinet",
+   "color": "#5a4230"
+  },
+  "mc_tansu": {
+   "part": "cabinet"
+  },
+  "bm_naisou": {
+   "part": "banner",
+   "color": "#a83b3b"
+  },
+  "bm_smdh": {
+   "part": "gate",
+   "color": "#8a8d92"
+  },
+  "kamidake": {
+   "part": "cabinet"
+  },
+  "carddes": {
+   "part": "counter"
+  }
+ },
+ "patterns": [
+  {
+   "match": "mc_body*",
+   "part": "person"
+  },
+  {
+   "match": "mc_c*",
+   "part": "person"
+  },
+  {
+   "match": "mc_staff_*",
+   "part": "person"
+  },
+  {
+   "match": "t_*",
+   "part": "person"
+  },
+  {
+   "match": "bm_oyazi",
+   "part": "person"
+  },
+  {
+   "match": "bm_oba",
+   "part": "person"
+  },
+  {
+   "match": "bm_gaki",
+   "part": "person"
+  },
+  {
+   "match": "hito_*",
+   "part": "person"
+  },
+  {
+   "match": "elb_p*",
+   "part": "person"
+  },
+  {
+   "match": "LANU_Jiji",
+   "part": "person"
+  },
+  {
+   "match": "LANU_Oyaji",
+   "part": "person"
+  },
+  {
+   "match": "elf_*",
+   "part": "person"
+  },
+  {
+   "match": "*bed*",
+   "part": "bed"
+  },
+  {
+   "match": "*chair*",
+   "part": "chair"
+  },
+  {
+   "match": "*shelf*",
+   "part": "bookshelf"
+  },
+  {
+   "match": "*door*",
+   "part": "door_panel"
+  },
+  {
+   "match": "*lamp*",
+   "part": "torch"
+  },
+  {
+   "match": "*flower*",
+   "part": "flowers"
+  },
+  {
+   "match": "*barrel*",
+   "part": "barrel"
+  },
+  {
+   "match": "*hako*",
+   "part": "chest"
+  }
+ ]
+}

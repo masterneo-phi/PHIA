@@ -1,0 +1,683 @@
+{
+ "comment": "Chip -> 3D part mapping. Key: mapset name, then chip id as string. Unknown chips fall back to 'fallback'. Wall entries may carry stories / wall_height / eave_color. Roofs are off by default (eaves/cornice only); add 'roof': true (optionally roof_height / roof_color / roof_style) only for buildings that should keep a roof in the default mode. See data/roof_parts.json. Real* mapsets: chip id = terrain category index from tools/convert_crop.py (real phi.dd crops); dungeon/field wall-like terrains map to rock_wall/cliff with eave=false, no_roof=true so caves and cliffs never get house eaves or roofs.",
+ "fallback": {
+  "part": "grass"
+ },
+ "mapsets": {
+  "Town": {
+   "0": {
+    "part": "grass"
+   },
+   "1": {
+    "part": "dirt"
+   },
+   "2": {
+    "part": "cobble"
+   },
+   "3": {
+    "part": "water"
+   },
+   "4": {
+    "part": "stone_floor"
+   },
+   "5": {
+    "part": "wall"
+   },
+   "6": {
+    "part": "door"
+   },
+   "7": {
+    "part": "window_wall"
+   },
+   "8": {
+    "part": "tree"
+   },
+   "9": {
+    "part": "rock"
+   },
+   "10": {
+    "part": "fence"
+   },
+   "11": {
+    "part": "bridge"
+   },
+   "12": {
+    "part": "stairs"
+   },
+   "13": {
+    "part": "sand"
+   },
+   "14": {
+    "part": "flower_grass"
+   },
+   "15": {
+    "part": "well"
+   },
+   "16": {
+    "part": "lamp"
+   },
+   "17": {
+    "part": "signpost"
+   },
+   "18": {
+    "part": "crate"
+   },
+   "19": {
+    "part": "wood_floor"
+   },
+   "20": {
+    "part": "wall",
+    "stories": 2,
+    "roof_color": "#5c70a0"
+   }
+  },
+  "RealTown": {
+   "0": {
+    "part": "cobble"
+   },
+   "1": {
+    "part": "plate"
+   },
+   "2": {
+    "part": "wall"
+   },
+   "3": {
+    "part": "wall"
+   },
+   "4": {
+    "part": "window_wall"
+   },
+   "5": {
+    "part": "glass_wall",
+    "eave": false,
+    "no_roof": true
+   },
+   "6": {
+    "part": "door"
+   },
+   "7": {
+    "part": "locked_door"
+   },
+   "8": {
+    "part": "secret_door_metal"
+   },
+   "9": {
+    "part": "secret_door_brick"
+   },
+   "10": {
+    "part": "bars",
+    "eave": false,
+    "no_roof": true
+   },
+   "11": {
+    "part": "barrier_intelligent"
+   },
+   "12": {
+    "part": "barrier_monster"
+   },
+   "13": {
+    "part": "tree"
+   },
+   "14": {
+    "part": "rock"
+   },
+   "15": {
+    "part": "water"
+   },
+   "16": {
+    "part": "deep_water"
+   },
+   "17": {
+    "part": "grass"
+   },
+   "18": {
+    "part": "flower_grass"
+   },
+   "19": {
+    "part": "circle"
+   },
+   "20": {
+    "part": "circle_locked"
+   },
+   "21": {
+    "part": "storehouse"
+   },
+   "22": {
+    "part": "mist"
+   },
+   "23": {
+    "part": "antimagic"
+   },
+   "24": {
+    "part": "barrier_astral"
+   },
+   "25": {
+    "part": "invisible"
+   },
+   "26": {
+    "part": "lava"
+   },
+   "27": {
+    "part": "stairs"
+   },
+   "28": {
+    "part": "bridge"
+   },
+   "29": {
+    "part": "wood_floor"
+   },
+   "30": {
+    "part": "door_open"
+   }
+  },
+  "RealDungeon": {
+   "0": {
+    "part": "floor_stone"
+   },
+   "1": {
+    "part": "plate"
+   },
+   "2": {
+    "part": "rock_wall",
+    "eave": false,
+    "no_roof": true
+   },
+   "3": {
+    "part": "rock_wall",
+    "eave": false,
+    "no_roof": true
+   },
+   "4": {
+    "part": "rock_wall",
+    "eave": false,
+    "no_roof": true
+   },
+   "5": {
+    "part": "glass_wall",
+    "eave": false,
+    "no_roof": true
+   },
+   "6": {
+    "part": "door"
+   },
+   "7": {
+    "part": "locked_door"
+   },
+   "8": {
+    "part": "secret_door_metal"
+   },
+   "9": {
+    "part": "secret_door_brick"
+   },
+   "10": {
+    "part": "bars",
+    "eave": false,
+    "no_roof": true
+   },
+   "11": {
+    "part": "barrier_intelligent"
+   },
+   "12": {
+    "part": "barrier_monster"
+   },
+   "13": {
+    "part": "tree"
+   },
+   "14": {
+    "part": "rock_wall",
+    "eave": false,
+    "no_roof": true
+   },
+   "15": {
+    "part": "water"
+   },
+   "16": {
+    "part": "deep_water"
+   },
+   "17": {
+    "part": "grass"
+   },
+   "18": {
+    "part": "flower_grass"
+   },
+   "19": {
+    "part": "circle"
+   },
+   "20": {
+    "part": "circle_locked"
+   },
+   "21": {
+    "part": "storehouse"
+   },
+   "22": {
+    "part": "mist"
+   },
+   "23": {
+    "part": "antimagic"
+   },
+   "24": {
+    "part": "barrier_astral"
+   },
+   "25": {
+    "part": "invisible"
+   },
+   "26": {
+    "part": "lava"
+   },
+   "27": {
+    "part": "stairs"
+   },
+   "28": {
+    "part": "bridge"
+   },
+   "29": {
+    "part": "wood_floor"
+   },
+   "30": {
+    "part": "door_open"
+   }
+  },
+  "RealField": {
+   "0": {
+    "part": "grass"
+   },
+   "1": {
+    "part": "plate"
+   },
+   "2": {
+    "part": "cliff",
+    "eave": false,
+    "no_roof": true
+   },
+   "3": {
+    "part": "cliff",
+    "eave": false,
+    "no_roof": true
+   },
+   "4": {
+    "part": "cliff",
+    "eave": false,
+    "no_roof": true
+   },
+   "5": {
+    "part": "water"
+   },
+   "6": {
+    "part": "signpost"
+   },
+   "7": {
+    "part": "locked_door"
+   },
+   "8": {
+    "part": "secret_door_metal"
+   },
+   "9": {
+    "part": "secret_door_brick"
+   },
+   "10": {
+    "part": "fence"
+   },
+   "11": {
+    "part": "barrier_intelligent"
+   },
+   "12": {
+    "part": "barrier_monster"
+   },
+   "13": {
+    "part": "tree"
+   },
+   "14": {
+    "part": "rock"
+   },
+   "15": {
+    "part": "water"
+   },
+   "16": {
+    "part": "deep_water"
+   },
+   "17": {
+    "part": "grass"
+   },
+   "18": {
+    "part": "flower_grass"
+   },
+   "19": {
+    "part": "circle"
+   },
+   "20": {
+    "part": "circle_locked"
+   },
+   "21": {
+    "part": "storehouse"
+   },
+   "22": {
+    "part": "mist"
+   },
+   "23": {
+    "part": "antimagic"
+   },
+   "24": {
+    "part": "barrier_astral"
+   },
+   "25": {
+    "part": "invisible"
+   },
+   "26": {
+    "part": "lava"
+   },
+   "27": {
+    "part": "stairs"
+   },
+   "28": {
+    "part": "bridge"
+   },
+   "29": {
+    "part": "wood_floor"
+   },
+   "30": {
+    "part": "door_open"
+   }
+  },
+  "RealFieldSnow": {
+   "0": {
+    "part": "snow"
+   },
+   "1": {
+    "part": "plate"
+   },
+   "2": {
+    "part": "cliff",
+    "eave": false,
+    "no_roof": true
+   },
+   "3": {
+    "part": "cliff",
+    "eave": false,
+    "no_roof": true
+   },
+   "4": {
+    "part": "cliff",
+    "eave": false,
+    "no_roof": true
+   },
+   "5": {
+    "part": "water"
+   },
+   "6": {
+    "part": "signpost"
+   },
+   "7": {
+    "part": "locked_door"
+   },
+   "8": {
+    "part": "secret_door_metal"
+   },
+   "9": {
+    "part": "secret_door_brick"
+   },
+   "10": {
+    "part": "fence"
+   },
+   "11": {
+    "part": "barrier_intelligent"
+   },
+   "12": {
+    "part": "barrier_monster"
+   },
+   "13": {
+    "part": "tree"
+   },
+   "14": {
+    "part": "rock"
+   },
+   "15": {
+    "part": "water"
+   },
+   "16": {
+    "part": "deep_water"
+   },
+   "17": {
+    "part": "snow"
+   },
+   "18": {
+    "part": "flower_grass"
+   },
+   "19": {
+    "part": "circle"
+   },
+   "20": {
+    "part": "circle_locked"
+   },
+   "21": {
+    "part": "storehouse"
+   },
+   "22": {
+    "part": "mist"
+   },
+   "23": {
+    "part": "antimagic"
+   },
+   "24": {
+    "part": "barrier_astral"
+   },
+   "25": {
+    "part": "invisible"
+   },
+   "26": {
+    "part": "lava"
+   },
+   "27": {
+    "part": "stairs"
+   },
+   "28": {
+    "part": "bridge"
+   },
+   "29": {
+    "part": "wood_floor"
+   },
+   "30": {
+    "part": "door_open"
+   }
+  },
+  "RealFieldSand": {
+   "0": {
+    "part": "sand"
+   },
+   "1": {
+    "part": "plate"
+   },
+   "2": {
+    "part": "cliff",
+    "eave": false,
+    "no_roof": true
+   },
+   "3": {
+    "part": "cliff",
+    "eave": false,
+    "no_roof": true
+   },
+   "4": {
+    "part": "cliff",
+    "eave": false,
+    "no_roof": true
+   },
+   "5": {
+    "part": "water"
+   },
+   "6": {
+    "part": "signpost"
+   },
+   "7": {
+    "part": "locked_door"
+   },
+   "8": {
+    "part": "secret_door_metal"
+   },
+   "9": {
+    "part": "secret_door_brick"
+   },
+   "10": {
+    "part": "fence"
+   },
+   "11": {
+    "part": "barrier_intelligent"
+   },
+   "12": {
+    "part": "barrier_monster"
+   },
+   "13": {
+    "part": "tree"
+   },
+   "14": {
+    "part": "rock"
+   },
+   "15": {
+    "part": "water"
+   },
+   "16": {
+    "part": "deep_water"
+   },
+   "17": {
+    "part": "sand"
+   },
+   "18": {
+    "part": "flower_grass"
+   },
+   "19": {
+    "part": "circle"
+   },
+   "20": {
+    "part": "circle_locked"
+   },
+   "21": {
+    "part": "storehouse"
+   },
+   "22": {
+    "part": "mist"
+   },
+   "23": {
+    "part": "antimagic"
+   },
+   "24": {
+    "part": "barrier_astral"
+   },
+   "25": {
+    "part": "invisible"
+   },
+   "26": {
+    "part": "lava"
+   },
+   "27": {
+    "part": "stairs"
+   },
+   "28": {
+    "part": "bridge"
+   },
+   "29": {
+    "part": "wood_floor"
+   },
+   "30": {
+    "part": "door_open"
+   }
+  },
+  "Catalog": {
+   "0": {
+    "part": "cobble"
+   },
+   "1": {
+    "part": "plate"
+   },
+   "2": {
+    "part": "wall"
+   },
+   "3": {
+    "part": "wall"
+   },
+   "4": {
+    "part": "window_wall"
+   },
+   "5": {
+    "part": "glass_wall",
+    "eave": false,
+    "no_roof": true
+   },
+   "6": {
+    "part": "door"
+   },
+   "7": {
+    "part": "locked_door"
+   },
+   "8": {
+    "part": "secret_door_metal"
+   },
+   "9": {
+    "part": "secret_door_brick"
+   },
+   "10": {
+    "part": "bars",
+    "eave": false,
+    "no_roof": true
+   },
+   "11": {
+    "part": "barrier_intelligent"
+   },
+   "12": {
+    "part": "barrier_monster"
+   },
+   "13": {
+    "part": "tree"
+   },
+   "14": {
+    "part": "rock"
+   },
+   "15": {
+    "part": "water"
+   },
+   "16": {
+    "part": "deep_water"
+   },
+   "17": {
+    "part": "grass"
+   },
+   "18": {
+    "part": "flower_grass"
+   },
+   "19": {
+    "part": "circle"
+   },
+   "20": {
+    "part": "circle_locked"
+   },
+   "21": {
+    "part": "storehouse"
+   },
+   "22": {
+    "part": "mist"
+   },
+   "23": {
+    "part": "antimagic"
+   },
+   "24": {
+    "part": "barrier_astral"
+   },
+   "25": {
+    "part": "invisible"
+   },
+   "26": {
+    "part": "lava"
+   },
+   "27": {
+    "part": "stairs"
+   },
+   "28": {
+    "part": "bridge"
+   },
+   "29": {
+    "part": "wood_floor"
+   },
+   "30": {
+    "part": "door_open"
+   }
+  }
+ }
+}

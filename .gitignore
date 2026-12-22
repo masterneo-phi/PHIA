@@ -1,0 +1,14 @@
+# Godot generated cache
+.godot/
+
+# Exported binaries
+dist/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Graphics are loaded at runtime and are not bundled
+*.bmp
+
+.DS_Store
