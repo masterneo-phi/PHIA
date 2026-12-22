@@ -197,7 +197,8 @@ func _build_environment(style: String = "") -> void:
 	add_child(we)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52.0, -38.0, 0.0)
-	sun.light_energy = 0.95
+	sun.light_energy = 0.88
+	sun.shadow_blur = 1.6
 	sun.light_color = Color(1.0, 0.96, 0.88)
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
@@ -208,7 +209,7 @@ func _build_environment(style: String = "") -> void:
 	# of collapsing to black.
 	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-38.0, 142.0, 0.0)
-	fill.light_energy = 0.26
+	fill.light_energy = 0.30
 	fill.light_color = Color(0.82, 0.90, 1.0)
 	fill.shadow_enabled = false
 	add_child(fill)
@@ -524,6 +525,7 @@ func _finish_building(b: Dictionary) -> void:
 	var roof_style := ""
 	var eave_color := ""
 	var roof_specified := false
+	var no_roof := false
 	for idx in b["walls"]:
 		var opts: Dictionary = _chip_opts_grid[idx]
 		stories = maxi(stories, int(opts.get("stories", 1)))
@@ -540,6 +542,10 @@ func _finish_building(b: Dictionary) -> void:
 		if opts.get("roof", false) == true \
 				or String(opts.get("roof_style", "")) not in ["", "none"]:
 			roof_specified = true
+		# Glass / rock / cliff entries carry no_roof: such a building
+		# never gets a roof in any mode (no glass roof).
+		if opts.get("no_roof", false) == true:
+			no_roof = true
 	var footprint := (max_x - min_x + 1) * (max_y - min_y + 1)
 	for rule_v in _roof_config.get("by_size", []):
 		var rule: Dictionary = rule_v
@@ -567,6 +573,10 @@ func _finish_building(b: Dictionary) -> void:
 	if not (b["courtyard"] as Dictionary).is_empty() \
 			and (b["interior"] as Dictionary).is_empty():
 		roof_style = "none"
+	if no_roof:
+		roof_style = "none"
+		roof_specified = false
+		b["roof_specified"] = false
 	b["roof_style"] = roof_style
 
 
@@ -735,8 +745,16 @@ func _hash2(x: int, y: int, salt: int) -> int:
 
 
 func _vary(color: Color, x: int, y: int, amount: float) -> Color:
-	var f := 1.0 + (float(_hash2(x, y, 7) % 100) / 100.0 - 0.5) * 2.0 * amount
-	return Color(color.r * f, color.g * f, color.b * f)
+	# Smooth low-frequency variation in world space: neighbouring
+	# cells get nearly the same factor, so large ground / wall areas
+	# drift in tone instead of stepping at every cell boundary
+	# (per-cell hash variation read as tile seams / Minecraft blocks).
+	var fx := float(x)
+	var fy := float(y)
+	var wave := sin(fx * 0.53 + fy * 0.31) * 0.6 \
+		+ sin(fy * 0.47 - fx * 0.23 + 1.7) * 0.4
+	var f := 1.0 + wave * amount
+	return Color(color.r * f, color.g * f, color.b * f, color.a)
 
 
 # ------------------------------------------------------------- palette
@@ -770,12 +788,17 @@ func _pal_ground(fallback: Color) -> Color:
 
 
 func _joint_lines(p: Vector3, x: int, y: int, col: Color) -> void:
-	# Cobble / stone-tile joints on a ground cell.
-	_box(self, p + Vector3(0, 0.012, 0), Vector3(1.0, 0.025, 0.07), col)
-	_box(self, p + Vector3(0, 0.012, 0), Vector3(0.07, 0.025, 1.0), col)
-	var off := 0.25 if (x + y) % 2 == 0 else -0.25
-	_box(self, p + Vector3(off, 0.012, 0.25), Vector3(0.07, 0.025, 0.5), col)
-	_box(self, p + Vector3(-off, 0.012, -0.25), Vector3(0.07, 0.025, 0.5), col)
+	# Cobble / stone-tile joints: a paving pattern in world space,
+	# offset so no joint falls on a cell boundary. The pattern is
+	# continuous across cells (period 0.5, staggered), so it reads
+	# as paving, not as the tile grid.
+	var soft := Color(col.r, col.g, col.b, 0.45)
+	for off in [-0.25, 0.25]:
+		_box(self, p + Vector3(0, 0.006, off), Vector3(1.0, 0.012, 0.03), soft)
+	var stagger := 0.25 if y % 2 == 0 else -0.25
+	for off in [-0.25, 0.25]:
+		var vx: float = clampf(stagger + off, -0.48, 0.48)
+		_box(self, p + Vector3(vx, 0.006, 0), Vector3(0.03, 0.012, 1.0), soft)
 
 func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 	var part := _part_at(x, y)
@@ -793,15 +816,13 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 		"sand":
 			_ground_tile(p, _vary(_pal(x, y, Color(0.86, 0.76, 0.55)), x, y, 0.05))
 		"cobble":
-			_ground_tile(p, _vary(_pal(x, y, Color(0.44, 0.45, 0.50), -1), x, y, 0.06))
-			_box(self, p + Vector3(0, 0.015, 0), Vector3(0.92, 0.05, 0.92),
-				_vary(_pal(x, y, Color(0.52, 0.53, 0.58)), x, y, 0.08))
+			_ground_tile(p, _vary(_pal(x, y, Color(0.50, 0.51, 0.56)), x, y, 0.05))
 			_joint_lines(p, x, y, _pal(x, y, Color(0.34, 0.35, 0.40), -1))
 		"stone_floor":
 			_box(self, p + Vector3(0, 0.225, 0), Vector3(1.0, 0.45, 1.0),
 				_vary(Color(0.62, 0.60, 0.58), x, y, 0.05))
-			_box(self, p + Vector3(0, 0.465, 0), Vector3(0.9, 0.03, 0.9),
-				_vary(Color(0.70, 0.68, 0.66), x, y, 0.05))
+			_box(self, p + Vector3(0, 0.465, 0), Vector3(1.0, 0.03, 1.0),
+				_vary(Color(0.66, 0.64, 0.62), x, y, 0.04))
 		"water":
 			_box(self, p + Vector3(0, -0.22, 0), Vector3(1.0, 0.2, 1.0), Color(0.16, 0.30, 0.42))
 			var w := _box(self, p + Vector3(0, -0.06, 0), Vector3(1.0, 0.06, 1.0),
@@ -855,7 +876,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
 				_vary(_pal(x, y, Color(0.68, 0.52, 0.34)), x, y, 0.05))
 			# Plank seams + grain, in the chip's dark tone.
-			for dz in [-0.33, 0.0, 0.33]:
+			for dz in [-0.25, 0.25]:
 				_box(self, p + Vector3(0, 0.005, dz), Vector3(1.0, 0.02, 0.045),
 					_pal(x, y, Color(0.55, 0.41, 0.26), -1))
 			_box(self, p + Vector3(0.18, 0.005, -0.16), Vector3(0.5, 0.015, 0.03),
@@ -873,9 +894,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 					_pal(x, y, Color(0.45, 0.32, 0.20), -1))
 		"floor_stone":
 			_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
-				_vary(_pal(x, y, Color(0.42, 0.42, 0.46), -1), x, y, 0.08))
-			_box(self, p + Vector3(0, 0.005, 0), Vector3(0.94, 0.02, 0.94),
-				_vary(_pal(x, y, Color(0.50, 0.50, 0.54)), x, y, 0.08))
+				_vary(_pal(x, y, Color(0.48, 0.48, 0.52)), x, y, 0.06))
 			_joint_lines(p, x, y, _pal(x, y, Color(0.30, 0.30, 0.34), -1))
 		"snow":
 			_ground_tile(p, _vary(_pal(x, y, Color(0.92, 0.94, 0.97)), x, y, 0.03))
@@ -891,11 +910,23 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_ground_tile(p, _vary(_pal_ground(Color(0.50, 0.48, 0.45)), x, y, 0.05))
 			_bars_cell(p, x, y)
 		"plate":
-			_ground_tile(p, _vary(_pal_ground(Color(0.50, 0.48, 0.45)), x, y, 0.05))
-			_cylinder(self, p + Vector3(0, 0.035, 0), 0.34, 0.07,
-				_pal(x, y, Color(0.62, 0.58, 0.52)))
-			_cylinder(self, p + Vector3(0, 0.075, 0), 0.24, 0.02,
-				_pal(x, y, Color(0.45, 0.42, 0.40), -1))
+			# Pressure plate (o): a square plate set flush into the
+			# ground, no seam around it (user decision 2026-12-22).
+			# Only a shallow inset groove marks it as steppable.
+			_ground_tile(p, _vary(_pal_ground(Color(0.50, 0.48, 0.45)), x, y, 0.04))
+			_box(self, p + Vector3(0, 0.012, 0), Vector3(1.0, 0.024, 1.0),
+				_pal(x, y, Color(0.60, 0.56, 0.50)))
+			# Groove only on the outer edge of a plate region, so a
+			# run of plates is one flush square field with no seams
+			# between cells.
+			var groove := _pal(x, y, Color(0.42, 0.40, 0.38), -1)
+			for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
+				var d: Vector2i = d_v
+				if _part_at(x + d.x, y + d.y) == "plate":
+					continue
+				_box(self, p + Vector3(d.x * 0.38, 0.026, d.y * 0.38),
+					Vector3(0.80 if d.y != 0 else 0.04, 0.008,
+						0.04 if d.y != 0 else 0.80), groove)
 		"deep_water":
 			_box(self, p + Vector3(0, -0.30, 0), Vector3(1.0, 0.2, 1.0),
 				Color(0.05, 0.12, 0.24))
@@ -947,66 +978,82 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			var d: Vector2i = d_v
 			if _part_at(x + d.x, y + d.y) in WALL_PARTS:
 				var strip := _box(self,
-					p + Vector3(d.x * 0.40, 0.035, d.y * 0.40),
-					Vector3(0.20 if d.x != 0 else 1.0, 0.012,
-						0.20 if d.y != 0 else 1.0),
-					Color(0.05, 0.05, 0.06, 0.28))
+					p + Vector3(d.x * 0.43, 0.02, d.y * 0.43),
+					Vector3(0.14 if d.x != 0 else 1.0, 0.012,
+						0.14 if d.y != 0 else 1.0),
+					Color(0.05, 0.05, 0.06, 0.15))
 				strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _ground_tile(p: Vector3, color: Color) -> void:
-	# Base block with a slightly inset, lighter top plate (a cheap
-	# bevel that catches an edge highlight) plus deterministic
-	# speckle patches so large flat areas keep a grain instead of
-	# reading as one flat colour. Same cell, same pattern.
-	_box(self, p + Vector3(0, -0.09, 0), Vector3(1.0, 0.18, 1.0),
-		color.darkened(0.10))
-	_box(self, p + Vector3(0, 0.008, 0), Vector3(0.96, 0.035, 0.96), color)
-	var gx := int(round(p.x * 2.0)) + 512
-	var gy := int(round(p.z * 2.0)) + 512
-	var rng := RandomNumberGenerator.new()
-	rng.seed = _hash2(gx, gy, 97)
-	for i in 3:
-		var off := Vector3(rng.randf_range(-0.34, 0.34), 0.03,
-			rng.randf_range(-0.34, 0.34))
-		var sz := rng.randf_range(0.10, 0.24)
-		var c := color.darkened(rng.randf_range(0.05, 0.16)) if i % 2 == 0 \
-			else color.lightened(rng.randf_range(0.04, 0.10))
-		var patch := _box(self, p + off, Vector3(sz, 0.012, sz * 0.72), c)
-		patch.rotation_degrees.y = rng.randf_range(0.0, 180.0)
-		patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# One flush slab whose top is the ground surface. No inset top
+	# plate and no per-cell speckle patches: those drew a bevel and
+	# a pattern break on every cell, so fields read as a grid of
+	# blocks (tile seams). Tone drift comes from _vary (smooth in
+	# world space) and the triplanar grain texture, both continuous
+	# across cell boundaries.
+	var slab := _box(self, p + Vector3(0, -0.09, 0), Vector3(1.0, 0.18, 1.0), color)
+	slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 # ---------------------------------------------------------------- parts
 
 func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
-	# Protection circle (x / % locked): glowing ring + inner disc on
-	# the floor. Locked variant is redder with a cross seal.
-	var col := Color(0.95, 0.45, 0.30) if locked else Color(0.45, 0.80, 0.95)
-	# The 2D chip draws the circle as a lidded box, so keep that
-	# silhouette and put the glowing ring on its lid.
-	_box(self, p + Vector3(0, 0.20, 0), Vector3(0.72, 0.40, 0.58),
-		_pal(x, y, Color(0.52, 0.42, 0.30), 0, 0.7))
-	_box(self, p + Vector3(0, 0.44, 0), Vector3(0.78, 0.10, 0.64),
-		_pal(x, y, Color(0.62, 0.50, 0.36), 0, 0.7))
-	_cylinder(self, p + Vector3(0, 0.50, 0), 0.30, 0.025,
-		Color(col.r, col.g, col.b, 0.35))
-	for i in 16:
-		var a := TAU * float(i) / 16.0
-		var seg := _box(self, p + Vector3(cos(a) * 0.28, 0.515, sin(a) * 0.28),
-			Vector3(0.14, 0.04, 0.07), col, 0.9)
-		seg.rotation_degrees.y = -rad_to_deg(a)
-		seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	for i in 4:
-		var a2 := TAU * float(i) / 4.0 + 0.4
-		_sphere(self, p + Vector3(cos(a2) * 0.18, 0.53, sin(a2) * 0.18),
-			0.045, col.lightened(0.3), Vector3(1, 0.6, 1), 0.8)
+	# Protection circle (x) / locked circle (%): a treasure chest
+	# (user decision 2026-12-22). Wooden body, rounded lid, metal
+	# bands and a lock plate with a keyhole on the south face. The
+	# locked variant is distinguished by a red seal cross over the
+	# lid and a larger lock, instead of the plain chest's faint
+	# blue glow at the keyhole.
+	var wood := _pal(x, y, Color(0.52, 0.38, 0.24), 0, 0.65)
+	var wood_dark := wood.darkened(0.22)
+	var metal := Color(0.45, 0.47, 0.52)
+	var gold := Color(0.85, 0.68, 0.30)
+	var holder := Node3D.new()
+	holder.position = p
+	add_child(holder)
+	# Body with plank seams on the front face.
+	_box(holder, Vector3(0, 0.21, 0), Vector3(0.78, 0.42, 0.58), wood)
+	for dz in [-0.29, 0.29]:
+		for dy in [0.14, 0.28]:
+			_box(holder, Vector3(0, dy, dz), Vector3(0.78, 0.025, 0.012), wood_dark)
+	# Rounded lid: a half-cylinder lying across the body, plus
+	# end caps slightly wider than the body.
+	var lid := _cylinder(holder, Vector3(0, 0.42, 0), 0.29, 0.78, wood.lightened(0.06))
+	lid.rotation_degrees = Vector3(0, 0, 90)
+	lid.scale = Vector3(1.0, 1.0, 0.72)
+	for dx in [-0.40, 0.40]:
+		var cap := _cylinder(holder, Vector3(dx, 0.42, 0), 0.30, 0.05, wood_dark)
+		cap.rotation_degrees = Vector3(0, 0, 90)
+		cap.scale = Vector3(1.0, 1.0, 0.72)
+	# Metal bands over body and lid.
+	for dx in [-0.27, 0.27]:
+		_box(holder, Vector3(dx, 0.21, 0), Vector3(0.09, 0.44, 0.60), metal)
+		var band := _cylinder(holder, Vector3(dx, 0.42, 0), 0.305, 0.09, metal)
+		band.rotation_degrees = Vector3(0, 0, 90)
+		band.scale = Vector3(1.0, 1.0, 0.72)
+	# Lock plate + keyhole on the south face.
+	var lock_h := 0.30 if locked else 0.24
+	_box(holder, Vector3(0, 0.40, 0.305), Vector3(0.18, lock_h, 0.05), gold)
+	var keyhole := _cylinder(holder, Vector3(0, 0.45, 0.335), 0.035, 0.03,
+		Color(0.12, 0.10, 0.08))
+	keyhole.rotation_degrees = Vector3(90, 0, 0)
+	_box(holder, Vector3(0, 0.38, 0.335), Vector3(0.035, 0.09, 0.03),
+		Color(0.12, 0.10, 0.08))
 	if locked:
-		for rot in [45.0, -45.0]:
-			var bar := _box(self, p + Vector3(0, 0.53, 0),
-				Vector3(0.52, 0.025, 0.06), col.darkened(0.1), 0.6)
+		# Red seal cross over the lid + a wax seal disc at the lock.
+		var seal := Color(0.85, 0.30, 0.22)
+		for rot in [38.0, -38.0]:
+			var bar := _box(holder, Vector3(0, 0.66, 0),
+				Vector3(0.86, 0.035, 0.13), seal, 0.35)
 			bar.rotation_degrees.y = rot
-			bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var disc := _cylinder(holder, Vector3(0, 0.40, 0.345), 0.075, 0.03, seal)
+		disc.rotation_degrees = Vector3(90, 0, 0)
+	else:
+		# Faint blue protection glow spilling from the keyhole seam.
+		var glow := _box(holder, Vector3(0, 0.425, 0.30),
+			Vector3(0.70, 0.025, 0.02), Color(0.45, 0.80, 0.95), 0.9)
+		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _storehouse_cell(p: Vector3, x: int, y: int) -> void:
@@ -1023,19 +1070,18 @@ func _storehouse_cell(p: Vector3, x: int, y: int) -> void:
 
 
 func _mist_cell(p: Vector3, x: int, y: int) -> void:
-	# Mist (//): stacked translucent slabs with deterministic
-	# offsets; neighbours overlap so a mist field reads as one
-	# drifting bank and figures inside are half-hidden.
+	# Mist (//): overlapping flattened translucent spheres with
+	# deterministic offsets; neighbours merge into one drifting
+	# bank and figures inside are half-hidden. No slab edges.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = _hash2(x, y, 173)
 	for i in 4:
-		var h := 0.22 + float(i) * 0.30
-		var slab := _box(self, p + Vector3(rng.randf_range(-0.12, 0.12),
-			h, rng.randf_range(-0.12, 0.12)),
-			Vector3(1.18, 0.34, 1.18),
-			Color(0.82, 0.86, 0.90, 0.20 - float(i) * 0.03))
-		slab.rotation_degrees.y = rng.randf_range(0.0, 45.0)
-		slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var h := 0.24 + float(i) * 0.28
+		var puff := _sphere(self, p + Vector3(rng.randf_range(-0.16, 0.16),
+			h, rng.randf_range(-0.16, 0.16)), rng.randf_range(0.5, 0.68),
+			Color(0.82, 0.86, 0.90, 0.16 - float(i) * 0.025),
+			Vector3(1.15, 0.42, 1.15))
+		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _barrier_cell(p: Vector3, x: int, y: int, part: String) -> void:
@@ -1051,9 +1097,9 @@ func _barrier_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			col = Color(0.75, 0.55, 0.95, 0.22)
 		"antimagic":
 			col = Color(0.55, 0.90, 0.65, 0.20)
-	var pane := _box(self, p + Vector3(0, 0.75, 0),
-		Vector3(0.98, 1.5, 0.98), col, 0.35)
-	pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for pane_size in [Vector3(0.98, 1.5, 0.05), Vector3(0.05, 1.5, 0.98)]:
+		var pane := _box(self, p + Vector3(0, 0.75, 0), pane_size, col, 0.35)
+		pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for dx in [-0.46, 0.46]:
 		for dz in [-0.46, 0.46]:
 			# Posts only on the sheet boundary, not at every cell.
@@ -1117,11 +1163,11 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 		stories = int(_buildings[bid]["stories"])
 	var plaster := _vary(_pal(x, y, Color(0.88, 0.79, 0.63), 0, 0.85), x, y, 0.03)
 	_box(holder, p + Vector3(0, 0.14, 0), Vector3(1.0, 0.28, 1.0), Color(0.55, 0.52, 0.50))
-	_box(holder, p + Vector3(0, wall_h / 2.0 + 0.1, 0), Vector3(0.98, wall_h, 0.98), plaster)
+	_box(holder, p + Vector3(0, wall_h / 2.0 + 0.1, 0), Vector3(1.0, wall_h, 1.0), plaster)
 	# Wall-top cap in the chip's dark tone: thick/shared walls would
 	# otherwise show a wide white slab where the roof would be.
-	_box(holder, p + Vector3(0, wall_h + 0.13, 0), Vector3(0.94, 0.07, 0.94),
-		_pal(x, y, Color(0.62, 0.52, 0.40), -1, 0.7))
+	_box(holder, p + Vector3(0, wall_h + 0.12, 0), Vector3(1.0, 0.05, 1.0),
+		_pal(x, y, Color(0.66, 0.57, 0.45), -1, 0.55))
 	# Timber frame band under the eaves on exposed faces, plus a
 	# storey band so multi-storey facades read as stacked floors.
 	var timber := Color(0.42, 0.30, 0.20)
@@ -1142,7 +1188,7 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# deterministic speckle blocks, and a dark base strip (AO) so
 	# the wall meets the ground with weight. Flat plaster alone read
 	# as untextured card.
-	var course := _pal(x, y, plaster.darkened(0.22), -1, 0.65)
+	var course := _pal(x, y, plaster.darkened(0.13), -1, 0.5)
 	for dir_v2 in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var dir2: Vector2i = dir_v2
 		if _part_at(x + dir2.x, y + dir2.y) in WALL_PARTS:
@@ -1161,17 +1207,6 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			_box(holder, p + face_off + tang * joff + Vector3(0, ly - 0.16, 0),
 				Vector3(0.035 if dir2.y != 0 else 0.03, 0.30,
 					0.03 if dir2.y != 0 else 0.035), course)
-		var wrng := RandomNumberGenerator.new()
-		wrng.seed = _hash2(x, y, 131 + dir2.x * 3 + dir2.y)
-		for i in 4:
-			var t := wrng.randf_range(-0.38, 0.38)
-			var yy := wrng.randf_range(0.35, wall_h - 0.1)
-			var sz := wrng.randf_range(0.08, 0.18)
-			var sc := plaster.darkened(wrng.randf_range(0.05, 0.18)) \
-				if i % 2 == 0 else plaster.lightened(0.06)
-			_box(holder, p + face_off + tang * t + Vector3(0, yy, 0),
-				Vector3(sz if dir2.y != 0 else 0.025, sz * 0.7,
-					0.025 if dir2.y != 0 else sz), sc)
 		_box(holder, p + face_off + Vector3(0, 0.10, 0),
 			Vector3(0.98 if dir2.y != 0 else 0.04, 0.20,
 				0.04 if dir2.y != 0 else 0.98), Color(0.10, 0.09, 0.08, 0.35))
@@ -1304,10 +1339,18 @@ func _rock_wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	var col := _vary(_pal(x, y, Color(0.45, 0.42, 0.40), 0, 0.8), x, y, 0.10)
 	if part == "cliff":
 		col = _vary(_pal(x, y, Color(0.52, 0.47, 0.42), 0, 0.8), x, y, 0.10)
-	_box(holder, p + Vector3(0, h / 2.0, 0), Vector3(0.99, h, 0.99), col)
-	var cap_w := 0.9 if exposed else 0.99
-	_box(holder, p + Vector3(0, h + 0.04, 0), Vector3(cap_w, 0.09, cap_w),
-		col.darkened(0.04))
+	var body := _box(holder, p + Vector3(0, h / 2.0, 0), Vector3(1.03, h, 1.03), col)
+	body.rotation_degrees.y = float(_hash2(x, y, 83) % 7) - 3.0
+	# Rounded, uneven top instead of a flat cap slab.
+	var rng2 := RandomNumberGenerator.new()
+	rng2.seed = _hash2(x, y, 87)
+	for i in 2:
+		var lump := _sphere(holder,
+			p + Vector3(rng2.randf_range(-0.24, 0.24), h - 0.13,
+				rng2.randf_range(-0.24, 0.24)),
+			rng2.randf_range(0.32, 0.48), col.darkened(rng2.randf_range(0.0, 0.06)),
+			Vector3(1.1, 0.45, 1.1))
+		lump.rotation_degrees.y = rng2.randf_range(0.0, 180.0)
 	# Rock strata bands on exposed faces, in the chip's dark tone.
 	if exposed:
 		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
@@ -1330,30 +1373,63 @@ func _rock_wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 
 
 func _glass_wall_cell(p: Vector3, x: int, y: int) -> void:
-	# Glass / ice wall: low sill + translucent panel, no eave.
+	# Glass / ice wall: wall face only. Thin translucent panels run
+	# from the cell centre toward connected glass / wall neighbours,
+	# with a low sill under each panel. No roof, no eave and no top
+	# cap: the top of the cell stays open (user decision 2026-12-22,
+	# "no glass roof"). A filled glass block with a slab on top read
+	# as a lidded box, not as a glass wall.
 	var holder := Node3D.new()
 	_register_wall_holder(holder, x, y)
-	_box(holder, p + Vector3(0, 0.22, 0), Vector3(0.98, 0.44, 0.98),
-		Color(0.55, 0.57, 0.60))
-	_box(holder, p + Vector3(0, 1.0, 0), Vector3(0.92, 1.12, 0.92),
-		_pal(x, y, Color(0.62, 0.82, 0.92, 0.45), 0, 0.7))
-	_box(holder, p + Vector3(0, 1.60, 0), Vector3(0.98, 0.08, 0.98),
-		Color(0.42, 0.45, 0.50))
-	# Diagonal reflection streaks on exposed faces: glass must read
-	# as transparent + reflective, not as a pale solid block.
-	for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
+	var dirs: Array = []
+	for d_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 		var d: Vector2i = d_v
-		if _part_at(x + d.x, y + d.y) == "glass_wall":
-			continue
-		for k in 2:
-			var streak := _box(holder,
-				p + Vector3(d.x * 0.47, 1.12 - float(k) * 0.34, d.y * 0.47),
-				Vector3(0.5 if d.y != 0 else 0.015, 0.09,
-					0.015 if d.y != 0 else 0.5),
-				Color(1, 1, 1, 0.38), 0.25)
-			streak.rotation_degrees = Vector3(0, 0, -32) if d.y != 0 \
-				else Vector3(32, 0, 0)
-			streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if _part_at(x + d.x, y + d.y) in WALL_PARTS:
+			dirs.append(d)
+	var segs: Array = []
+	for d in dirs:
+		segs.append([d, 0.5])
+	if segs.is_empty():
+		segs.append([Vector2i(1, 0), 0.46])
+		segs.append([Vector2i(-1, 0), 0.46])
+	elif dirs.size() == 1:
+		segs.append([-dirs[0], 0.34])
+	var glass_col := _pal(x, y, Color(0.62, 0.82, 0.92, 0.45), 0, 0.7)
+	var frame_col := Color(0.42, 0.45, 0.50)
+	# Centre post only (vertical frame); nothing spans the top.
+	_box(holder, p + Vector3(0, 0.78, 0), Vector3(0.09, 1.56, 0.09), frame_col)
+	for seg in segs:
+		var d: Vector2i = seg[0]
+		var len := float(seg[1])
+		var mid := p + Vector3(d.x * len / 2.0, 0, d.y * len / 2.0)
+		var along_x := d.x != 0
+		# Low sill under the panel, same thin footprint.
+		_box(holder, mid + Vector3(0, 0.22, 0),
+			Vector3(len if along_x else 0.12, 0.44, 0.12 if along_x else len),
+			Color(0.55, 0.57, 0.60))
+		# The glass panel itself: a vertical face, open above.
+		var panel := _box(holder, mid + Vector3(0, 1.0, 0),
+			Vector3(len if along_x else 0.07, 1.12, 0.07 if along_x else len),
+			glass_col)
+		panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# End post where the run terminates inside this cell.
+		if len < 0.5:
+			_box(holder, p + Vector3(d.x * len, 0.78, d.y * len),
+				Vector3(0.09, 1.56, 0.09), frame_col)
+		# Diagonal reflection streaks on both faces of the panel:
+		# glass must read as transparent + reflective, not as a
+		# pale solid block.
+		for side in [-1.0, 1.0]:
+			for k in 2:
+				var off := Vector3(d.y * side * 0.045, 0, d.x * side * 0.045)
+				var streak := _box(holder,
+					mid + off + Vector3(0, 1.12 - float(k) * 0.34, 0),
+					Vector3(0.34 if along_x else 0.015, 0.09,
+						0.015 if along_x else 0.34),
+					Color(1, 1, 1, 0.38), 0.25)
+				streak.rotation_degrees = Vector3(0, 0, -32) if along_x \
+					else Vector3(32, 0, 0)
+				streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _fence_segments(x: int, y: int, part: String) -> Array:
@@ -1487,7 +1563,7 @@ func _eave_segment(holder: Node3D, p: Vector3, dir: Vector2i,
 		layers = [
 			[0.505 - shrink, wall_h + 0.02, 1.0, 0.14, 0.07, col.darkened(0.32)],
 			[0.46 - shrink, wall_h + 0.17, 1.0, 0.11, 0.30 - shrink * 2.0, col],
-			[0.43 - shrink, wall_h + 0.255, 0.98, 0.07, 0.24 - shrink * 2.0, col.lightened(0.14)],
+			[0.43 - shrink, wall_h + 0.255, 1.0, 0.07, 0.24 - shrink * 2.0, col.lightened(0.14)],
 		]
 	for layer in layers:
 		var off: float = layer[0]
@@ -1502,16 +1578,9 @@ func _eave_segment(holder: Node3D, p: Vector3, dir: Vector2i,
 		else:
 			_box(holder, p + Vector3(dir.x * off, yy, 0),
 				Vector3(dep, hh, tang), c)
-	if interior_rim:
-		return
-	# Dentils under the ledge.
-	for t in [-0.375, -0.125, 0.125, 0.375]:
-		if dir.y != 0:
-			_box(holder, p + Vector3(t, wall_h + 0.10, dir.y * 0.53),
-				Vector3(0.11, 0.09, 0.10), col.lightened(0.05))
-		else:
-			_box(holder, p + Vector3(dir.x * 0.53, wall_h + 0.10, t),
-				Vector3(0.10, 0.09, 0.11), col.lightened(0.05))
+	# No dentil teeth: per-cell blocks under the ledge read as
+	# Minecraft trim. The layered ledge alone finishes the wall.
+
 
 
 func _window_panel(parent: Node, pos: Vector3, rot_y: float) -> void:
@@ -1529,23 +1598,41 @@ func _window_panel(parent: Node, pos: Vector3, rot_y: float) -> void:
 func _tree(p: Vector3, x: int, y: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = _hash2(x, y, 51)
-	var s := rng.randf_range(0.78, 1.05)
-	_cylinder(self, p + Vector3(0, 0.42 * s, 0), 0.11 * s, 0.84 * s, Color(0.45, 0.32, 0.20))
+	var s := rng.randf_range(0.78, 1.08)
+	# Slight position jitter and trunk tilt break the lattice feel
+	# without moving the tree out of its cell.
+	var off := Vector3(rng.randf_range(-0.09, 0.09), 0, rng.randf_range(-0.09, 0.09))
+	var trunk := _cylinder(self, p + off + Vector3(0, 0.42 * s, 0), 0.11 * s, 0.84 * s, Color(0.45, 0.32, 0.20))
+	trunk.rotation_degrees = Vector3(rng.randf_range(-3.0, 3.0), 0, rng.randf_range(-3.0, 3.0))
 	var greens := [Color(0.24, 0.52, 0.26), Color(0.30, 0.60, 0.28), Color(0.20, 0.46, 0.30)]
 	var g: Color = _pal(x, y, greens[_hash2(x, y, 53) % greens.size()], -1, 0.75)
-	_sphere(self, p + Vector3(0, 1.25 * s, 0), 0.52 * s, g, Vector3(1, 0.92, 1))
-	_sphere(self, p + Vector3(0.3 * s, 1.0 * s, 0.14 * s), 0.36 * s, g.lightened(0.08))
-	_sphere(self, p + Vector3(-0.3 * s, 1.05 * s, -0.12 * s), 0.34 * s, g.darkened(0.06))
+	# Rounded canopy from overlapping spheres of varied size and
+	# squash, never a cube of leaves.
+	for i in 5:
+		var a := rng.randf_range(0.0, TAU)
+		var r := rng.randf_range(0.0, 0.30) * s
+		var blob := _sphere(self,
+			p + off + Vector3(cos(a) * r, (1.08 + rng.randf_range(0.0, 0.34)) * s, sin(a) * r),
+			rng.randf_range(0.34, 0.54) * s,
+			g.lightened(rng.randf_range(-0.05, 0.10)),
+			Vector3(rng.randf_range(0.9, 1.1), rng.randf_range(0.78, 0.95), rng.randf_range(0.9, 1.1)))
+		blob.rotation_degrees.y = rng.randf_range(0.0, 180.0)
 
 
 func _rock(p: Vector3, x: int, y: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = _hash2(x, y, 61)
-	var rock := _sphere(self, p + Vector3(0, 0.2, 0), 0.42,
-		_vary(_pal(x, y, Color(0.55, 0.56, 0.60)), x, y, 0.08), Vector3(1.0, 0.72, 0.85))
-	rock.rotation_degrees.y = rng.randf_range(0.0, 180.0)
-	_sphere(self, p + Vector3(0.34, 0.1, 0.26), 0.2, Color(0.50, 0.51, 0.55),
-		Vector3(1.0, 0.7, 0.9))
+	var base_col := _vary(_pal(x, y, Color(0.55, 0.56, 0.60)), x, y, 0.05)
+	for i in 4:
+		var a := rng.randf_range(0.0, TAU)
+		var r := rng.randf_range(0.0, 0.24) if i > 0 else 0.0
+		var lump := _sphere(self,
+			p + Vector3(cos(a) * r, rng.randf_range(0.10, 0.24), sin(a) * r),
+			rng.randf_range(0.20, 0.44) if i == 0 else rng.randf_range(0.14, 0.26),
+			base_col.darkened(rng.randf_range(0.0, 0.10)),
+			Vector3(rng.randf_range(0.85, 1.15), rng.randf_range(0.6, 0.85), rng.randf_range(0.8, 1.1)))
+		lump.rotation_degrees = Vector3(rng.randf_range(-8.0, 8.0),
+			rng.randf_range(0.0, 180.0), rng.randf_range(-8.0, 8.0))
 
 
 func _wood_post(holder: Node, pos: Vector3, wood: Color) -> void:
@@ -2884,7 +2971,7 @@ func _grain_texture() -> ImageTexture:
 			var v11: float = coarse[((y0 + 1) % 16) * 16 + (x0 + 1) % 16]
 			var smooth: float = lerpf(lerpf(v00, v10, fx), lerpf(v01, v11, fx), fy)
 			var fine := float(_hash2(xx, yy, 167) % 100) / 100.0
-			var v: float = 0.80 + smooth * 0.14 + fine * 0.06
+			var v: float = 0.87 + smooth * 0.10 + fine * 0.03
 			img.set_pixel(xx, yy, Color(v, v, v))
 	img.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(img)
@@ -2900,7 +2987,7 @@ func _mat(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 	m.albedo_color = color
 	m.albedo_texture = _grain_texture()
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(2.4, 2.4, 2.4)
+	m.uv1_scale = Vector3(1.35, 1.35, 1.35)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	m.roughness = 1.0
 	if color.a < 1.0:
