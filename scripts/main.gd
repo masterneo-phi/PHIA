@@ -115,7 +115,12 @@ func _process(delta: float) -> void:
 	_update_roofs(delta)
 	for i in _water_nodes.size():
 		var n: Node3D = _water_nodes[i]
-		n.position.y = -0.06 + sin(_time * 1.6 + float(i) * 0.7) * 0.015
+		if not n.has_meta("base_y"):
+			n.set_meta("base_y", n.position.y)
+		# Phase from world position, not cell index: neighbouring
+		# water cells stay level with each other (no cell seams).
+		n.position.y = float(n.get_meta("base_y")) \
+			+ sin(_time * 1.6 + (n.position.x + n.position.z) * 0.8) * 0.008
 	# Walk animation: toggle the two sprite frames.
 	for entry in _walk_actors:
 		var frames: Array = entry["frames"]
