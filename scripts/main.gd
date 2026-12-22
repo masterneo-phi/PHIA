@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.3"
+const VERSION := "0.1.4"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -286,6 +286,7 @@ var _compass_panel: PanelContainer
 var _compass_view: Control
 var _title_overlay: Control
 var _explicit_map := false
+var _roof_cli := false
 var _list_lines_v012: Array = []
 var _list_selected := 0
 var _list_checks: Dictionary = {}
@@ -358,8 +359,10 @@ func _ready() -> void:
 			_dist_target = _dist
 		elif arg == "--noroof":
 			_roof_mode = "eaves"
+			_roof_cli = true
 		elif arg.begins_with("--roof-mode="):
 			_roof_mode = arg.trim_prefix("--roof-mode=")
+			_roof_cli = true
 			if _roof_mode == "off":
 				_roof_mode = "eaves"
 			if not (_roof_mode in ["eaves", "auto", "cutaway", "always"]):
@@ -1671,12 +1674,9 @@ func _update_roofs(delta: float) -> void:
 			var target := 1.0
 			match _roof_mode:
 				"eaves":
-					# Default: no inferred roof. Only buildings marked
-					# in the correspondence table keep one, fading
-					# out while the player is inside.
-					if not bool(b.get("roof_specified", false)) \
-							or int(b["id"]) == player_b:
-						target = 0.0
+					# Roof OFF (default): eaves/cornice only, no roof
+					# even on correspondence-marked buildings.
+					target = 0.0
 				"always":
 					target = 1.0
 				"cutaway":
@@ -5953,12 +5953,8 @@ func _build_menu_panel() -> void:
 			_dist_target = clampf(_dist_target - 2.0, 9.0, 64.0)],
 		["離れる (Shift+Q)", func() -> void:
 			_dist_target = clampf(_dist_target + 2.0, 9.0, 64.0)],
-		["屋根/軒 切替 (Shift+C)", func() -> void:
-			_roof_mode = {"eaves": "auto", "auto": "cutaway",
-				"cutaway": "always", "always": "eaves"}.get(_roof_mode, "eaves")
-			_roof_sig = ""
-			_board_sig = ""
-			_log("屋根モード: " + _roof_mode)],
+		["屋根表示 ON/OFF (Shift+C)", func() -> void:
+			_toggle_roof()],
 		["影 ON/OFF", func() -> void:
 			if _sun != null:
 				_sun.shadow_enabled = not _sun.shadow_enabled],
@@ -6190,7 +6186,8 @@ func _load_config(path: String = "") -> bool:
 		_list_shortcut_f[i] = String(cfg.get_value("phia", "list_shortcut_f%d" % (i + 8), "."))
 	for i in 7:
 		_magic_f[i] = String(cfg.get_value("phia", "magic_f%d" % (i + 1), ""))
-	_roof_mode = String(cfg.get_value("phia", "roof_mode", _roof_mode))
+	if not _roof_cli:
+		_roof_mode = String(cfg.get_value("phia", "roof_mode", _roof_mode))
 	_camera_fixed = bool(cfg.get_value("phia", "camera_fixed", false))
 	if _camera_fixed:
 		_yaw = 0.0
@@ -7341,7 +7338,7 @@ func _refresh_camera_guide() -> void:
 	if _camera_guide == null:
 		return
 	var fix := "ON（回転しません）" if _camera_fixed else "OFF"
-	_camera_guide.text = "カメラ: 北向き基本 / Shift+WASD 回転・俯角 / Shift+Q・E ズーム\nShift+R 北へ戻す / Shift+C 屋根・軒 / Ctrl+Shift+方向キー / ドラッグ・ホイール\n移動開始で北へ自動復帰 / カメラFIX " + fix + "（表示メニュー） / Tab チャット / Ctrl+K 検索" + ("\n" + _graphics_status_text if _graphics_status_text != "" else "")
+	_camera_guide.text = "カメラ: 北向き基本 / Shift+WASD 回転・俯角 / Shift+Q・E ズーム\nShift+R 北へ戻す / Shift+C 屋根ON/OFF / Ctrl+Shift+方向キー / ドラッグ・ホイール\n移動開始で北へ自動復帰 / カメラFIX " + fix + "（表示メニュー） / Tab チャット / Ctrl+K 検索" + ("\n" + _graphics_status_text if _graphics_status_text != "" else "")
 
 
 func _toggle_shadow() -> void:
@@ -7356,13 +7353,20 @@ func _cycle_fast() -> void:
 	_save_config()
 
 
-func _cycle_roof() -> void:
-	_roof_mode = {"eaves": "auto", "auto": "cutaway",
-		"cutaway": "always", "always": "eaves"}.get(_roof_mode, "eaves")
+func _toggle_roof() -> void:
+	# Option menu ON/OFF.  OFF (default) is eaves only; ON shows
+	# roofs (correspondence-marked and inferred buildings; glass
+	# buildings never get a roof).  Saved in phia.ini.
+	_roof_mode = "auto" if _roof_mode == "eaves" else "eaves"
 	_roof_sig = ""
 	_board_sig = ""
-	_log("屋根モード: " + _roof_mode)
+	_log("屋根表示: " + ("ON" if _roof_mode != "eaves" else "OFF（軒のみ）"))
 	_save_config()
+	_refresh_menu_checks()
+
+
+func _cycle_roof() -> void:
+	_toggle_roof()
 
 
 func _toggle_eagle() -> void:
@@ -8071,7 +8075,7 @@ func _action_defs() -> Dictionary:
 		"VersionInfo": ["PHIA " + VERSION, "about"],
 		"CameraReset": ["カメラリセット（北向き）[Shift+R]", "camera_reset"],
 		"CameraFix": ["カメラFIX（北向き固定）", "camera_fix"],
-		"Roof": ["屋根/軒 切替 [Shift+C]", "roof"],
+		"Roof": ["屋根表示 [Shift+C]", "roof"],
 		"Shadow": ["影 ON/OFF", "shadow"],
 		"Fast": ["高速表示 自動/常時/切", "fast"],
 		"Tod": ["時間帯色調 ON/OFF", "tod"],
@@ -8148,6 +8152,7 @@ func _menu_check_state(action: String) -> int:
 		"LogSaveHtml": return 1 if _log_html else 0
 		"LogDeleteFilter": return 1 if _log_filter_on else 0
 		"CameraFix": return 1 if _camera_fixed else 0
+		"Roof": return 1 if _roof_mode != "eaves" else 0
 		"Tod": return 1 if _tod_enabled else 0
 	return -1
 
@@ -10857,7 +10862,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.3")
+	check.call("version", VERSION == "0.1.4")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -10913,8 +10918,8 @@ func _run_test_v012() -> void:
 		"[Schedule1]\nTitle=T\nURL=https://example.invalid/chara_x.lzh\nexOption=chara_x\\\nDate=20261222\n").size() == 1)
 	check.call("unew zip twin", PhiaFeatures.unew_zip_twin(
 		"https://example.invalid/a.lzh").ends_with("a.zip"))
-	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.4", "0.1.3")
-		and not PhiaFeatures.version_is_newer("v0.1.3", "0.1.3"))
+	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.5", "0.1.4")
+		and not PhiaFeatures.version_is_newer("v0.1.4", "0.1.4"))
 	check.call("log html", PhiaFeatures.log_html("t", ["<x>"]).contains("&lt;x&gt;"))
 	check.call("log filter", PhiaFeatures.log_filter_patterns("desc\n/priv/\n").size() == 1)
 	check.call("tags", PhiaFeatures.tag_items().size() >= 10)
@@ -10990,7 +10995,7 @@ func _run_test_v012() -> void:
 	check.call("file dialog opens", _file_dialog != null and _file_dialog.visible)
 	_file_dialog.hide()
 	_show_connect_dialog(-1)
-	_log("PHIA v0.1.3 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	_log("PHIA v0.1.4 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
 	if _shot_path != "":
 		await RenderingServer.frame_post_draw

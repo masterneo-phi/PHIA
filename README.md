@@ -16,7 +16,7 @@ PHI専用の3D表示クライアントの試作。NeoPHIへは組み込まず、
   たらそれはそれに合わせる感じで」）。元のPHIで区別できない・
   見えないものは3Dでも区別できる表示にしない。
 - バージョンは **0.1.0** から開始し、更新ごとに順次上げる
-  （2026-12-22 ユーザー指示）。現在は **0.1.3**。表示箇所は
+  （2026-12-22 ユーザー指示）。現在は **0.1.4**。表示箇所は
   タイトルロゴ・接続画面・ステータス帯・`project.godot` の
   `config/version`・本README。
 - サーバ接続実装済み（v0.1.0、2026-12-22）: NeoPHI/Philly と同じ
@@ -199,7 +199,7 @@ Shift＋テンキー四方向は NeoPHI では移動（go / go b / turn /
   90/80/70/60/50/40度の比較で選択）。
 - Shift+W/S: 俯角を上げる／下げる（15〜90度）。
   Shift+A/D: 方位を15度ずつ回す。Shift+Q/E: ズームアウト／イン。
-  Shift+R: 北向きへ戻す。Shift+C: 屋根／軒切替。
+  Shift+R: 北向きへ戻す。Shift+C／表示メニュー「屋根表示」: 屋根 ON/OFF（既定OFF＝軒・壁上部の縁だけ。ONで対応表明記・推定建物に屋根、ガラス屋根は無し。設定保存）。
   Shift+M: 表示メニュー。Shift+PageUp/PageDown: ズーム。
   Shift+Home: 北向きへ戻す。
   Shift+テンキー1/3: 方位、Shift+テンキー0: 北向き、
@@ -263,7 +263,7 @@ Godot_v4.7.2-stable_linux.x86_64 --path . -- --shot=/path/to/shot.png
 Godot_v4.7.2-stable_linux.x86_64 --headless --path . --export-release Linux dist/PHIA
 ```
 
-## 接続手順（v0.1.3）
+## 接続手順（v0.1.4）
 
 接続まわりとメニューは NeoPHI 新スタイルと同じ形にする。
 3D表示とカメラだけが PHIA の新しい部分で、それ以外の操作感は
