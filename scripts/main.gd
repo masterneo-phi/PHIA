@@ -1889,64 +1889,50 @@ func _rock_wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 
 
 func _glass_wall_cell(p: Vector3, x: int, y: int) -> void:
-	# Glass / ice wall: wall face only. Thin translucent panels run
-	# from the cell centre toward connected glass / wall neighbours,
-	# with a low sill under each panel. No roof, no eave and no top
-	# cap: the top of the cell stays open (user decision 2026-12-22,
-	# "no glass roof"). A filled glass block with a slab on top read
-	# as a lidded box, not as a glass wall.
+	# Glass terrain (=): one big square crystal block filling the
+	# cell (user instruction 2026-12-22), not thin panels joined
+	# together. Translucent pale crystal with a brighter inner core
+	# and diagonal reflection streaks on the exposed faces, so the
+	# faces read with different brightness like cut crystal. Still
+	# no roof or eave on top of it.
 	var holder := Node3D.new()
 	_register_wall_holder(holder, x, y)
-	var dirs: Array = []
-	for d_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+	var glass_col := _pal(x, y, Color(0.62, 0.82, 0.92, 0.42), 0, 0.7)
+	glass_col.a = 0.42
+	var cube := _box(holder, p + Vector3(0, 0.78, 0),
+		Vector3(0.96, 1.56, 0.96), glass_col)
+	cube.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Inner core: a smaller, brighter crystal inside, offset a
+	# little so the block has internal depth instead of reading as
+	# an empty transparent box.
+	var core_col := glass_col.lightened(0.35)
+	core_col.a = 0.35
+	var core := _box(holder, p + Vector3(0.05, 0.74, -0.04),
+		Vector3(0.58, 1.24, 0.58), core_col)
+	core.rotation_degrees.y = 12.0
+	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Bright top face inlay and diagonal reflection streaks on the
+	# exposed side faces.
+	var top_col := glass_col.lightened(0.45)
+	top_col.a = 0.5
+	var top := _box(holder, p + Vector3(0, 1.565, 0),
+		Vector3(0.9, 0.02, 0.9), top_col)
+	top.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var d: Vector2i = d_v
-		if _part_at(x + d.x, y + d.y) in WALL_PARTS:
-			dirs.append(d)
-	var segs: Array = []
-	for d in dirs:
-		segs.append([d, 0.5])
-	if segs.is_empty():
-		segs.append([Vector2i(1, 0), 0.46])
-		segs.append([Vector2i(-1, 0), 0.46])
-	elif dirs.size() == 1:
-		segs.append([-dirs[0], 0.34])
-	var glass_col := _pal(x, y, Color(0.62, 0.82, 0.92, 0.45), 0, 0.7)
-	var frame_col := Color(0.42, 0.45, 0.50)
-	# Centre post only (vertical frame); nothing spans the top.
-	_box(holder, p + Vector3(0, 0.78, 0), Vector3(0.09, 1.56, 0.09), frame_col)
-	for seg in segs:
-		var d: Vector2i = seg[0]
-		var len := float(seg[1])
-		var mid := p + Vector3(d.x * len / 2.0, 0, d.y * len / 2.0)
-		var along_x := d.x != 0
-		# Low sill under the panel, same thin footprint.
-		_box(holder, mid + Vector3(0, 0.22, 0),
-			Vector3(len if along_x else 0.12, 0.44, 0.12 if along_x else len),
-			Color(0.55, 0.57, 0.60))
-		# The glass panel itself: a vertical face, open above.
-		var panel := _box(holder, mid + Vector3(0, 1.0, 0),
-			Vector3(len if along_x else 0.07, 1.12, 0.07 if along_x else len),
-			glass_col)
-		panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		# End post where the run terminates inside this cell.
-		if len < 0.5:
-			_box(holder, p + Vector3(d.x * len, 0.78, d.y * len),
-				Vector3(0.09, 1.56, 0.09), frame_col)
-		# Diagonal reflection streaks on both faces of the panel:
-		# glass must read as transparent + reflective, not as a
-		# pale solid block.
-		for side in [-1.0, 1.0]:
-			for k in 2:
-				var off := Vector3(d.y * side * 0.045, 0, d.x * side * 0.045)
-				var streak := _box(holder,
-					mid + off + Vector3(0, 1.12 - float(k) * 0.34, 0),
-					Vector3(0.34 if along_x else 0.015, 0.09,
-						0.015 if along_x else 0.34),
-					Color(1, 1, 1, 0.38), 0.25)
-				streak.rotation_degrees = Vector3(0, 0, -32) if along_x \
-					else Vector3(32, 0, 0)
-				streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
+		if _part_at(x + d.x, y + d.y) == "glass_wall":
+			continue
+		for k in 2:
+			var along := -0.18 + float(k) * 0.36
+			var pos := p + Vector3(d.x * 0.485 + d.y * along,
+				0.95 - float(k) * 0.42, d.y * 0.485 + d.x * along)
+			var streak := _box(holder, pos,
+				Vector3(0.42 if d.y != 0 else 0.015, 0.10,
+					0.015 if d.y != 0 else 0.42),
+				Color(1, 1, 1, 0.40), 0.25)
+			streak.rotation_degrees = Vector3(0, 0, -32) if d.y != 0 \
+				else Vector3(32, 0, 0)
+			streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func _fence_segments(x: int, y: int, part: String) -> Array:
 	# Half-cell segments from this cell's centre post toward each
