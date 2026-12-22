@@ -49,6 +49,7 @@ var _map_path := "res://data/sample_town.json"
 var _focus_cell := Vector2i(-1, -1)
 var _palette: Dictionary = {}   # chip id -> {base,dark,light} sampled from chip BMP
 var _wall_pal_entry: Dictionary = {}  # palette of the plain wall chip (secret doors)
+var _water_pal_entry: Dictionary = {}  # palette of the plain water chip (deep water)
 var _chip_id_grid: Array = []
 var _map_style := ""
 var _cell_pocket: Array = []   # interior pocket id per cell, -1 = none
@@ -284,9 +285,11 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	_palette = sample.get("palette", {})
 	_wall_pal_entry = {}
 	for chip_key in table:
-		if String((table[chip_key] as Dictionary).get("part", "")) == "wall":
+		var part_name := String((table[chip_key] as Dictionary).get("part", ""))
+		if part_name == "wall" and _wall_pal_entry.is_empty():
 			_wall_pal_entry = _palette.get(String(chip_key), {})
-			break
+		elif part_name == "water" and _water_pal_entry.is_empty():
+			_water_pal_entry = _palette.get(String(chip_key), {})
 	_map_style = String(sample.get("style", ""))
 	for i in cells.size():
 		var entry: Dictionary = table.get(str(int(cells[i])), fallback)
@@ -383,7 +386,7 @@ func _near_part(x: int, y: int, part: String) -> bool:
 ## client-side stand-in until the server sends real height metadata.
 
 const FLOOR_PARTS := ["wood_floor", "floor_stone", "stone_floor"]
-const OUTDOOR_PARTS := ["grass", "flower_grass", "water", "tree", "rock",
+const OUTDOOR_PARTS := ["grass", "flower_grass", "water", "deep_water", "tree", "rock",
 	"fence", "bridge", "stairs", "well", "lamp", "signpost", "crate",
 	"snow", "cobble", "dirt", "sand", "mist_floor"]
 
@@ -846,10 +849,18 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				_vary(Color(0.62, 0.60, 0.58), x, y, 0.05))
 			_box(self, p + Vector3(0, 0.465, 0), Vector3(1.0, 0.03, 1.0),
 				_vary(Color(0.66, 0.64, 0.62), x, y, 0.04))
-		"water":
+		"water", "deep_water":
+			# Deep water (^) must look exactly like plain water (_),
+			# with no depth or colour clue (user decision
+			# 2026-12-22): same geometry, same height, and the
+			# plain water chip's palette for both.
 			_box(self, p + Vector3(0, -0.22, 0), Vector3(1.0, 0.2, 1.0), Color(0.16, 0.30, 0.42))
-			var w := _box(self, p + Vector3(0, -0.06, 0), Vector3(1.0, 0.06, 1.0),
-				_pal(x, y, Color(0.14, 0.42, 0.72, 0.9)))
+			var wcol := Color(0.14, 0.42, 0.72, 0.9)
+			var warr: Array = _water_pal_entry.get("base", [])
+			if warr.size() >= 3:
+				wcol = wcol.lerp(Color(float(warr[0]), float(warr[1]),
+					float(warr[2]), 0.9).srgb_to_linear(), 0.85)
+			var w := _box(self, p + Vector3(0, -0.06, 0), Vector3(1.0, 0.06, 1.0), wcol)
 			_water_nodes.append(w)
 		"wall", "door", "locked_door", "secret_door_metal", \
 				"secret_door_brick", "door_open", "window_wall":
@@ -950,13 +961,6 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				_box(self, p + Vector3(d.x * 0.38, 0.026, d.y * 0.38),
 					Vector3(0.80 if d.y != 0 else 0.04, 0.008,
 						0.04 if d.y != 0 else 0.80), groove)
-		"deep_water":
-			_box(self, p + Vector3(0, -0.30, 0), Vector3(1.0, 0.2, 1.0),
-				Color(0.05, 0.12, 0.24))
-			var dw := _box(self, p + Vector3(0, -0.10, 0),
-				Vector3(1.0, 0.06, 1.0),
-				_pal(x, y, Color(0.06, 0.22, 0.48, 0.94), -1, 0.8))
-			_water_nodes.append(dw)
 		"lava":
 			_box(self, p + Vector3(0, -0.16, 0), Vector3(1.0, 0.2, 1.0),
 				Color(0.30, 0.08, 0.04))
@@ -996,7 +1000,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_ground_tile(p, Color(0.5, 0.5, 0.5))
 	# Cheap AO: a soft dark strip where open ground meets a wall,
 	# so buildings sit on the ground instead of floating on it.
-	if not (part in WALL_PARTS) and part != "water":
+	if not (part in WALL_PARTS) and not (part in ["water", "deep_water"]):
 		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 			var d: Vector2i = d_v
 			if _part_at(x + d.x, y + d.y) in WALL_PARTS:
