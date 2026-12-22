@@ -1267,42 +1267,69 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 	# closed chest, no seal or lock decoration. The plain (open)
 	# circle is the same chest with its lid thrown back; inside is
 	# the top item from the board data, or nothing when empty.
-	var wood := _pal(x, y, Color(0.52, 0.38, 0.24), 0, 0.65)
-	var wood_dark := wood.darkened(0.22)
-	var metal := Color(0.45, 0.47, 0.52)
-	var gold := Color(0.85, 0.68, 0.30)
+	# Rich dark walnut with brass fittings (user instruction
+	# 2026-12-22: a deeper brown, cooler-looking chest). The same
+	# colours serve the open and locked chests; the locked one
+	# stays plain, with no seal or oversized lock added.
+	var wood := Color(0.255, 0.125, 0.060)
+	var wood_light := Color(0.340, 0.180, 0.090)
+	var wood_dark := Color(0.145, 0.065, 0.032)
+	var brass := Color(0.760, 0.500, 0.165)
+	var brass_dark := Color(0.500, 0.315, 0.095)
 	var holder := Node3D.new()
 	holder.position = p
 	add_child(holder)
-	# Body with plank seams on the front face.
-	_box(holder, Vector3(0, 0.21, 0), Vector3(0.78, 0.42, 0.58), wood)
-	for dz in [-0.29, 0.29]:
-		for dy in [0.14, 0.28]:
-			_box(holder, Vector3(0, dy, dz), Vector3(0.78, 0.025, 0.012), wood_dark)
-	# Metal bands around the body.
+	# Body, dark plinth and plank seams on the front/back faces.
+	_box(holder, Vector3(0, 0.035, 0), Vector3(0.82, 0.07, 0.62), wood_dark)
+	_box(holder, Vector3(0, 0.24, 0), Vector3(0.78, 0.42, 0.58), wood)
+	for dz in [-0.292, 0.292]:
+		for dy in [0.17, 0.31]:
+			_box(holder, Vector3(0, dy, dz), Vector3(0.78, 0.022, 0.012), wood_dark)
+		# A slightly lighter centre plank catches the light and
+		# keeps the dark body from reading as one flat block.
+		_box(holder, Vector3(0, 0.24, dz), Vector3(0.70, 0.105, 0.008), wood_light)
+	# Brass bands around the body, with rivets on the front face.
 	for dx in [-0.27, 0.27]:
-		_box(holder, Vector3(dx, 0.21, 0), Vector3(0.09, 0.44, 0.60), metal)
+		_box(holder, Vector3(dx, 0.24, 0), Vector3(0.09, 0.44, 0.60), brass)
+		for dy in [0.10, 0.24, 0.38]:
+			var rivet := _sphere(holder, Vector3(dx, dy, 0.302), 0.020,
+				brass_dark, Vector3(1, 1, 0.45))
+			rivet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Corner brackets tie the bands and plinth together.
+	for dx in [-0.382, 0.382]:
+		for dz in [-0.282, 0.282]:
+			_box(holder, Vector3(dx, 0.24, dz), Vector3(0.035, 0.42, 0.035), brass_dark)
+	# Central latch plate and keyhole on the front. This is a
+	# functional fitting, not decoration: the locked chest gets
+	# no seal, chain or oversized padlock.
+	_box(holder, Vector3(0, 0.355, 0.300), Vector3(0.17, 0.20, 0.025), brass_dark)
+	_box(holder, Vector3(0, 0.355, 0.315), Vector3(0.125, 0.155, 0.018), brass)
+	var keyhole := _cylinder(holder, Vector3(0, 0.385, 0.328), 0.027, 0.018,
+		Color(0.035, 0.025, 0.018))
+	keyhole.rotation_degrees.x = 90
+	_box(holder, Vector3(0, 0.335, 0.328), Vector3(0.026, 0.065, 0.018),
+		Color(0.035, 0.025, 0.018))
 	if not locked:
 		# Open chest: dark cavity with rim frame. The contents are
 		# whatever the board data says is on top of the circle pile
 		# (user instruction 2026-12-22): no fixed gold/gems. With no
 		# item the chest is simply empty.
-		_box(holder, Vector3(0, 0.40, 0), Vector3(0.68, 0.06, 0.48),
-			Color(0.16, 0.11, 0.07))
+		_box(holder, Vector3(0, 0.43, 0), Vector3(0.68, 0.06, 0.48),
+			Color(0.075, 0.045, 0.028))
 		for dz in [-0.26, 0.26]:
-			_box(holder, Vector3(0, 0.435, dz), Vector3(0.80, 0.05, 0.07), wood_dark)
+			_box(holder, Vector3(0, 0.465, dz), Vector3(0.80, 0.05, 0.07), brass_dark)
 		for dx in [-0.365, 0.365]:
-			_box(holder, Vector3(dx, 0.435, 0), Vector3(0.07, 0.05, 0.46), wood_dark)
+			_box(holder, Vector3(dx, 0.465, 0), Vector3(0.07, 0.05, 0.46), brass_dark)
 		var top_item: Dictionary = _circle_items.get(y * _map_w + x, {})
 		if not top_item.is_empty():
 			_circle_item(holder, top_item)
 	# Rounded lid on a hinge at the back (north) edge: closed for
 	# the locked chest, thrown back past vertical for the open one.
 	var hinge := Node3D.new()
-	hinge.position = Vector3(0, 0.42, -0.29)
+	hinge.position = Vector3(0, 0.45, -0.29)
 	hinge.rotation_degrees.x = 0.0 if locked else -108.0
 	holder.add_child(hinge)
-	var lid := _cylinder(hinge, Vector3(0, 0, 0.29), 0.29, 0.78, wood.lightened(0.06))
+	var lid := _cylinder(hinge, Vector3(0, 0, 0.29), 0.29, 0.78, wood_light)
 	lid.rotation_degrees = Vector3(0, 0, 90)
 	lid.scale = Vector3(1.0, 1.0, 0.72)
 	for dx in [-0.40, 0.40]:
@@ -1310,7 +1337,7 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 		cap.rotation_degrees = Vector3(0, 0, 90)
 		cap.scale = Vector3(1.0, 1.0, 0.72)
 	for dx in [-0.27, 0.27]:
-		var band := _cylinder(hinge, Vector3(dx, 0, 0.29), 0.305, 0.09, metal)
+		var band := _cylinder(hinge, Vector3(dx, 0, 0.29), 0.305, 0.09, brass)
 		band.rotation_degrees = Vector3(0, 0, 90)
 		band.scale = Vector3(1.0, 1.0, 0.72)
 	# Locked circle: a plain closed chest with no decoration (user
