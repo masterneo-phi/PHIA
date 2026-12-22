@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.2"
+const VERSION := "0.1.3"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -30,7 +30,7 @@ var _camera_fixed := false        # menu option: lock to north view
 var _auto_camera_returning := false  # non-FIX: ease back north on move start
 var _camera_guide: Label
 var _camera_fix_menu_items: Array = []
-const BASE_PITCH := 46.0  # pending user choice from angle samples
+const BASE_PITCH := 40.0  # user choice 2026-12-23: base pitch 40 degrees
 var _pitch := BASE_PITCH
 var _dist := 25.5
 var _dist_target := 25.5
@@ -273,6 +273,7 @@ var _talk_offset := Vector2.ZERO
 var _toolbar_panel: PanelContainer
 var _toolbar_rows: VBoxContainer
 var _toolbar_buttons: Array = []
+var _button_icon_cache: Dictionary = {}
 var _toolbar_dragging := false
 var _toolbar_resizing := false
 var _toolbar_offset := Vector2.ZERO
@@ -282,6 +283,9 @@ var _toolbar_cols := 0
 var _status_panel: PanelContainer
 var _status_detail: Label
 var _compass_panel: PanelContainer
+var _compass_view: Control
+var _title_overlay: Control
+var _explicit_map := false
 var _list_lines_v012: Array = []
 var _list_selected := 0
 var _list_checks: Dictionary = {}
@@ -369,6 +373,7 @@ func _ready() -> void:
 			_graphics_cli = true
 		elif arg.begins_with("--map="):
 			_map_path = arg.trim_prefix("--map=")
+			_explicit_map = true
 		elif arg.begins_with("--focus="):
 			var parts := arg.trim_prefix("--focus=").split(",")
 			if parts.size() == 2:
@@ -560,14 +565,27 @@ func _build_environment(style: String = "") -> void:
 			old.queue_free()
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
+	# Surroundings: a muted sky gradient matched to the 40-degree
+	# north view (deep navy up, blue-grey horizon), cheap to draw
+	# and dark enough that the board does not float on bright blue.
+	var dungeon := style == "dungeon"
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.05, 0.09, 0.20) if dungeon else Color(0.10, 0.18, 0.34)
+	sky_mat.sky_horizon_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.32, 0.42, 0.55)
+	sky_mat.ground_bottom_color = Color(0.03, 0.04, 0.07)
+	sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
+	sky_mat.sun_angle_max = 12.0
+	sky.sky_material = sky_mat
+	env.sky = sky
+	env.background_energy_multiplier = 0.75
 	# Dungeon boards get a dark backdrop/ambient so rock and stone
 	# floors do not wash out to pale blue-grey under daylight.
 	# Overall light levels are kept low (2026-12-22 user note): with
 	# chip-sampled colours the scene read much brighter than the
 	# original chips, so ambient/sun/fill and exposure are pulled
 	# down toward the chips' own luminance.
-	var dungeon := style == "dungeon"
 	env.background_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.42, 0.60, 0.80)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.55, 0.58, 0.70) if dungeon else Color(0.75, 0.82, 0.95)
@@ -575,7 +593,7 @@ func _build_environment(style: String = "") -> void:
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.tonemap_exposure = 0.96
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.42, 0.60, 0.80)
+	env.fog_light_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.32, 0.42, 0.55)
 	env.fog_density = 0.004
 	we.environment = env
 	_env_node = we
@@ -656,6 +674,7 @@ func _build_ui() -> void:
 	status_band.position = Vector2(16, 104)
 	status_band.visible = false
 	_ui_layer.add_child(status_band)
+	_build_title_overlay()
 	_build_log_chat_windows()
 	_compass_label = Label.new()
 	_compass_label.position = Vector2(1130, 380)
@@ -4665,6 +4684,7 @@ func _on_net_event(event: Dictionary) -> void:
 					_prev_chip_ids.clear()
 					_board_sig = ""
 				_online = true
+				_refresh_title_overlay()
 				_connect_panel.visible = false
 				_status_label.text = "%s @ %s" % [_self_name, _world_name]
 				_log("ログイン: " + _self_name)
@@ -4730,6 +4750,7 @@ func _on_net_event(event: Dictionary) -> void:
 			dlg.popup_centered()
 		"transferDone":
 			_online = false
+			_refresh_title_overlay()
 			_board_sig = ""
 			_clear_board_holders()
 			_host_edit.text = String(event.get("host", _host_edit.text))
@@ -6479,6 +6500,12 @@ func _update_automap_image() -> void:
 
 
 func _update_compass() -> void:
+	_refresh_title_overlay()
+	# North on screen rotates clockwise with camera yaw; FIX
+	# keeps the north-up dial, auto shows 回転 while turned.
+	if _compass_view != null:
+		_compass_view.set_north_angle(_yaw,
+			"北固定" if _camera_fixed or absf(fposmod(_yaw + 180.0, 360.0) - 180.0) < 0.5 else "回転")
 	if _compass_label == null:
 		return
 	var dirs := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
@@ -7345,6 +7372,8 @@ func _toggle_eagle() -> void:
 
 
 func _reload_graphics() -> void:
+	_button_icon_cache.clear()
+	_refresh_toolbar_icons()
 	_graphic_cache.clear()
 	_candidates_cache.clear()
 	_palette_cache.clear()
@@ -7600,6 +7629,63 @@ func _make_float(border: Color, tint: Color, title: String) -> Array:
 	return [panel, band, lab, content, font_btn]
 
 
+func _build_title_overlay() -> void:
+	# Unconnected screen is title only, like NeoPHI: no sample
+	# town that could be mistaken for a connected map.  The
+	# sample board still loads underneath for --map previews.
+	_title_overlay = Control.new()
+	_title_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_title_overlay.offset_top = 68
+	_title_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bg := ColorRect.new()
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.color = Color(0.04, 0.07, 0.16, 1.0)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_overlay.add_child(bg)
+	var logo := TextureRect.new()
+	logo.texture = load("res://assets/title_logo.png")
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	logo.set_anchors_preset(Control.PRESET_CENTER)
+	logo.offset_left = -360
+	logo.offset_right = 360
+	logo.offset_top = -260
+	logo.offset_bottom = 40
+	logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_overlay.add_child(logo)
+	var state := Label.new()
+	state.text = "未接続"
+	state.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	state.add_theme_font_size_override("font_size", 34)
+	state.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
+	state.set_anchors_preset(Control.PRESET_CENTER)
+	state.offset_left = -200
+	state.offset_right = 200
+	state.offset_top = 60
+	state.offset_bottom = 110
+	state.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_overlay.add_child(state)
+	var hint := Label.new()
+	hint.text = "PHIA v" + VERSION + "　キャラクターメニューから接続してください"
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.add_theme_font_size_override("font_size", 19)
+	hint.add_theme_color_override("font_color", Color(0.75, 0.80, 0.92))
+	hint.set_anchors_preset(Control.PRESET_CENTER)
+	hint.offset_left = -320
+	hint.offset_right = 320
+	hint.offset_top = 118
+	hint.offset_bottom = 150
+	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_overlay.add_child(hint)
+	_ui_layer.add_child(_title_overlay)
+	_refresh_title_overlay()
+
+
+func _refresh_title_overlay() -> void:
+	if _title_overlay != null:
+		_title_overlay.visible = not _online and not _explicit_map
+
+
 func _build_log_chat_windows() -> void:
 	# NeoPHI new style: Log Window (gold) over the map at top-right,
 	# Chat Window (red) at bottom-right. PHIA keeps its menu/tab bar
@@ -7813,14 +7899,20 @@ func _build_status_compass() -> void:
 	_status_detail.add_theme_font_size_override("font_size", 17)
 	_status_detail.add_theme_color_override("font_color", Color.WHITE)
 	_status_panel.add_child(_status_detail)
-	_compass_panel = PanelContainer.new()
-	_compass_panel.position = Vector2(16, 292)
-	_compass_panel.size = Vector2(150, 44)
-	_compass_panel.add_theme_stylebox_override("panel", UiStyle.window_plate_stylebox())
-	_ui_layer.add_child(_compass_panel)
+	# Compass dial at the map's bottom-right (NeoPHI placement),
+	# above the Chat Window.  Skin Direction.bmp wins when present.
+	_compass_view = preload("res://scripts/compass_view.gd").new()
+	_compass_view.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_compass_view.offset_left = -92
+	_compass_view.offset_top = -236
+	_compass_view.offset_right = -16
+	_compass_view.offset_bottom = -142
+	_compass_view.modulate = Color(1, 1, 1, 0.9)
+	_compass_view.label_font = ThemeDB.fallback_font
+	_compass_view.direction_tex = _skin_direction_texture()
+	_ui_layer.add_child(_compass_view)
 	if _compass_label != null:
-		_compass_label.reparent(_compass_panel)
-		_compass_label.position = Vector2(10, 6)
+		_compass_label.visible = false
 
 
 func _build_talk_button() -> void:
@@ -8202,6 +8294,9 @@ func _build_neophi_menu_bar() -> void:
 					_camera_fix_menu_items.append([popup, popup.get_item_index(id)])
 			else:
 				popup.add_item(caption, id)
+			var menu_icon: Variant = _button_icon_sized(item, 24)
+			if menu_icon != null:
+				popup.set_item_icon(popup.get_item_index(id), menu_icon)
 			var accel := _accelerator_for(item)
 			if accel != 0:
 				popup.set_item_accelerator(popup.get_item_index(id), accel)
@@ -8239,6 +8334,138 @@ func _accelerator_for(action: String) -> int:
 	return int(table.get(action, 0))
 
 
+
+func _skin_direction_texture() -> Variant:
+	# NeoPHI compass art: Skins/<skin>/Images/Direction.bmp.
+	for root_v in _graphics_roots():
+		var root := String(root_v)
+		for base in [root, root.path_join("graphics")]:
+			var skins := DirAccess.open(base.path_join("Skins"))
+			var names: Array = ["Mine"]
+			if skins != null:
+				for skin in skins.get_directories():
+					if not names.has(skin):
+						names.append(skin)
+			for skin_v in names:
+				var path: String = base.path_join("Skins").path_join(String(skin_v)).path_join("Images/Direction.bmp")
+				if FileAccess.file_exists(path):
+					var img := Image.load_from_file(path)
+					if img != null:
+						img.convert(Image.FORMAT_RGBA8)
+						for y in img.get_height():
+							for x in img.get_width():
+								var c := img.get_pixel(x, y)
+								if c.r < 0.05 and c.g > 0.45 and c.g < 0.56 and c.b > 0.45 and c.b < 0.56:
+									img.set_pixel(x, y, Color(0, 0, 0, 0))
+						return ImageTexture.create_from_image(img)
+	return null
+
+
+func _skin_buttons_dirs() -> Array:
+	# NeoPHI/Philly skin button folders, Mine skin first.  The
+	# user's skin material is read at runtime, never bundled.
+	var dirs: Array = []
+	var add := func(path: String) -> void:
+		var clean := _global_path(path).simplify_path()
+		if clean != "" and DirAccess.open(clean) != null and not dirs.has(clean):
+			dirs.append(clean)
+	for root_v in _graphics_roots():
+		var root := String(root_v)
+		for base in [root, root.path_join("graphics")]:
+			add.call(base.path_join("Skins/Mine/Buttons"))
+			var skins := DirAccess.open(base.path_join("Skins"))
+			if skins != null:
+				for skin in skins.get_directories():
+					add.call(base.path_join("Skins").path_join(skin).path_join("Buttons"))
+			add.call(base.path_join("Buttons"))
+	return dirs
+
+
+func _skin_button_icon(action: String) -> Variant:
+	# Same lookup as NeoPHI: Buttons/Index.txt maps the action to a
+	# file, else Buttons/<action>.bmp, else NoImage.bmp.  Teal is
+	# the transparent key colour.
+	for dir_v in _skin_buttons_dirs():
+		var dir := String(dir_v)
+		var file_name := ""
+		var index_path := dir.path_join("Index.txt")
+		if FileAccess.file_exists(index_path):
+			var raw := FileAccess.get_file_as_bytes(index_path)
+			var text := raw.get_string_from_utf8()
+			if text.contains("\ufffd"):
+				text = Cp932.decode(raw)
+			for line in text.split("\n"):
+				var parts := line.strip_edges().split("=", true, 1)
+				if parts.size() == 2 and parts[0].strip_edges() == action:
+					file_name = parts[1].strip_edges()
+		var candidates: Array = []
+		if file_name != "" and not file_name.to_lower().begins_with("lanu_"):
+			candidates.append(file_name)
+		candidates.append(action + ".bmp")
+		candidates.append(action + ".png")
+		candidates.append("NoImage.bmp")
+		for cand_v in candidates:
+			var path := dir.path_join(String(cand_v))
+			if not FileAccess.file_exists(path):
+				continue
+			var img := Image.load_from_file(path)
+			if img == null:
+				continue
+			img.convert(Image.FORMAT_RGBA8)
+			for y in img.get_height():
+				for x in img.get_width():
+					var c := img.get_pixel(x, y)
+					if c.r < 0.05 and c.g > 0.45 and c.g < 0.56 and c.b > 0.45 and c.b < 0.56:
+						img.set_pixel(x, y, Color(0, 0, 0, 0))
+			return ImageTexture.create_from_image(img)
+	return null
+
+
+func _button_icon(action: String) -> Variant:
+	# Skin icon first (NeoPHI-identical), else PHIA's own generated
+	# icon with the same order and meaning (tools/make_icons.py).
+	if _button_icon_cache.has(action):
+		return _button_icon_cache[action]
+	var tex: Variant = null
+	if not _no_graphics:
+		tex = _skin_button_icon(action)
+	if tex == null:
+		var res := "res://assets/icons/" + action + ".png"
+		if ResourceLoader.exists(res):
+			tex = load(res)
+	_button_icon_cache[action] = tex
+	return tex
+
+
+func _button_icon_sized(action: String, px: int) -> Variant:
+	var base: Variant = _button_icon(action)
+	if base == null:
+		return null
+	var tex := base as Texture2D
+	if tex == null or tex.get_width() == px:
+		return base
+	var key := action + "@" + str(px)
+	if _button_icon_cache.has(key):
+		return _button_icon_cache[key]
+	var img := tex.get_image()
+	if img == null:
+		return base
+	img = img.duplicate()
+	img.resize(px, px, Image.INTERPOLATE_NEAREST)
+	var out := ImageTexture.create_from_image(img)
+	_button_icon_cache[key] = out
+	return out
+
+
+func _refresh_toolbar_icons() -> void:
+	for btn_v in _toolbar_buttons:
+		var btn := btn_v as Button
+		var icon: Variant = _button_icon(String(btn.get_meta("action")))
+		if icon != null:
+			btn.icon = icon
+			btn.text = ""
+
+
 func _toolbar_groups_def() -> Array:
 	# NeoPHI TOOLBAR order, minus 7x7/turn/solid (2D-only here).
 	return [
@@ -8262,9 +8489,9 @@ func _short_caption(caption: String) -> String:
 
 
 func _toolbar_caption(action: String, caption: String) -> String:
-	# NeoPHI toolbar uses skin icons; PHIA has no bundled skin, so
-	# compact text buttons keep the same order without covering
-	# the Log/Chat windows. Full caption stays in the tooltip.
+	# Fallback caption only: buttons are iconised like NeoPHI
+	# (skin Buttons first, else PHIA's own icons).  Full caption
+	# stays in the tooltip.
 	var table := {"Open": "接続", "Close": "切断", "Equip": "装備",
 		"Unequip": "外す", "Read": "読む", "Write": "書く",
 		"Erase": "消す", "Get": "拾う", "Put": "置く", "Use": "使う",
@@ -8283,7 +8510,7 @@ func _toolbar_caption(action: String, caption: String) -> String:
 func _build_toolbar() -> void:
 	_toolbar_panel = PanelContainer.new()
 	_toolbar_panel.position = Vector2(16, 76)
-	_toolbar_panel.size = Vector2(448, 0)
+	_toolbar_panel.size = Vector2(356, 296)
 	var bg := UiStyle.window_plate_stylebox()
 	bg.content_margin_left = 8
 	bg.content_margin_right = 8
@@ -8317,10 +8544,16 @@ func _build_toolbar() -> void:
 			var action := String(action_v)
 			var btn := Button.new()
 			UiStyle.apply_metal_button(btn)
-			btn.text = _toolbar_caption(action, String((defs[action] as Array)[0]))
+			var icon: Variant = _button_icon(action)
+			if icon != null:
+				btn.icon = icon
+				btn.expand_icon = true
+				btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			else:
+				btn.text = _toolbar_caption(action, String((defs[action] as Array)[0]))
 			btn.tooltip_text = String((defs[action] as Array)[0])
 			btn.focus_mode = Control.FOCUS_NONE
-			btn.custom_minimum_size = Vector2(60, 34)
+			btn.custom_minimum_size = Vector2(46, 46)
 			btn.clip_text = true
 			btn.add_theme_font_size_override("font_size", 13)
 			if action in ["Loud", "PlayBGM", "LogAutoSave"]:
@@ -10624,7 +10857,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.2")
+	check.call("version", VERSION == "0.1.3")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -10680,8 +10913,8 @@ func _run_test_v012() -> void:
 		"[Schedule1]\nTitle=T\nURL=https://example.invalid/chara_x.lzh\nexOption=chara_x\\\nDate=20261222\n").size() == 1)
 	check.call("unew zip twin", PhiaFeatures.unew_zip_twin(
 		"https://example.invalid/a.lzh").ends_with("a.zip"))
-	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.3", "0.1.2")
-		and not PhiaFeatures.version_is_newer("v0.1.2", "0.1.2"))
+	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.4", "0.1.3")
+		and not PhiaFeatures.version_is_newer("v0.1.3", "0.1.3"))
 	check.call("log html", PhiaFeatures.log_html("t", ["<x>"]).contains("&lt;x&gt;"))
 	check.call("log filter", PhiaFeatures.log_filter_patterns("desc\n/priv/\n").size() == 1)
 	check.call("tags", PhiaFeatures.tag_items().size() >= 10)
@@ -10757,7 +10990,7 @@ func _run_test_v012() -> void:
 	check.call("file dialog opens", _file_dialog != null and _file_dialog.visible)
 	_file_dialog.hide()
 	_show_connect_dialog(-1)
-	_log("PHIA v0.1.2 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	_log("PHIA v0.1.3 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
 	if _shot_path != "":
 		await RenderingServer.frame_post_draw
