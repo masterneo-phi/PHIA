@@ -1065,11 +1065,11 @@ func _ground_tile(p: Vector3, color: Color) -> void:
 
 func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 	# Protection circle (x) / locked circle (%): a treasure chest
-	# (user decision 2026-12-22). Wooden body, rounded lid, metal
-	# bands and a lock plate with a keyhole on the south face. The
-	# locked variant is distinguished by a red seal cross over the
-	# lid and a larger lock, instead of the plain chest's faint
-	# blue glow at the keyhole.
+	# (user decision 2026-12-22). The locked circle is the closed
+	# chest with a red seal cross over the lid and a large lock.
+	# The plain (open) circle is the same chest with its lid
+	# thrown back, gold and gems visible inside, so the two read
+	# apart at a glance.
 	var wood := _pal(x, y, Color(0.52, 0.38, 0.24), 0, 0.65)
 	var wood_dark := wood.darkened(0.22)
 	var metal := Color(0.45, 0.47, 0.52)
@@ -1082,31 +1082,71 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 	for dz in [-0.29, 0.29]:
 		for dy in [0.14, 0.28]:
 			_box(holder, Vector3(0, dy, dz), Vector3(0.78, 0.025, 0.012), wood_dark)
-	# Rounded lid: a half-cylinder lying across the body, plus
-	# end caps slightly wider than the body.
-	var lid := _cylinder(holder, Vector3(0, 0.42, 0), 0.29, 0.78, wood.lightened(0.06))
+	# Metal bands around the body.
+	for dx in [-0.27, 0.27]:
+		_box(holder, Vector3(dx, 0.21, 0), Vector3(0.09, 0.44, 0.60), metal)
+	if not locked:
+		# Open chest: dark cavity, a mound of gold coins and gems
+		# heaped above the rim, and a soft glow from inside.
+		_box(holder, Vector3(0, 0.415, 0), Vector3(0.68, 0.05, 0.48),
+			Color(0.16, 0.11, 0.07))
+		# Rim frame around the opening.
+		for dz in [-0.26, 0.26]:
+			_box(holder, Vector3(0, 0.435, dz), Vector3(0.80, 0.05, 0.07), wood_dark)
+		for dx in [-0.365, 0.365]:
+			_box(holder, Vector3(dx, 0.435, 0), Vector3(0.07, 0.05, 0.46), wood_dark)
+		var coin_gold := Color(0.98, 0.80, 0.32)
+		var mound := _sphere(holder, Vector3(0, 0.40, 0), 0.30, coin_gold,
+			Vector3(1.15, 0.42, 0.80), 0.35)
+		mound.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var rng := RandomNumberGenerator.new()
+		rng.seed = _hash2(x, y, 211)
+		for i in 14:
+			var coin := _cylinder(holder,
+				Vector3(rng.randf_range(-0.30, 0.30),
+					0.50 + rng.randf_range(0.0, 0.05),
+					rng.randf_range(-0.17, 0.17)),
+				0.045, 0.016, coin_gold.lightened(rng.randf_range(0.0, 0.15)))
+			coin.rotation_degrees = Vector3(rng.randf_range(-25.0, 25.0),
+				rng.randf_range(0.0, 180.0), rng.randf_range(-25.0, 25.0))
+			coin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var gem_cols := [Color(0.85, 0.25, 0.30), Color(0.30, 0.55, 0.95),
+			Color(0.35, 0.85, 0.55)]
+		for i in 5:
+			var gem := _sphere(holder,
+				Vector3(rng.randf_range(-0.26, 0.26), 0.53,
+					rng.randf_range(-0.14, 0.14)),
+				0.04, gem_cols[i % gem_cols.size()], Vector3(1.0, 0.75, 1.0), 0.8)
+			gem.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var glow := _sphere(holder, Vector3(0, 0.55, 0), 0.34,
+			Color(1.0, 0.85, 0.45, 0.13), Vector3(1.15, 0.55, 0.85), 0.6)
+		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Rounded lid on a hinge at the back (north) edge: closed for
+	# the locked chest, thrown back past vertical for the open one.
+	var hinge := Node3D.new()
+	hinge.position = Vector3(0, 0.42, -0.29)
+	hinge.rotation_degrees.x = 0.0 if locked else -108.0
+	holder.add_child(hinge)
+	var lid := _cylinder(hinge, Vector3(0, 0, 0.29), 0.29, 0.78, wood.lightened(0.06))
 	lid.rotation_degrees = Vector3(0, 0, 90)
 	lid.scale = Vector3(1.0, 1.0, 0.72)
 	for dx in [-0.40, 0.40]:
-		var cap := _cylinder(holder, Vector3(dx, 0.42, 0), 0.30, 0.05, wood_dark)
+		var cap := _cylinder(hinge, Vector3(dx, 0, 0.29), 0.30, 0.05, wood_dark)
 		cap.rotation_degrees = Vector3(0, 0, 90)
 		cap.scale = Vector3(1.0, 1.0, 0.72)
-	# Metal bands over body and lid.
 	for dx in [-0.27, 0.27]:
-		_box(holder, Vector3(dx, 0.21, 0), Vector3(0.09, 0.44, 0.60), metal)
-		var band := _cylinder(holder, Vector3(dx, 0.42, 0), 0.305, 0.09, metal)
+		var band := _cylinder(hinge, Vector3(dx, 0, 0.29), 0.305, 0.09, metal)
 		band.rotation_degrees = Vector3(0, 0, 90)
 		band.scale = Vector3(1.0, 1.0, 0.72)
-	# Lock plate + keyhole on the south face.
-	var lock_h := 0.30 if locked else 0.24
-	_box(holder, Vector3(0, 0.40, 0.305), Vector3(0.18, lock_h, 0.05), gold)
-	var keyhole := _cylinder(holder, Vector3(0, 0.45, 0.335), 0.035, 0.03,
-		Color(0.12, 0.10, 0.08))
-	keyhole.rotation_degrees = Vector3(90, 0, 0)
-	_box(holder, Vector3(0, 0.38, 0.335), Vector3(0.035, 0.09, 0.03),
-		Color(0.12, 0.10, 0.08))
 	if locked:
-		# Red seal cross over the lid + a wax seal disc at the lock.
+		# Lock plate + keyhole on the south face, red seal cross
+		# over the lid and a wax seal disc at the lock.
+		_box(holder, Vector3(0, 0.40, 0.305), Vector3(0.18, 0.30, 0.05), gold)
+		var keyhole := _cylinder(holder, Vector3(0, 0.45, 0.335), 0.035, 0.03,
+			Color(0.12, 0.10, 0.08))
+		keyhole.rotation_degrees = Vector3(90, 0, 0)
+		_box(holder, Vector3(0, 0.38, 0.335), Vector3(0.035, 0.09, 0.03),
+			Color(0.12, 0.10, 0.08))
 		var seal := Color(0.85, 0.30, 0.22)
 		for rot in [38.0, -38.0]:
 			var bar := _box(holder, Vector3(0, 0.66, 0),
@@ -1115,10 +1155,8 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 		var disc := _cylinder(holder, Vector3(0, 0.40, 0.345), 0.075, 0.03, seal)
 		disc.rotation_degrees = Vector3(90, 0, 0)
 	else:
-		# Faint blue protection glow spilling from the keyhole seam.
-		var glow := _box(holder, Vector3(0, 0.425, 0.30),
-			Vector3(0.70, 0.025, 0.02), Color(0.45, 0.80, 0.95), 0.9)
-		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# Open chest: the empty latch plate hangs on the front face.
+		_box(holder, Vector3(0, 0.34, 0.305), Vector3(0.16, 0.20, 0.04), gold)
 
 
 func _mist_cell(p: Vector3, x: int, y: int) -> void:
