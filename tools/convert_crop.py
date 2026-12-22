@@ -17,6 +17,10 @@ CHARS = [' ', 'o', '#', 'H', '|', '=', '[', '{', 'Z', '$', 'I', '!',
          '.', 'T', '@', '_', '^', ':', '+', 'x', '%', 's', '/', '*',
          'a', '?']
 ID = {c: i for i, c in enumerate(CHARS)}
+# Stair gate >< is sent as '>' in 2D (chip 17, distinct): map it to
+# the stairs category instead of falling back to unknown.
+ID['>'] = 27
+ID['<'] = 27
 
 
 def load_dd(path):

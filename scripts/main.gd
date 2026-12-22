@@ -50,6 +50,9 @@ var _focus_cell := Vector2i(-1, -1)
 var _palette: Dictionary = {}   # chip id -> {base,dark,light} sampled from chip BMP
 var _wall_pal_entry: Dictionary = {}  # palette of the plain wall chip (secret doors)
 var _water_pal_entry: Dictionary = {}  # palette of the plain water chip (deep water)
+var _metal_pal_entry: Dictionary = {}  # palette of the metal wall chip (secret metal door)
+var _space_pal_entry: Dictionary = {}  # palette of the space chip (barriers / storehouse)
+var _space_part := "cobble"            # part of the space chip in this mapset
 var _chip_id_grid: Array = []
 var _map_style := ""
 var _cell_pocket: Array = []   # interior pocket id per cell, -1 = none
@@ -283,13 +286,14 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	_chip_opts_grid.clear()
 	_chip_id_grid.clear()
 	_palette = sample.get("palette", {})
-	_wall_pal_entry = {}
-	for chip_key in table:
-		var part_name := String((table[chip_key] as Dictionary).get("part", ""))
-		if part_name == "wall" and _wall_pal_entry.is_empty():
-			_wall_pal_entry = _palette.get(String(chip_key), {})
-		elif part_name == "water" and _water_pal_entry.is_empty():
-			_water_pal_entry = _palette.get(String(chip_key), {})
+	# Palette entries by convert_crop chip id: 0=space, 2=# wall,
+	# 3=H metal wall, 15=_ water. Indistinguishable-in-2D terrains
+	# borrow these so their colour cannot give them away.
+	_wall_pal_entry = _palette.get("2", {})
+	_metal_pal_entry = _palette.get("3", {})
+	_space_pal_entry = _palette.get("0", {})
+	_water_pal_entry = _palette.get("15", {})
+	_space_part = String((table.get("0", {}) as Dictionary).get("part", "cobble"))
 	_map_style = String(sample.get("style", ""))
 	for i in cells.size():
 		var entry: Dictionary = table.get(str(int(cells[i])), fallback)
@@ -801,16 +805,21 @@ func _pal_ground(fallback: Color) -> Color:
 	return fallback.lerp(Color(float(arr[0]), float(arr[1]), float(arr[2])).srgb_to_linear(), 0.85)
 
 
-func _pal_wall(fallback: Color, shade: int = 0, blend: float = 0.85) -> Color:
-	# Palette colour of the plain wall chip itself. Secret doors
-	# use this when no plain wall neighbour is adjacent, so their
-	# colour matches a wall exactly instead of their own chip.
+func _pal_entry(entry: Dictionary, fallback: Color, shade: int = 0,
+		blend: float = 0.85) -> Color:
 	var key := "base" if shade == 0 else ("dark" if shade < 0 else "light")
-	var arr: Array = _wall_pal_entry.get(key, [])
+	var arr: Array = entry.get(key, [])
 	if arr.size() < 3:
 		return fallback
 	var c := Color(float(arr[0]), float(arr[1]), float(arr[2]), fallback.a).srgb_to_linear()
 	return fallback.lerp(c, blend)
+
+
+func _pal_wall(fallback: Color, shade: int = 0, blend: float = 0.85) -> Color:
+	# Palette colour of the plain wall chip itself. Secret doors
+	# use this so their colour matches a wall exactly instead of
+	# their own chip.
+	return _pal_entry(_wall_pal_entry, fallback, shade, blend)
 
 
 func _joint_lines(p: Vector3, x: int, y: int, col: Color) -> void:
@@ -825,6 +834,37 @@ func _joint_lines(p: Vector3, x: int, y: int, col: Color) -> void:
 	for off in [-0.25, 0.25]:
 		var vx: float = clampf(stagger + off, -0.48, 0.48)
 		_box(self, p + Vector3(vx, 0.006, 0), Vector3(0.03, 0.012, 1.0), soft)
+
+func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
+	# Render exactly like the space terrain of this mapset.
+	# Barriers (.. / !! / a / ** antimagic) are blank in 2D and
+	# the storehouse (ss) uses the space chip, so in 3D they must
+	# be indistinguishable from plain ground: no pane, no posts,
+	# no chest, no colour clue (user principle 2026-12-22: do not
+	# break what the original PHI keeps indistinguishable).
+	match _space_part:
+		"cobble":
+			_ground_tile(p, _vary(_pal_entry(_space_pal_entry,
+				Color(0.50, 0.51, 0.56)), x, y, 0.05))
+			_joint_lines(p, x, y, _pal_entry(_space_pal_entry,
+				Color(0.34, 0.35, 0.40), -1))
+		"floor_stone":
+			_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
+				_vary(_pal_entry(_space_pal_entry, Color(0.48, 0.48, 0.52)), x, y, 0.06))
+			_joint_lines(p, x, y, _pal_entry(_space_pal_entry,
+				Color(0.30, 0.30, 0.34), -1))
+		"snow":
+			_ground_tile(p, _vary(_pal_entry(_space_pal_entry,
+				Color(0.92, 0.94, 0.97)), x, y, 0.03))
+		"sand":
+			_ground_tile(p, _vary(_pal_entry(_space_pal_entry,
+				Color(0.86, 0.76, 0.55)), x, y, 0.05))
+		_:
+			_ground_tile(p, _vary(_pal_entry(_space_pal_entry,
+				Color(0.26, 0.56, 0.25)), x, y, 0.07))
+			if _hash2(x, y, 11) % 3 == 0:
+				_grass_tuft(p, x, y)
+
 
 func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 	var part := _part_at(x, y)
@@ -982,15 +1022,13 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_ground_tile(p, _vary(_pal_ground(Color(0.48, 0.46, 0.44)), x, y, 0.05))
 			_circle_cell(p, x, y, part == "circle_locked")
 		"storehouse":
-			_ground_tile(p, _vary(_pal_ground(Color(0.50, 0.48, 0.45)), x, y, 0.05))
-			_storehouse_cell(p, x, y)
+			_space_ground_cell(p, x, y)
 		"mist":
 			_ground_tile(p, _vary(_pal_ground(Color(0.45, 0.47, 0.50)), x, y, 0.05))
 			_mist_cell(p, x, y)
 		"barrier_monster", "barrier_intelligent", "barrier_astral", \
 				"antimagic":
-			_ground_tile(p, _vary(_pal_ground(Color(0.48, 0.47, 0.45)), x, y, 0.05))
-			_barrier_cell(p, x, y, part)
+			_space_ground_cell(p, x, y)
 		"invisible":
 			# T_UNKNOWN: shown as a dark void cell so the catalog can
 			# point at it; in game it is simply not drawn / impassable.
@@ -1083,19 +1121,6 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
-func _storehouse_cell(p: Vector3, x: int, y: int) -> void:
-	# Storehouse (ss): a squat vault chest with a banded lid.
-	var body := _pal(x, y, Color(0.50, 0.38, 0.26), 0, 0.7)
-	_box(self, p + Vector3(0, 0.30, 0), Vector3(0.78, 0.60, 0.62), body)
-	_box(self, p + Vector3(0, 0.66, 0), Vector3(0.84, 0.14, 0.68),
-		body.darkened(0.18))
-	for dx in [-0.26, 0.0, 0.26]:
-		_box(self, p + Vector3(dx, 0.42, 0), Vector3(0.09, 0.86, 0.66),
-			Color(0.42, 0.43, 0.47))
-	_box(self, p + Vector3(0, 0.48, 0.34), Vector3(0.16, 0.20, 0.05),
-		Color(0.82, 0.68, 0.30))
-
-
 func _mist_cell(p: Vector3, x: int, y: int) -> void:
 	# Mist (//): overlapping flattened translucent spheres with
 	# deterministic offsets; neighbours merge into one drifting
@@ -1109,33 +1134,6 @@ func _mist_cell(p: Vector3, x: int, y: int) -> void:
 			Color(0.82, 0.86, 0.90, 0.16 - float(i) * 0.025),
 			Vector3(1.15, 0.42, 1.15))
 		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
-
-func _barrier_cell(p: Vector3, x: int, y: int, part: String) -> void:
-	# Invisible-in-2D barriers (.. / !! / a / ** antimagic): a faint
-	# translucent pane + corner posts, colour-coded by kind, so the
-	# catalog (and the player) can tell them apart. Connected
-	# neighbours merge into one sheet.
-	var col := Color(0.45, 0.75, 0.95, 0.20)
-	match part:
-		"barrier_intelligent":
-			col = Color(0.95, 0.55, 0.40, 0.22)
-		"barrier_astral":
-			col = Color(0.75, 0.55, 0.95, 0.22)
-		"antimagic":
-			col = Color(0.55, 0.90, 0.65, 0.20)
-	for pane_size in [Vector3(0.98, 1.5, 0.05), Vector3(0.05, 1.5, 0.98)]:
-		var pane := _box(self, p + Vector3(0, 0.75, 0), pane_size, col, 0.35)
-		pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	for dx in [-0.46, 0.46]:
-		for dz in [-0.46, 0.46]:
-			# Posts only on the sheet boundary, not at every cell.
-			if _part_at(x + int(sign(dx)), y) == part \
-					and _part_at(x, y + int(sign(dz))) == part:
-				continue
-			_cylinder(self, p + Vector3(dx, 0.75, dz), 0.035, 1.5,
-				Color(col.r, col.g, col.b, 0.55))
-
 
 
 func _grass_tuft(p: Vector3, x: int, y: int) -> void:
@@ -1195,24 +1193,24 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# give it away either.
 	var pal_x := x
 	var pal_y := y
-	if part in ["secret_door_metal", "secret_door_brick"]:
+	# Z is sent as HH (metal wall) and $ as ## (plain wall) in 2D,
+	# so each secret door borrows that wall type's palette.
+	var secret_entry: Dictionary = {}
+	if part == "secret_door_metal":
 		pal_x = -1
-		for d_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
-				Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
-			var d: Vector2i = d_v
-			if _part_at(x + d.x, y + d.y) in ["wall", "window_wall"]:
-				pal_x = x + d.x
-				pal_y = y + d.y
-				break
+		secret_entry = _metal_pal_entry
+	elif part == "secret_door_brick":
+		pal_x = -1
+		secret_entry = _wall_pal_entry
 	var plaster := _vary(_pal(pal_x, pal_y, Color(0.88, 0.79, 0.63), 0, 0.85)
-		if pal_x >= 0 else _pal_wall(Color(0.88, 0.79, 0.63), 0, 0.85), x, y, 0.03)
+		if pal_x >= 0 else _pal_entry(secret_entry, Color(0.88, 0.79, 0.63), 0, 0.85), x, y, 0.03)
 	_box(holder, p + Vector3(0, 0.14, 0), Vector3(1.0, 0.28, 1.0), Color(0.55, 0.52, 0.50))
 	_box(holder, p + Vector3(0, wall_h / 2.0 + 0.1, 0), Vector3(1.0, wall_h, 1.0), plaster)
 	# Wall-top cap in the chip's dark tone: thick/shared walls would
 	# otherwise show a wide white slab where the roof would be.
 	_box(holder, p + Vector3(0, wall_h + 0.12, 0), Vector3(1.0, 0.05, 1.0),
 		_pal(pal_x, pal_y, Color(0.66, 0.57, 0.45), -1, 0.55) if pal_x >= 0
-		else _pal_wall(Color(0.66, 0.57, 0.45), -1, 0.55))
+		else _pal_entry(secret_entry, Color(0.66, 0.57, 0.45), -1, 0.55))
 	# Timber frame band under the eaves on exposed faces, plus a
 	# storey band so multi-storey facades read as stacked floors.
 	var timber := Color(0.42, 0.30, 0.20)
@@ -1234,7 +1232,7 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# the wall meets the ground with weight. Flat plaster alone read
 	# as untextured card.
 	var course := _pal(pal_x, pal_y, plaster.darkened(0.13), -1, 0.5) if pal_x >= 0 \
-		else _pal_wall(plaster.darkened(0.13), -1, 0.5)
+		else _pal_entry(secret_entry, plaster.darkened(0.13), -1, 0.5)
 	for dir_v2 in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var dir2: Vector2i = dir_v2
 		if _part_at(x + dir2.x, y + dir2.y) in WALL_PARTS:
@@ -1273,7 +1271,7 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 		else:
 			# Eave tone from the wall chip itself, not a candy palette.
 			eave_col = _pal(pal_x, pal_y, eave_col, -1, 0.7) if pal_x >= 0 \
-				else _pal_wall(eave_col, -1, 0.7)
+				else _pal_entry(secret_entry, eave_col, -1, 0.7)
 	for dir_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var dir: Vector2i = dir_v
 		var nx := x + dir.x
