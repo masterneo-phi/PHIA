@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.17"
+const VERSION := "0.1.21"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -356,6 +356,7 @@ var _priv_history: Array = []
 var _appr_item: PhiaFeatures
 var _appr_magic: PhiaFeatures
 var _bubbles: Dictionary = {}
+var _name_plates: Array = []
 var _midi_player: MidiPlayer = null
 var _bgm_speed := 100
 var _bgm_path := ""
@@ -622,7 +623,7 @@ func _process(delta: float) -> void:
 		_frames_online += 1
 		_run_test_walk()
 	_apply_tod(delta)
-	for lava_v in _lava_nodes:
+	for lava_v in (_lava_nodes if _online else []):
 		var lava: Dictionary = lava_v
 		var node := lava.get("node") as Node3D
 		if node != null and is_instance_valid(node):
@@ -631,9 +632,10 @@ func _process(delta: float) -> void:
 				+ 0.018 * (0.5 + 0.5 * sin(_time * 2.1 + ph))
 			var bs := 0.85 + 0.30 * (0.5 + 0.5 * sin(_time * 1.7 + ph * 1.3))
 			node.scale = Vector3(bs, bs * 0.62, bs)
-	_update_pets(delta)
-	_update_fx(delta)
-	for key in _actor_nodes:
+	if _online:
+		_update_pets(delta)
+		_update_fx(delta)
+	for key in (_actor_nodes if _online else {}):
 		var entry: Dictionary = _actor_nodes[key]
 		var root := entry["root"] as Node3D
 		if is_instance_valid(root):
@@ -647,7 +649,7 @@ func _process(delta: float) -> void:
 			_player_pos, minf(1.0, delta * 8.0))
 	_update_camera()
 	_update_roofs(delta)
-	for i in range(_water_nodes.size() - 1, -1, -1):
+	for i in range((_water_nodes.size() if _online else 0) - 1, -1, -1):
 		if not is_instance_valid(_water_nodes[i]):
 			_water_nodes.remove_at(i)
 			continue
@@ -659,7 +661,7 @@ func _process(delta: float) -> void:
 		n.position.y = float(n.get_meta("base_y")) \
 			+ sin(_time * 1.6 + (n.position.x + n.position.z) * 0.8) * 0.008
 	# Walk animation: toggle the two sprite frames.
-	for i in range(_walk_actors.size() - 1, -1, -1):
+	for i in range((_walk_actors.size() if _online else 0) - 1, -1, -1):
 		var entry: Dictionary = _walk_actors[i]
 		var frames: Array = entry["frames"]
 		if frames.size() < 2 or not is_instance_valid(frames[0]) \
@@ -3869,6 +3871,9 @@ func _build_object(obj: Dictionary) -> void:
 	root.rotation_degrees.y = {"F": 0.0, "S": 0.0, "R": 90.0, "E": 90.0,
 		"B": 180.0, "N": 180.0, "L": -90.0, "W": -90.0}.get(letter, 0.0)
 	add_child(root)
+	var obj_name := String(obj.get("name", "")).strip_edges()
+	if obj_name != "" and obj_name != graphic:
+		_add_name_plate(root, obj_name)
 	var col := Color.html(String(entry.get("color", "#8a6a44")))
 	print("PHIA object: ", graphic, " ", dir2, " -> ", part)
 	if part == "person" or part == "inflate" or part == "corpse":
@@ -4484,17 +4489,70 @@ func _build_actor(actor: Dictionary, is_player: bool = false) -> void:
 
 
 func _actor_label(root: Node3D, actor: Dictionary) -> void:
-	var label := Label3D.new()
-	label.text = String(actor.get("name", ""))
-	label.position.y = 1.48
-	label.font_size = 56
-	label.pixel_size = 0.006
-	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.no_depth_test = true
-	label.modulate = Color.WHITE
-	label.outline_size = 12
-	label.outline_modulate = Color(0.1, 0.12, 0.18, 0.9)
-	root.add_child(label)
+	# NeoPHI: own name is not shown; other people get a plate.
+	var nm := String(actor.get("name", ""))
+	if nm == "":
+		return
+	if nm == _self_name or root == _player_root:
+		# Own name only while the cursor is on the character.
+		var label := nm
+		if _world_name != "":
+			label += "@" + _world_name
+		_add_name_plate(root, label, true)
+		return
+	_add_name_plate(root, nm)
+
+
+func _add_name_plate(root: Node3D, text: String, hover_only: bool = false) -> void:
+	# NeoPHI name plate: white text on a translucent grey rounded
+	# plate below the feet / object base, screen space.
+	var panel := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.25, 0.25, 0.28, 0.62)
+	sb.set_corner_radius_all(6)
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
+	sb.content_margin_top = 2
+	sb.content_margin_bottom = 2
+	panel.add_theme_stylebox_override("panel", sb)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var label := Label.new()
+	label.text = text
+	label.add_theme_color_override("font_color", Color.WHITE)
+	label.add_theme_font_size_override("font_size", 15)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(label)
+	_ui_layer.add_child(panel)
+	_name_plates.append({"root": root, "panel": panel, "text": text, "hover": hover_only})
+
+
+func _update_name_plates() -> void:
+	var kept: Array = []
+	for entry_v in _name_plates:
+		var entry: Dictionary = entry_v
+		var root: Node3D = entry.get("root")
+		var panel: PanelContainer = entry.get("panel")
+		if root == null or not is_instance_valid(root) or panel == null \
+				or not is_instance_valid(panel):
+			if panel != null and is_instance_valid(panel):
+				panel.queue_free()
+			continue
+		kept.append(entry)
+		if _camera == null or _camera.is_position_behind(root.global_position):
+			panel.visible = false
+			continue
+		var sp := _camera.unproject_position(root.global_position)
+		if bool(entry.get("hover", false)):
+			var mouse := get_viewport().get_mouse_position()
+			panel.visible = mouse.distance_to(sp + Vector2(0, -28)) < 36.0
+			if not panel.visible:
+				continue
+		else:
+			panel.visible = true
+		var sz := panel.get_combined_minimum_size()
+		panel.size = sz
+		panel.position = Vector2(sp.x - sz.x * 0.5, sp.y + 4.0)
+	_name_plates = kept
 
 
 # ------------------------------------------------------- voxel characters
@@ -5532,7 +5590,21 @@ func _take_pristine_tab_index() -> int:
 			return i
 	return -1
 
+func _clear_transient_overlays() -> void:
+	for speaker in _bubbles:
+		var node: Variant = (_bubbles[speaker] as Dictionary).get("node")
+		if node != null and is_instance_valid(node):
+			(node as Node).queue_free()
+	_bubbles.clear()
+	for entry_v in _name_plates:
+		var panel: Variant = (entry_v as Dictionary).get("panel")
+		if panel != null and is_instance_valid(panel):
+			(panel as Node).queue_free()
+	_name_plates.clear()
+
+
 func _on_net_closed(force: bool = false) -> void:
+	_clear_transient_overlays()
 	var was_online := _online or _connecting
 	_online = false
 	_connecting = false
@@ -5653,11 +5725,15 @@ func _on_net_event(event: Dictionary) -> void:
 		"message":
 			var _msg := String(event.get("text", ""))
 			if _msg.begins_with("#ex-job"):
-				var jp := _msg.split(" ", false)
-				if jp.size() >= 2:
-					_self_job = String(jp[1])
-				if jp.size() >= 3:
-					_self_sex = String(jp[2])
+				# #ex-job self "<job>" "<sex>"
+				var quoted: Array = []
+				var qre := RegEx.new()
+				qre.compile("\"([^\"]*)\"")
+				for m in qre.search_all(_msg):
+					quoted.append(m.get_string(1))
+				if _msg.begins_with("#ex-job self") and quoted.size() >= 2:
+					_self_job = String(quoted[0])
+					_self_sex = String(quoted[1])
 				_update_status_bars()
 			else:
 				_log(_msg, true)
@@ -6692,7 +6768,10 @@ func _apply_pet(event: Dictionary) -> void:
 	if bool(event.get("self", false)):
 		_self_pet = {} if ptype in ["none", ""] else {
 			"type": ptype, "name": String(event.get("name", "")),
-			"active": bool(event.get("active", false))}
+			"mp": int(event.get("mp", 0)), "st": int(event.get("st", 0)),
+			"mpMax": int(event.get("mpMax", 100)),
+			"stMax": int(event.get("stMax", 100)),
+			"active": 1 if bool(event.get("active", false)) else 0}
 		_update_status_bars()
 	if owner == "" or ptype == "none" or ptype == "":
 		if _pets.has(owner):
@@ -8779,6 +8858,7 @@ func _v012_init() -> void:
 func _v012_process(_delta: float) -> void:
 	_repeat_ticks()
 	_update_bubbles()
+	_update_name_plates()
 	if _automap_dirty and Time.get_ticks_msec() - _automap_save_msec > 3000:
 		_automap_save_msec = Time.get_ticks_msec()
 		_save_automap_store()
@@ -10389,6 +10469,7 @@ func _disconnect_all_tabs(force: bool) -> void:
 				net.disconnect_graceful()
 	_online = false
 	_connecting = false
+	_clear_transient_overlays()
 	_refresh_connection_chrome()
 	_update_status()
 
@@ -12475,7 +12556,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.17")
+	check.call("version", VERSION == "0.1.21")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -12531,7 +12612,7 @@ func _run_test_v012() -> void:
 		"[Schedule1]\nTitle=T\nURL=https://example.invalid/chara_x.lzh\nexOption=chara_x\\\nDate=20261222\n").size() == 1)
 	check.call("unew zip twin", PhiaFeatures.unew_zip_twin(
 		"https://example.invalid/a.lzh").ends_with("a.zip"))
-	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.17", "0.1.9")
+	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.21", "0.1.9")
 		and not PhiaFeatures.version_is_newer("v0.1.5", "0.1.5"))
 	check.call("log html", PhiaFeatures.log_html("t", ["<x>"]).contains("&lt;x&gt;"))
 	check.call("log filter", PhiaFeatures.log_filter_patterns("desc\n/priv/\n").size() == 1)
@@ -12618,6 +12699,11 @@ func _run_test_v012() -> void:
 	_on_edit_event("multi")
 	check.call("multi edit opens sign window", _generic_panel.visible)
 	_generic_panel.visible = false
+	var plates_before := _name_plates.size()
+	_actor_label(Node3D.new(), {"name": _self_name})
+	check.call("self name plate hover only", _name_plates.size() == plates_before + 1 and bool(_name_plates[-1].get("hover", false)))
+	_actor_label(Node3D.new(), {"name": "Other"})
+	check.call("other name plate shown", _name_plates.size() == plates_before + 2)
 	check.call("gate is magic circle", String((_object_table.get("entries", {}) as Dictionary).get("bm_gate", {}).get("part", "")) == "magic_circle")
 	check.call("roof color stable %d=%d" % [rc1, rc2], rc1 == rc2)
 	check.call("speech bubble", _bubbles.has("Guest")
@@ -12665,6 +12751,11 @@ func _run_test_v012() -> void:
 	check.call("equip line no bubble", not _bubbles.has("Guest"))
 	_maybe_bubble("Guest > hello")
 	check.call("talk bubble again", _bubbles.has("Guest"))
+	_apply_pet({"self": true, "pet_type": "bird", "name": "こんぶ", "mp": 100, "st": 100, "mpMax": 100, "stMax": 100, "active": true})
+	check.call("pet mp/st kept", int(_self_pet.get("mp", 0)) == 100 and int(_self_pet.get("st", 0)) == 100)
+	_online = false
+	_clear_transient_overlays()
+	check.call("disconnect clears bubbles/plates", _bubbles.is_empty() and _name_plates.is_empty())
 	_show_list_overlay(["[ 1] /*CW*/High Soldier's Crest"])
 	check.call("list tags hidden", _list_box.get_item_text(0).contains("High") and not _list_box.get_item_text(0).contains("/*"))
 	check.call("list overlay", _list_active and _list_panel.visible and _list_box is ItemList and _list_box.item_count == 1 and _list_header.text == "リスト")
@@ -12753,7 +12844,7 @@ func _run_test_v012() -> void:
 	check.call("status panel", _status_view != null)
 	check.call("sound engine", _sound_engine != null)
 	_show_connect_dialog(-1)
-	_log_message("system", "PHIA v0.1.17 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	_log_message("system", "PHIA v0.1.21 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
 	if _shot_path != "":
 		await RenderingServer.frame_post_draw

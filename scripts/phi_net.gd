@@ -925,7 +925,11 @@ func _parse_pet(text: String) -> Dictionary:
 		var p := rest.substr(5).split(" ", false)
 		if p.size() >= 3:
 			return {"type": "pet", "self": true, "pet_type": p[0],
-				"name": p[1], "active": p.size() >= 5 and p[4] == "1"}
+				"name": p[1], "mp": int(p[2]) if p.size() >= 3 else 0,
+				"st": int(p[3]) if p.size() >= 4 else 0,
+				"active": p.size() >= 5 and p[4] == "1",
+				"mpMax": int(p[5]) if p.size() >= 6 else 100,
+				"stMax": int(p[6]) if p.size() >= 7 else 100}
 	elif rest.begins_with("chr "):
 		var body := rest.substr(4)
 		var q1 := body.find("\"")
