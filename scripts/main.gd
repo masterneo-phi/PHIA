@@ -3062,12 +3062,21 @@ func _resolve_door_metal(x: int, y: int, metal_n: int, brick_n: int) -> bool:
 	# as brick for a moment / from inside (2026-12-23 live
 	# report).  First confident reading wins for that cell.
 	var key := "%d,%d" % [_origin.x + x, _origin.y + y]
+	# An unambiguous reading (only one wall material around the
+	# door) always wins, in both directions: a door first seen at
+	# the board edge with no neighbours could be cached as metal
+	# from its grey chip, and brick walls around it later must be
+	# able to correct that (2026-12-23 live report: brick building,
+	# grey metal door segment).  Only a mixed/ambiguous reading
+	# keeps the first confident one, so scrolling the board window
+	# does not flip a corner door back and forth.
+	if metal_n > 0 and brick_n == 0:
+		_door_metal_cache[key] = true
+		return true
+	if brick_n > 0 and metal_n == 0:
+		_door_metal_cache[key] = false
+		return false
 	if _door_metal_cache.has(key):
-		# A later unambiguous metal reading overrides an early
-		# brick guess (door first seen at board edge); never the
-		# reverse, so an iron door cannot flip back to brick.
-		if not bool(_door_metal_cache[key]) and metal_n > 0 and brick_n == 0:
-			_door_metal_cache[key] = true
 		return bool(_door_metal_cache[key])
 	var is_metal := metal_n > brick_n or (metal_n == brick_n and metal_n > 0)
 	if metal_n + brick_n > 0:
@@ -3131,12 +3140,14 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 				else:
 					break
 		is_metal = _resolve_door_metal(x, y, metal_n, brick_n)
-		# Look at the visible chip itself (2026-12-23 user
-		# hypothesis: "not looking at the visible terrain"): in
-		# this cell's own sheet, compare the door chip's sampled
-		# colour with the plain-wall and metal-wall chips.  A
-		# grey door chip in a grey sheet is steel/stone even if
-		# neighbour inference said brick.
+		# Look at the visible chip itself only when the neighbours
+		# say nothing (door first seen at the board edge): in this
+		# cell's own sheet, compare the door chip's sampled colour
+		# with the plain-wall and metal-wall chips.  The door chip
+		# itself is often grey (stone frame / steel leaf) even in a
+		# brick building, so letting its colour override brick
+		# neighbours turned whole door segments grey metal in brick
+		# walls (2026-12-23 live report).  Neighbour material wins.
 		var cidx := y * _map_w + x
 		var cell_pal: Dictionary = _palette
 		if cidx < _cell_palette_grid.size() \
@@ -3150,8 +3161,8 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			.get("base", []) as Array)
 		var metal_base: Array = ((cell_pal.get("3", {}) as Dictionary)
 			.get("base", []) as Array)
-		if door_base.size() == 3 and wall_base.size() == 3 \
-				and metal_base.size() == 3:
+		if metal_n + brick_n == 0 and door_base.size() == 3 \
+				and wall_base.size() == 3 and metal_base.size() == 3:
 			var dc := Color(float(door_base[0]), float(door_base[1]),
 				float(door_base[2]))
 			var wc2 := Color(float(wall_base[0]), float(wall_base[1]),
@@ -3294,8 +3305,12 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	if faces.is_empty():
 		faces.append(face)
 	if part in ["door", "door_open", "locked_door"]:
+		# Brick-wall doors get a wooden leaf.  Blending the door
+		# chip palette in strongly made the leaf grey like the
+		# chip's stone frame, so the door read as metal even in a
+		# brick wall; keep only a slight tint from the chip.
 		var door_col := _vary(Color(0.42, 0.46, 0.52), x, y, 0.03) if is_metal \
-			else _pal(x, y, Color(0.45, 0.30, 0.18), 0, 0.6)
+			else _vary(_pal(x, y, Color(0.45, 0.30, 0.18), 0, 0.25), x, y, 0.03)
 		for face_v in faces:
 			var dh := Node3D.new()
 			dh.position = p
@@ -3816,24 +3831,132 @@ func _tree(p: Vector3, x: int, y: int) -> void:
 			p + off + Vector3(cos(a) * r, (1.08 + rng.randf_range(0.0, 0.34)) * s, sin(a) * r),
 			rng.randf_range(0.15, 0.34) * s,
 			g.lightened(rng.randf_range(-0.14, 0.16)),
-			Vector3(rng.randf_range(0.9, 1.1), rng.randf_range(0.78, 0.95), rng.randf_range(0.9, 1.1)))
+			Vector3(rng.randf_range(0.9, 1.1), rng.randf_range(0.78, 0.95), rng.randf_range(0.9, 1.1)),
+			0.0, true)
 		blob.rotation_degrees.y = rng.randf_range(0.0, 180.0)
+
+
+func _angular_rock(parent: Node, pos: Vector3, radius: float,
+		color: Color, seed_v: int, scale_v: Vector3,
+		rot_y: float) -> MeshInstance3D:
+	# One faceted boulder: a coarse displaced sphere (9x6) with
+	# flat-shaded faces, per-face tone steps and faint strata, so
+	# it reads as broken rock.  Smooth spheres clustered together
+	# read as potatoes (user report 2026-12-23), so no _sphere here.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var lon := 9
+	var lat := 6
+	var lean := rng.randf_range(-0.16, 0.16)
+	var grid: Array = []
+	for j in lat + 1:
+		var phi := -PI / 2.0 + PI * float(j) / float(lat)
+		var row: Array = []
+		for i in lon:
+			var th := TAU * float(i) / float(lon)
+			var disp := rng.randf_range(0.72, 1.18)
+			if j == 0 or j == lat:
+				disp = rng.randf_range(0.85, 1.05)
+			var v := Vector3(cos(phi) * cos(th), sin(phi),
+				cos(phi) * sin(th)) * disp
+			v.x += v.y * lean
+			if v.y < -0.45:
+				v.y = -0.45 - (-0.45 - v.y) * 0.22
+			row.append(Vector3(v.x * radius * scale_v.x,
+				v.y * radius * scale_v.y, v.z * radius * scale_v.z))
+		grid.append(row)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var face_i := 0
+	for j in lat:
+		for i in lon:
+			var a: Vector3 = grid[j][i]
+			var b: Vector3 = grid[j][(i + 1) % lon]
+			var c: Vector3 = grid[j + 1][i]
+			var d: Vector3 = grid[j + 1][(i + 1) % lon]
+			for tri in [[a, c, b], [b, c, d]]:
+				var nrm: Vector3 = (tri[1] - tri[0]).cross(tri[2] - tri[0])
+				if nrm.length() < 0.000001:
+					continue
+				nrm = nrm.normalized()
+				var cen: Vector3 = (tri[0] + tri[1] + tri[2]) / 3.0
+				var order: Array = tri
+				if nrm.dot(cen) < 0.0:
+					order = [tri[0], tri[2], tri[1]]
+					nrm = -nrm
+				var frng := RandomNumberGenerator.new()
+				frng.seed = seed_v * 131 + face_i * 17 + 7
+				face_i += 1
+				var f := frng.randf_range(0.78, 1.14)
+				# Strata: a darker band at a fixed relative height,
+				# plus a paler weathered top.
+				var rel_y := cen.y / maxf(radius * scale_v.y, 0.01)
+				if absf(rel_y + 0.05) < 0.16:
+					f *= 0.82
+				elif rel_y > 0.55:
+					f *= 1.10
+				elif rel_y < -0.35:
+					f *= 0.86
+				var fc := Color(color.r * f, color.g * f,
+					color.b * f, color.a)
+				for vtx in order:
+					st.set_color(fc.linear_to_srgb())
+					st.set_normal(nrm)
+					st.add_vertex(vtx)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.position = pos
+	mi.rotation_degrees.y = rot_y
+	mi.material_override = _rock_mat()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	parent.add_child(mi)
+	return mi
+
+
+func _rock_tone(col: Color) -> Color:
+	# Chip palettes can be warm tan, the same tone as the dry
+	# ground around the rock; a rock that matches the soil reads
+	# as a potato.  Pull it toward grey and deepen it a little,
+	# keeping the mapset's hue as a tint only.
+	var lum := 0.299 * col.r + 0.587 * col.g + 0.114 * col.b
+	var grey := Color(lum, lum, lum, col.a)
+	return col.lerp(grey, 0.55).darkened(0.08)
 
 
 func _rock(p: Vector3, x: int, y: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = _hash2(x, y, 61)
-	var base_col := _vary(_pal(x, y, Color(0.55, 0.56, 0.60)), x, y, 0.05)
-	for i in 7:
+	var base_col := _rock_tone(_vary(
+		_pal(x, y, Color(0.55, 0.56, 0.60)), x, y, 0.05))
+	# Main boulder plus two broken-off shards at its foot and a
+	# couple of small angular pebbles: one rock with a silhouette,
+	# not a pile of round lumps.
+	var main_r := rng.randf_range(0.34, 0.44)
+	_angular_rock(self,
+		p + Vector3(rng.randf_range(-0.06, 0.06), main_r * 0.52,
+			rng.randf_range(-0.06, 0.06)),
+		main_r, base_col, _hash2(x, y, 67),
+		Vector3(rng.randf_range(0.95, 1.18), rng.randf_range(0.82, 1.02),
+			rng.randf_range(0.85, 1.05)),
+		rng.randf_range(0.0, 360.0))
+	for i in 2:
 		var a := rng.randf_range(0.0, TAU)
-		var r := rng.randf_range(0.0, 0.30) if i > 0 else 0.0
-		var lump := _sphere(self,
-			p + Vector3(cos(a) * r, rng.randf_range(0.10, 0.24), sin(a) * r),
-			rng.randf_range(0.20, 0.44) if i == 0 else rng.randf_range(0.14, 0.26),
-			base_col.darkened(rng.randf_range(-0.06, 0.18)),
-			Vector3(rng.randf_range(0.85, 1.15), rng.randf_range(0.6, 0.85), rng.randf_range(0.8, 1.1)))
-		lump.rotation_degrees = Vector3(rng.randf_range(-18.0, 18.0),
-			rng.randf_range(0.0, 180.0), rng.randf_range(-18.0, 18.0))
+		var rr := rng.randf_range(0.30, 0.40)
+		var sr := rng.randf_range(0.13, 0.20)
+		_angular_rock(self,
+			p + Vector3(cos(a) * rr, sr * 0.45, sin(a) * rr),
+			sr, base_col.darkened(rng.randf_range(0.0, 0.14)),
+			_hash2(x, y, 71 + i),
+			Vector3(1.1, 0.75, 0.9), rng.randf_range(0.0, 360.0))
+	for i in 3:
+		var a2 := rng.randf_range(0.0, TAU)
+		var rr2 := rng.randf_range(0.34, 0.46)
+		var pr := rng.randf_range(0.05, 0.09)
+		_angular_rock(self,
+			p + Vector3(cos(a2) * rr2, pr * 0.45, sin(a2) * rr2),
+			pr, base_col.darkened(rng.randf_range(0.05, 0.20)),
+			_hash2(x, y, 79 + i),
+			Vector3(1.15, 0.7, 0.9), rng.randf_range(0.0, 360.0))
 
 
 func _wood_post(holder: Node, pos: Vector3, wood: Color) -> void:
@@ -4530,8 +4653,15 @@ func _obj_spirit_statue(r: Node3D) -> void:
 
 
 func _rock_at(r: Node3D) -> void:
-	_sphere(r, Vector3(0, 0.2, 0), 0.42, Color(0.55, 0.56, 0.6), Vector3(1, 0.72, 0.85))
-	_sphere(r, Vector3(0.34, 0.1, 0.26), 0.2, Color(0.5, 0.51, 0.55), Vector3(1, 0.7, 0.9))
+	# Object rockpile: same faceted boulder as terrain rock, not
+	# smooth spheres (potato look, user report 2026-12-23).
+	var col := _rock_tone(Color(0.55, 0.56, 0.6))
+	_angular_rock(r, Vector3(0, 0.22, 0), 0.42, col, 424243,
+		Vector3(1.05, 0.85, 0.9), 25.0)
+	_angular_rock(r, Vector3(0.34, 0.09, 0.26), 0.19,
+		col.darkened(0.10), 424244, Vector3(1.1, 0.75, 0.9), 140.0)
+	_angular_rock(r, Vector3(-0.36, 0.07, 0.20), 0.14,
+		col.darkened(0.16), 424245, Vector3(1.1, 0.7, 0.9), 260.0)
 
 
 func _stairs_at(r: Node3D, direction: String = "up") -> void:
@@ -6135,15 +6265,19 @@ func _cone(parent: Node, pos: Vector3, radius: float, height: float,
 
 
 func _sphere(parent: Node, pos: Vector3, radius: float, color: Color,
-		scale_v: Vector3 = Vector3.ONE, emission: float = 0.0) -> MeshInstance3D:
+		scale_v: Vector3 = Vector3.ONE, emission: float = 0.0,
+		faceted: bool = false) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mkey := "sph|%.3f" % radius
+	var mkey := "sph|%.3f|%d" % [radius, 1 if faceted else 0]
 	if not _mesh_cache.has(mkey):
 		var mesh := SphereMesh.new()
 		mesh.radius = radius
 		mesh.height = radius * 2.0
-		mesh.radial_segments = 14
-		mesh.rings = 8
+		# Faceted variant for natural masses (tree canopy): coarse
+		# segments so the surface breaks into leaf-cluster planes
+		# instead of one smooth ball.
+		mesh.radial_segments = 8 if faceted else 14
+		mesh.rings = 5 if faceted else 8
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
@@ -14090,7 +14224,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.32")
+	check.call("version", VERSION == "0.1.33")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -14251,8 +14385,10 @@ func _run_test_v012() -> void:
 	_jobs_by_chr.erase("Other")
 	_door_metal_cache.clear()
 	check.call("iron door material stable", _resolve_door_metal(3, 3, 8, 0)
-		and _resolve_door_metal(3, 3, 0, 8)
-		and not _resolve_door_metal(4, 3, 0, 8))
+		and _resolve_door_metal(3, 3, 4, 4)
+		and not _resolve_door_metal(4, 3, 0, 8)
+		and not _resolve_door_metal(3, 3, 0, 8)
+		and _resolve_door_metal(3, 3, 8, 0))
 	_door_metal_cache.clear()
 	check.call("gate is magic circle", String((_object_table.get("entries", {}) as Dictionary).get("bm_gate", {}).get("part", "")) == "magic_circle")
 	check.call("t_gate is magic circle", _object_entry("t_gate", "F").get("part", "") == "magic_circle")
