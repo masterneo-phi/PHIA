@@ -45,6 +45,7 @@ var _walk_actors: Array = []      # {frames: [MeshInstance3D, MeshInstance3D], p
 var _zzz_frames: Array = []        # sleeping Zzz: [frame0, frame1] node pairs
 var _items_tex_cache: Texture2D = null
 var _items_tex_tried := false
+var _items_cell_cache: Dictionary = {}
 var _chip_opts_grid: Array = []   # chip mapping entry per cell
 var _buildings: Array = []        # inferred buildings (see _detect_buildings)
 var _cell_building: Array = []    # building index per cell, -1 = none
@@ -1780,11 +1781,11 @@ func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 				var wave := sin(wx * 1.1 + wy * 0.8) * 0.5 \
 					+ sin(wy * 1.6 - wx * 0.6 + 1.7) * 0.35 \
 					+ sin((wx + wy) * 2.6) * 0.15
-				var f := 1.0 + wave * 0.038
+				var f := 1.0 + wave * 0.065
 				# Fine mottling (world-space, continuous): small
 				# light/dark patches so natural ground has tooth
 				# without a per-cell pattern.
-				f *= 1.0 + 0.030 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
+				f *= 1.0 + 0.055 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
 					* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
 				# Edge blend: vertices near a different ground part
 				# lean toward that part's colour, so grass/flower/
@@ -1817,7 +1818,7 @@ func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 	mat.vertex_color_use_as_albedo = true
 	mat.albedo_texture = _grain_texture()
 	mat.uv1_triplanar = true
-	mat.uv1_scale = Vector3(0.55, 0.55, 0.55)
+	mat.uv1_scale = Vector3(0.95, 0.95, 0.95)
 	mat.roughness = 1.0
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -2844,10 +2845,11 @@ func _circle_item(holder: Node3D, item: Dictionary) -> void:
 				Color(0.62, 0.48, 0.30))
 		"gem":
 			var gcol := Color(0.85, 0.30, 0.38) if not item.has("color") else col
-			_sphere(holder, Vector3(0, 0.52, 0), 0.16, gcol,
-				Vector3(1, 0.92, 1), 0.35)
-			_cone(holder, Vector3(0, 0.70, 0), 0.10, 0.20, gcol.lightened(0.15))
-			_sphere(holder, Vector3(-0.06, 0.60, 0.12), 0.045,
+			# Round gem/nut as in Items.bmp (no teardrop tip:
+			# a cone on a pink sphere read as a fireball).
+			_sphere(holder, Vector3(0, 0.50, 0), 0.16, gcol,
+				Vector3(1, 0.72, 1), 0.15)
+			_sphere(holder, Vector3(-0.06, 0.56, 0.12), 0.04,
 				Color(1, 1, 1), Vector3.ONE, 0.8)
 		"coin":
 			for i in 5:
@@ -3074,16 +3076,39 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 				else:
 					break
 		is_metal = _resolve_door_metal(x, y, metal_n, brick_n)
-		if not is_metal and metal_n == 0:
-			# Grey stone wall sheets: the plain wall chip itself is
-			# grey (low saturation), so its doors are grey steel/
-			# stone too, not brown brick (2026-12-23 live report:
-			# all-grey iron wall, brick doors remained).
-			var wb: Array = (_wall_pal_entry.get("base", []) as Array)
-			if wb.size() == 3:
-				var wc := Color(float(wb[0]), float(wb[1]), float(wb[2]))
-				if wc.s < 0.20:
-					is_metal = true
+		# Look at the visible chip itself (2026-12-23 user
+		# hypothesis: "not looking at the visible terrain"): in
+		# this cell's own sheet, compare the door chip's sampled
+		# colour with the plain-wall and metal-wall chips.  A
+		# grey door chip in a grey sheet is steel/stone even if
+		# neighbour inference said brick.
+		var cidx := y * _map_w + x
+		var cell_pal: Dictionary = _palette
+		if cidx < _cell_palette_grid.size() \
+				and _cell_palette_grid[cidx] is Dictionary \
+				and not (_cell_palette_grid[cidx] as Dictionary).is_empty():
+			cell_pal = _cell_palette_grid[cidx]
+		var door_base: Array = ((cell_pal.get(
+			str(int(_chip_id_grid[cidx])), {}) as Dictionary)
+			.get("base", []) as Array)
+		var wall_base: Array = ((cell_pal.get("2", {}) as Dictionary)
+			.get("base", []) as Array)
+		var metal_base: Array = ((cell_pal.get("3", {}) as Dictionary)
+			.get("base", []) as Array)
+		if door_base.size() == 3 and wall_base.size() == 3 \
+				and metal_base.size() == 3:
+			var dc := Color(float(door_base[0]), float(door_base[1]),
+				float(door_base[2]))
+			var wc2 := Color(float(wall_base[0]), float(wall_base[1]),
+				float(wall_base[2]))
+			var mc := Color(float(metal_base[0]), float(metal_base[1]),
+				float(metal_base[2]))
+			var d_metal := pow(dc.r - mc.r, 2.0) + pow(dc.g - mc.g, 2.0) + pow(dc.b - mc.b, 2.0)
+			var d_wall := pow(dc.r - wc2.r, 2.0) + pow(dc.g - wc2.g, 2.0) + pow(dc.b - wc2.b, 2.0)
+			if dc.s < 0.20 or d_metal < d_wall:
+				is_metal = true
+				_door_metal_cache["%d,%d" % [_origin.x + x,
+					_origin.y + y]] = true
 	# Non-metal walls are brick (user decision 2026-12-22): the
 	# body is pale mortar and individual bricks with staggered
 	# joints and colour variation sit on the exposed faces. The
@@ -3371,7 +3396,7 @@ func _rock_mat() -> StandardMaterial3D:
 	m.vertex_color_use_as_albedo = true
 	m.albedo_texture = _grain_texture()
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.55, 0.55, 0.55)
+	m.uv1_scale = Vector3(0.95, 0.95, 0.95)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	m.roughness = 1.0
 	_mats["__rock"] = m
@@ -5952,7 +5977,7 @@ func _grain_texture() -> ImageTexture:
 				lerpf(mid[((my0 + 1) % 64) * 64 + mx0],
 					mid[((my0 + 1) % 64) * 64 + (mx0 + 1) % 64], mfx), mfy)
 			var fine := float(_hash2(xx, yy, 167) % 100) / 100.0
-			var v: float = 0.86 + smooth * 0.07 + msmooth * 0.05 + fine * 0.03
+			var v: float = 0.76 + smooth * 0.13 + msmooth * 0.09 + fine * 0.07
 			img.set_pixel(xx, yy, Color(v, v, v))
 	img.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(img)
@@ -5968,7 +5993,7 @@ func _mat(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 	m.albedo_color = color
 	m.albedo_texture = _grain_texture()
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.55, 0.55, 0.55)
+	m.uv1_scale = Vector3(0.95, 0.95, 0.95)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	m.roughness = 1.0
 	if color.a < 1.0:
@@ -6072,8 +6097,8 @@ const _BYTE_TO_CHIP_ID := {
 	# invisible/empty hole (2026-12-23 sweep).  Secret doors read
 	# as their wall, deep water as water, barriers/storehouse as
 	# plain ground, exactly as indistinguishable as the original.
-	0x24: 2, 0x5A: 3, 0x5E: 15, 0x2E: 11, 0x21: 12, 0x61: 23,
-	0x2A: 24, 0x7E: 22, 0x2D: 0, 0x5C: 0, 0x26: 0,
+	0x24: 2, 0x5A: 3, 0x5E: 15, 0x2E: 0, 0x21: 0, 0x61: 0,
+	0x2A: 0, 0x7E: 22, 0x2D: 0, 0x5C: 0, 0x26: 0,
 }
 # Chip sheet index per terrain byte (wphi/NeoPHI table), for palette
 # sampling from a runtime chip BMP. Secret doors / barriers / deep
@@ -6951,10 +6976,23 @@ func _cell_sig(chip_ids: Array, w: int, h: int, x: int, y: int,
 		var ny: int = y + d.y
 		sig += ",%d" % (int(chip_ids[ny * w + nx])
 			if nx >= 0 and ny >= 0 and nx < w and ny < h else -1)
+	if int(chip_ids[cidx]) in [4, 5, 6, 7]:
+		# Door/window material scans up to 4 cells along the axes;
+		# the holder signature must too, or a door first built at
+		# the board edge (wall material off-board) stays brick in
+		# an iron wall forever (2026-12-23 Colosseum report).
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			for step in range(2, 5):
+				var nx2: int = x + d.x * step
+				var ny2: int = y + d.y * step
+				sig += ";%d" % (int(chip_ids[ny2 * w + nx2])
+					if nx2 >= 0 and ny2 >= 0 and nx2 < w and ny2 < h else -1)
 	return sig
 
 
 func _build_overlays(overlays: Array) -> void:
+	# Floor items at NeoPHI Items.bmp proportions (sprite bbox
+	# 12-29px of a 32px cell; 0.80 scale, not enlarged).
 	# Floor items and signboards, reused while the absolute set
 	# is unchanged (same holder-offset trick as edges/roofs).
 	var sig := ""
@@ -6978,11 +7016,11 @@ func _build_overlays(overlays: Array) -> void:
 	for o_v in overlays:
 		var o: Dictionary = o_v
 		var p := _cell_pos(int(o["x"]), int(o["y"]))
-		p.y += maxf(_terrain_h_at(int(o["x"]), int(o["y"])), 0.0)
+		p.y += _terrain_h_at(int(o["x"]), int(o["y"]))  # ground items sit on the actual relief, never float
 		if String(o["type"]) == "item":
 			var ih := Node3D.new()
-			ih.position = p + Vector3(0, -0.34, 0)
-			ih.scale = Vector3.ONE * 1.30
+			ih.position = p + Vector3(0, -0.30, 0)
+			ih.scale = Vector3.ONE * 0.80
 			holder.add_child(ih)
 			var it := {"name": "", "kind": String(o["kind"])}
 			if int(o.get("no", 0)) == 5:
@@ -7661,15 +7699,12 @@ func _actor_markers(entry: Dictionary, cn: int, status: int) -> void:
 		# real skin picture as two billboard quads; without the
 		# skin, alternate two Z labels at the same cadence.
 		var pair: Array = []
-		var tex := _items_texture()
 		for cell in [14, 15]:
 			var node: Node3D
-			if tex != null and tex.get_width() >= (cell + 1) * 32:
-				var atlas := AtlasTexture.new()
-				atlas.atlas = tex
-				atlas.region = Rect2(cell * 32, 0, 32, 32)
+			var tex := _items_cell_texture(cell)
+			if tex != null:
 				var mat := StandardMaterial3D.new()
-				mat.albedo_texture = atlas
+				mat.albedo_texture = tex
 				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 				mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 				mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
@@ -10155,11 +10190,53 @@ func _skin_image_texture(file_name: String, teal_key: bool = false) -> Texture2D
 	return null
 
 
-func _items_texture() -> Texture2D:
-	if not _items_tex_tried:
-		_items_tex_tried = true
-		_items_tex_cache = _skin_image_texture("Items.bmp", true)
-	return _items_tex_cache
+func _items_cell_texture(cell: int) -> Texture2D:
+	# Items.bmp is 960x64: top half picture, bottom half mask
+	# (NeoPHI bmp_loader.mask_v; white mask = opaque).  Crop the
+	# 32x32 cell into its own ImageTexture: an AtlasTexture
+	# region is not honoured by a 3D material, so the whole
+	# sheet was squeezed into the quad as coloured stripes
+	# (2026-12-23 live report, sleeping Zzz garbled), and the
+	# white background stayed opaque without the mask.
+	if _items_cell_cache.has(cell):
+		return _items_cell_cache[cell]
+	var result: Texture2D = null
+	for root_v in _asset_bases():
+		var skins := _child_dir_ci(String(root_v), "Skins")
+		if skins == "":
+			continue
+		var names: Array = ["Mine"]
+		var da := DirAccess.open(skins)
+		if da != null:
+			for skin in da.get_directories():
+				if not names.has(skin):
+					names.append(skin)
+		for skin_v in names:
+			var skin_dir := _child_dir_ci(skins, String(skin_v))
+			var images := _child_dir_ci(skin_dir, "Images") if skin_dir != "" else ""
+			var path := _child_file_ci(images, "Items.bmp") if images != "" else ""
+			if path == "":
+				continue
+			var img := _load_bmp_image(path, false)
+			if img == null or img.get_width() < (cell + 1) * 32 \
+					or img.get_height() < 64:
+				continue
+			var out := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+			for y in 32:
+				for x in 32:
+					var mask := img.get_pixel(cell * 32 + x, 32 + y)
+					if mask.r > 0.94 and mask.g > 0.94 and mask.b > 0.94:
+						var c := img.get_pixel(cell * 32 + x, y)
+						c.a = 1.0
+						out.set_pixel(x, y, c)
+					else:
+						out.set_pixel(x, y, Color(0, 0, 0, 0))
+			result = ImageTexture.create_from_image(out)
+			break
+		if result != null:
+			break
+	_items_cell_cache[cell] = result
+	return result
 
 
 func _build_status_compass() -> void:
@@ -13838,7 +13915,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.27")
+	check.call("version", VERSION == "0.1.31")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -14003,6 +14080,8 @@ func _run_test_v012() -> void:
 		and not _resolve_door_metal(4, 3, 0, 8))
 	_door_metal_cache.clear()
 	check.call("gate is magic circle", String((_object_table.get("entries", {}) as Dictionary).get("bm_gate", {}).get("part", "")) == "magic_circle")
+	check.call("t_gate is magic circle", _object_entry("t_gate", "F").get("part", "") == "magic_circle")
+	check.call("barrier not stairs", int(_BYTE_TO_CHIP_ID.get(0x21, -1)) == 0 and int(_BYTE_TO_CHIP_ID.get(0x2E, -1)) == 0)
 	check.call("roof color stable %d=%d" % [rc1, rc2], rc1 == rc2)
 	check.call("speech bubble", _bubbles.has("Guest")
 		and (_bubbles["Guest"]["panel"] as PanelContainer).visible)
@@ -14284,6 +14363,9 @@ func _run_test_v012() -> void:
 		and not (zzz_pair[1] as Node3D).visible
 	_time = 0.6
 	_update_zzz()
+	var zzz_tex := _items_cell_texture(14)
+	check.call("zzz cell cropped 32x32", zzz_tex == null \
+		or (zzz_tex.get_width() == 32 and zzz_tex.get_height() == 32))
 	check.call("sleeping zzz alternates", zzz_first \
 		and not (zzz_pair[0] as Node3D).visible \
 		and (zzz_pair[1] as Node3D).visible)

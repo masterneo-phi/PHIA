@@ -185,7 +185,7 @@
    "color": "#c23b3b"
   },
   "bm_gate:B": {
-   "part": "crystal",
+   "part": "magic_circle",
    "color": "#a83bb8"
   },
   "bm_gate:R": {
@@ -326,9 +326,21 @@
   },
   "obje": {
    "part": "spirit_statue"
+  },
+  "t_gate": {
+   "part": "magic_circle",
+   "color": "#7a5fd0"
   }
  },
  "patterns": [
+  {
+   "match": "hune*",
+   "part": "ship"
+  },
+  {
+   "match": "*ship*",
+   "part": "ship"
+  },
   {
    "match": "mc_body*",
    "part": "corpse"

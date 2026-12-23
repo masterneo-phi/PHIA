@@ -121,9 +121,7 @@
     "part": "window_wall"
    },
    "5": {
-    "part": "glass_wall",
-    "eave": false,
-    "no_roof": true
+    "part": "glass_wall"
    },
    "6": {
     "part": "door"
@@ -229,9 +227,7 @@
     "no_roof": true
    },
    "5": {
-    "part": "glass_wall",
-    "eave": false,
-    "no_roof": true
+    "part": "glass_wall"
    },
    "6": {
     "part": "door"
@@ -339,10 +335,10 @@
     "no_roof": true
    },
    "5": {
-    "part": "water"
+    "part": "glass_wall"
    },
    "6": {
-    "part": "signpost"
+    "part": "door"
    },
    "7": {
     "part": "locked_door"
@@ -443,10 +439,10 @@
     "no_roof": true
    },
    "5": {
-    "part": "water"
+    "part": "glass_wall"
    },
    "6": {
-    "part": "signpost"
+    "part": "door"
    },
    "7": {
     "part": "locked_door"
@@ -547,10 +543,10 @@
     "no_roof": true
    },
    "5": {
-    "part": "water"
+    "part": "glass_wall"
    },
    "6": {
-    "part": "signpost"
+    "part": "door"
    },
    "7": {
     "part": "locked_door"
@@ -645,9 +641,7 @@
     "part": "window_wall"
    },
    "5": {
-    "part": "glass_wall",
-    "eave": false,
-    "no_roof": true
+    "part": "glass_wall"
    },
    "6": {
     "part": "door"
