@@ -4,7 +4,7 @@ extends RefCounted
 ## これを参照する）。メニューの項目とバージョン情報ダイアログは、
 ## ここを見て表示する。NeoPHI の phi_version.gd と同じ形。
 
-const VERSION := "0.1.58"
+const VERSION := "0.1.59"
 ## 作者名。バージョン情報ダイアログにだけ出す。
 const AUTHOR := "Master NEO"
 

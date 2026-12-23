@@ -2833,10 +2833,10 @@ func _ordinary_ground_color(x: int, y: int) -> Color:
 		# Even mildly green-dominant samples read as the
 		# central-4-cells dark green / water green frame.
 		return Color(0.72, 0.58, 0.40)
-	if col.get_luminance() < 0.34:
+	if col.get_luminance() < 0.46:
 		# Ordinary ground is light brown, not dark brown
 		# (real-board placement check 2026-12-23).
-		col = col.lerp(Color(0.72, 0.58, 0.40), 0.65)
+		col = col.lerp(Color(0.74, 0.60, 0.42), 0.85)
 	return col
 
 
@@ -15654,7 +15654,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.58")
+	check.call("version", VERSION == "0.1.59")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
