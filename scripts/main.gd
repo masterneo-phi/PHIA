@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.13"
+const VERSION := "0.1.17"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -206,7 +206,8 @@ var _pin_bottom_pending := false
 var _stick_log_bottom_until := 0.0
 var _log_time := true
 var _list_panel: PanelContainer
-var _list_box: VBoxContainer
+var _list_box: ItemList
+var _list_header: Label
 var _automap_panel: PanelContainer
 var _automap_rect: TextureRect
 var _automap_cells: Dictionary = {}
@@ -7450,20 +7451,28 @@ func _panel_title(vb: Container, text: String) -> void:
 
 
 func _build_feature_panels() -> void:
-	var lp := _panel(Vector2(660, 84), 460)
+	# NeoPHI list overlay: dark rounded panel, header, ItemList
+	# with check icons and selection highlight, cancel only.
+	var lp := _panel(Vector2(8, 84), 460)
 	_list_panel = lp[0]
 	var lvb: VBoxContainer = lp[1]
-	_panel_title(lvb, "リスト（番号を選ぶ）")
-	var lscroll := ScrollContainer.new()
-	lscroll.custom_minimum_size = Vector2(432, 420)
-	lvb.add_child(lscroll)
-	_list_box = VBoxContainer.new()
-	_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lscroll.add_child(_list_box)
+	_list_header = Label.new()
+	_list_header.text = "リスト"
+	_list_header.add_theme_font_size_override("font_size", 19)
+	_list_header.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
+	lvb.add_child(_list_header)
+	_list_box = ItemList.new()
+	_list_box.select_mode = ItemList.SELECT_SINGLE
+	_list_box.allow_reselect = true
+	_list_box.add_theme_font_size_override("font_size", 19)
+	_list_box.gui_input.connect(_on_list_box_gui_input)
+	_list_box.item_selected.connect(func(i: int) -> void: _list_selected = i)
+	lvb.add_child(_list_box)
 	var close_btn := Button.new()
 	UiStyle.apply_metal_button(close_btn)
-	close_btn.text = "閉じる"
-	close_btn.pressed.connect(func() -> void: _list_panel.visible = false)
+	close_btn.text = "キャンセル"
+	close_btn.focus_mode = Control.FOCUS_NONE
+	close_btn.pressed.connect(func() -> void: _send_list_answer("."))
 	lvb.add_child(close_btn)
 	_automap_panel = PanelContainer.new()
 	var abg := StyleBoxFlat.new()
@@ -9525,13 +9534,16 @@ func _build_master_magic_menu(bar: HBoxContainer) -> void:
 	var xml := _load_config_text("MasterMagicMenu.xml", "")
 	var parsed := PhiMasterMagic.parse(xml if xml != "" else PhiMasterMagic.DEFAULT_XML)
 	var cat_icons := {"移動魔法": "MMMove", "世界停止魔法": "MMWorldStop",
-		"創造魔法": "MMCreate", "操作魔法": "MMOperate", "通常魔法": "MMNormal"}
+		"創造魔法": "MMCreate", "操作魔法": "MMOperate", "通常魔法": "MMNormal", "遠隔魔法": "MMNormal"}
 	for menu_v in (parsed.get("menus", []) as Array):
 		var menu: Dictionary = menu_v
 		var sub := PopupMenu.new()
 		sub.name = "MasterCat" + str(_master_next_id)
 		sub.add_theme_font_size_override("font_size", _menu_font_size)
 		_menu_popups.append(sub)
+		# Add to tree before setting item icons: icons set on a
+		# detached PopupMenu did not show in the submenu.
+		popup.add_child(sub)
 		for item_v in (menu.get("items", []) as Array):
 			var item: Dictionary = item_v
 			if bool(item.get("separator", false)):
@@ -9544,7 +9556,6 @@ func _build_master_magic_menu(bar: HBoxContainer) -> void:
 				String(cat_icons.get(String(menu.get("caption", "")), "MasterMagic")))
 			_master_next_id += 1
 		sub.id_pressed.connect(_on_master_magic_id)
-		popup.add_child(sub)
 		popup.add_submenu_item(String(menu.get("caption", "")), sub.name)
 		var sidx := popup.item_count - 1
 		popup.set_item_tooltip(sidx, String(menu.get("hint", "")))
@@ -11382,33 +11393,63 @@ func _repeat_ticks() -> void:
 
 # ------------------------------------------------------------ list overlay
 func _show_list_overlay(lines: Array) -> void:
-	_list_lines_v012 = lines.duplicate()
+	_list_lines_v012 = []
+	for line_v in lines:
+		_list_lines_v012.append(PhiTags.plain_text(String(line_v)))
 	_list_selected = 0
 	_list_checks.clear()
 	_list_active = true
 	if _list_panel == null:
 		return
-	_list_panel.position = Vector2(470, 84)
-	_list_panel.size = Vector2(460, 0)
+	var rows := mini(lines.size(), 9)
+	var row_h := 30
+	var panel_w := clampf(get_viewport().get_visible_rect().size.x - 16.0, 200.0, 560.0)
+	_list_panel.size = Vector2(panel_w, rows * row_h + 110.0)
+	_list_box.custom_minimum_size = Vector2(panel_w - 44.0, rows * row_h)
 	_refresh_list_overlay()
 	_list_panel.visible = true
 	_list_panel.move_to_front()
 
 
+func _check_icon(checked: bool) -> Texture2D:
+	var img := Image.create(20, 20, false, Image.FORMAT_RGBA8)
+	var border := Color(0.72, 0.72, 0.72)
+	for x in range(3, 17):
+		img.set_pixel(x, 3, border)
+		img.set_pixel(x, 16, border)
+	for y in range(3, 17):
+		img.set_pixel(3, y, border)
+		img.set_pixel(16, y, border)
+	if checked:
+		var green := Color(0.35, 0.95, 0.45)
+		for i in range(9):
+			img.set_pixel(5 + i, 10 + (i if i < 4 else 6 - i), green)
+			img.set_pixel(6 + i, 10 + (i if i < 4 else 6 - i), green)
+	return ImageTexture.create_from_image(img)
+
+
+func _on_list_box_gui_input(event: InputEvent) -> void:
+	var mb := event as InputEventMouseButton
+	if mb == null or mb.button_index != MOUSE_BUTTON_LEFT or not mb.pressed:
+		return
+	var index := _list_box.get_item_at_position(mb.position)
+	if index < 0 or not _list_active:
+		return
+	if mb.position.x < 30.0:
+		_list_checks[index] = not bool(_list_checks.get(index, false))
+		_refresh_list_overlay()
+		return
+	_list_selected = index
+	_send_list_row(index)
+
+
 func _refresh_list_overlay() -> void:
-	for child in _list_box.get_children():
-		child.queue_free()
+	_list_box.clear()
 	for i in _list_lines_v012.size():
-		var line := String(_list_lines_v012[i])
-		var btn := Button.new()
-		UiStyle.apply_metal_button(btn)
-		var mark := "☑ " if bool(_list_checks.get(i, false)) else "☐ "
-		btn.text = ("▶ " if i == _list_selected else "　") + mark + line.strip_edges()
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.custom_minimum_size.x = 420
-		btn.clip_text = true
-		btn.pressed.connect(_send_list_row.bind(i))
-		_list_box.add_child(btn)
+		_list_box.add_item(String(_list_lines_v012[i]).strip_edges(),
+			_check_icon(bool(_list_checks.get(i, false))))
+	if not _list_lines_v012.is_empty():
+		_list_box.select(clampi(_list_selected, 0, _list_lines_v012.size() - 1))
 
 
 func _close_list() -> void:
@@ -11582,11 +11623,18 @@ func _run_master_steps(steps: Array, index: int, int_value: String, string_value
 
 
 func _on_edit_event(mode: String) -> void:
+	# NeoPHI: #m-edit (multi) is signboard writing and opens the
+	# editor; #s-edit (single) is a one-line answer prompt (gate
+	# questions etc.) and opens NO window, only a log line.
 	if mode == "end":
 		if _generic_panel != null:
 			_generic_panel.visible = false
 		return
-	_show_sign_editor(mode == "single")
+	if mode == "single":
+		_log_message("system", "1行の答えを打ってください。")
+		return
+	_log_message("system", "看板を書いています。")
+	_show_sign_editor(false)
 
 
 func _show_sign_editor(single: bool = false) -> void:
@@ -11760,27 +11808,30 @@ func _show_appraisal_entry(kind: String, entry: Dictionary) -> void:
 
 
 func _maybe_bubble(plain: String) -> void:
-	var speaker := ""
-	var body := ""
-	if plain.contains(" > "):
-		var parts := plain.split(" > ", false, 1)
-		speaker = String(parts[0]).strip_edges()
-		body = String(parts[1]).strip_edges() if parts.size() > 1 else ""
-		if speaker == "DM":
-			# DM > Name「dialogue」 / DM > Name body
-			var open := body.find("「")
-			var close := body.rfind("」")
-			if open > 0 and close > open:
-				speaker = body.substr(0, open).strip_edges()
-				body = body.substr(open + 1, close - open - 1)
-			else:
-				var sp := body.find(" ")
-				if sp > 0:
-					speaker = body.substr(0, sp)
-					body = body.substr(sp + 1)
-	if speaker.is_empty() or body.is_empty() or speaker == "DM":
+	# NeoPHI PhiBubbles rules as-is: talk from a visible name,
+	# DM action only as "DM > Name body", dialogue "DM > Name「..」",
+	# object speech.  System/equip lines never bubble.
+	var names: Array = []
+	if _self_name != "":
+		names.append(_self_name)
+	for key in _actor_nodes:
+		var nm := String(key).split("|")[0]
+		if nm != "" and nm not in names:
+			names.append(nm)
+	for u_v in _users:
+		var un := String((u_v as Dictionary).get("name", ""))
+		if un != "" and un not in names:
+			names.append(un)
+	var found: Variant = PhiBubbles.bubble_from_action_line(plain, names)
+	if found == null:
+		found = PhiBubbles.bubble_from_log_line(plain, names)
+	if found == null:
+		found = PhiBubbles.bubble_from_object_speech_line(plain)
+	if found == null:
+		found = PhiBubbles.bubble_from_dialogue_line(plain)
+	if found == null:
 		return
-	_show_bubble(speaker, body)
+	_show_bubble(String(found[0]), String(found[1]))
 
 
 func _show_bubble(speaker: String, body: String) -> void:
@@ -12424,7 +12475,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.13")
+	check.call("version", VERSION == "0.1.17")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -12480,7 +12531,7 @@ func _run_test_v012() -> void:
 		"[Schedule1]\nTitle=T\nURL=https://example.invalid/chara_x.lzh\nexOption=chara_x\\\nDate=20261222\n").size() == 1)
 	check.call("unew zip twin", PhiaFeatures.unew_zip_twin(
 		"https://example.invalid/a.lzh").ends_with("a.zip"))
-	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.13", "0.1.9")
+	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.17", "0.1.9")
 		and not PhiaFeatures.version_is_newer("v0.1.5", "0.1.5"))
 	check.call("log html", PhiaFeatures.log_html("t", ["<x>"]).contains("&lt;x&gt;"))
 	check.call("log filter", PhiaFeatures.log_filter_patterns("desc\n/priv/\n").size() == 1)
@@ -12561,6 +12612,12 @@ func _run_test_v012() -> void:
 	var rb2 := {"walls": {4: true, 5: true}, "min_x": 4, "min_y": 0}
 	var rc2 := _roof_color_index(rb2)
 	_origin -= Vector2i(1, 0)
+	_generic_panel.visible = false
+	_on_edit_event("single")
+	check.call("single edit no sign window", not _generic_panel.visible)
+	_on_edit_event("multi")
+	check.call("multi edit opens sign window", _generic_panel.visible)
+	_generic_panel.visible = false
 	check.call("gate is magic circle", String((_object_table.get("entries", {}) as Dictionary).get("bm_gate", {}).get("part", "")) == "magic_circle")
 	check.call("roof color stable %d=%d" % [rc1, rc2], rc1 == rc2)
 	check.call("speech bubble", _bubbles.has("Guest")
@@ -12603,7 +12660,14 @@ func _run_test_v012() -> void:
 	_show_unew()
 	_generic_panel.visible = false
 	_show_list_overlay(["1: one", "2: two"])
-	check.call("list overlay", _list_active and _list_panel.visible)
+	_bubbles.erase("Guest")
+	_maybe_bubble("DM > Guestは High Soldier's Crestを装備した。")
+	check.call("equip line no bubble", not _bubbles.has("Guest"))
+	_maybe_bubble("Guest > hello")
+	check.call("talk bubble again", _bubbles.has("Guest"))
+	_show_list_overlay(["[ 1] /*CW*/High Soldier's Crest"])
+	check.call("list tags hidden", _list_box.get_item_text(0).contains("High") and not _list_box.get_item_text(0).contains("/*"))
+	check.call("list overlay", _list_active and _list_panel.visible and _list_box is ItemList and _list_box.item_count == 1 and _list_header.text == "リスト")
 	_close_list()
 	_write_log_file(ProjectSettings.globalize_path("user://logs/phia_test.html"), true)
 	check.call("log file written", FileAccess.file_exists("user://logs/phia_test.html"))
@@ -12689,7 +12753,7 @@ func _run_test_v012() -> void:
 	check.call("status panel", _status_view != null)
 	check.call("sound engine", _sound_engine != null)
 	_show_connect_dialog(-1)
-	_log_message("system", "PHIA v0.1.13 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	_log_message("system", "PHIA v0.1.17 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
 	if _shot_path != "":
 		await RenderingServer.frame_post_draw
