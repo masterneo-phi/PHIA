@@ -199,7 +199,7 @@ var _camera_fixed := false        # menu option: lock to north view
 var _auto_camera_returning := false  # FIX only: ease back north on move start
 var _camera_guide: Label
 var _camera_fix_menu_items: Array = []
-const BASE_PITCH := 40.0  # user choice 2026-12-23: base pitch 40 degrees
+const BASE_PITCH := 45.0  # user choice 2026-12-24: base pitch 45 degrees
 var _pitch := BASE_PITCH
 var _dist := 25.5
 var _dist_target := 25.5
@@ -271,6 +271,7 @@ var _map_zoom_fixed := 3
 var _map_zoom_grow := false
 var _map_zoom_grow_until := 0
 var _camera_zoom_factor := 1.0
+var _last_window_size := Vector2i.ZERO
 var _rock_depth: Array = []  # distance into a rock mass per cell
 
 # --- server session (PHIA online mode) ---
@@ -490,6 +491,7 @@ var _show_paths := false
 var _show_chip := false
 var _chip_batch_dir := ""
 var _show_chara := false
+var _chara_sample_path := ""
 var _show_sizes := false
 var _log_panel: PanelContainer
 var _chat_panel: PanelContainer
@@ -612,6 +614,8 @@ var _ask_edit2: LineEdit
 var _ask_callback: Callable
 var _automap_store: Dictionary = {}
 var _automap_dirty := false
+var _automap_image_pending := false
+var _automap_image_msec := 0
 var _automap_save_msec := 0
 var _preview_root: Node3D = null
 var _update_checked := false
@@ -756,6 +760,8 @@ func _ready() -> void:
 			_mapset = arg.trim_prefix("--show-chip=")
 		elif arg == "--show-chara":
 			_show_chara = true
+		elif arg.begins_with("--chara-sample="):
+			_chara_sample_path = arg.trim_prefix("--chara-sample=")
 		elif arg == "--show-sizes":
 			_show_sizes = true
 		elif arg == "--show-eagle":
@@ -845,7 +851,16 @@ func _ready() -> void:
 		_on_connect_pressed()
 		if _test_tabs:
 			_run_test_tabs()
-	if _chip_batch_dir != "":
+	if _chara_sample_path != "":
+		_build_chara_sample()
+		await get_tree().process_frame
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var simg := get_viewport().get_texture().get_image()
+		simg.save_png(_chara_sample_path)
+		print("PHIA chara sample saved: ", _chara_sample_path, " ", simg.get_size())
+		get_tree().quit()
+	elif _chip_batch_dir != "":
 		DirAccess.make_dir_recursive_absolute(_chip_batch_dir)
 		for entry_v in _scan_chip_sheets():
 			_mapset = String((entry_v as Array)[0])
@@ -907,10 +922,14 @@ func _process(delta: float) -> void:
 			"E" if step.x > 0 else "W" if step.x < 0 else "S" if step.y > 0 else "N")
 		_mouse_move_next_msec = Time.get_ticks_msec() \
 			+ maxi(_move_repeat_ms, 60)
-	# NeoPHI countermeasures: 30fps while active, 15fps idle.
-	# Background tabs only poll their sockets (below); board,
-	# automap and log UI rebuild only for the active tab.
-	var want_fps := 60 if (_menu_popup_open or not _held_moves.is_empty()) else 30 if (_online or _connecting) else 15
+	# 120fps while connected: recorded BGM removed the
+	# realtime synthesis load, so the old 30fps cap (which
+	# read as frame drops in 3D scroll, 2026-12-24 live
+	# report) goes up past 60 (2026-12-24 user request);
+	# vsync still caps the displayed rate at the panel.
+	# 15fps on the idle title; background tabs poll only.
+	var want_fps := 120 if (_menu_popup_open or _online or _connecting \
+			or not _held_moves.is_empty()) else 15
 	if Engine.max_fps != want_fps:
 		Engine.max_fps = want_fps
 	_refresh_mouse_cursor()
@@ -937,6 +956,11 @@ func _process(delta: float) -> void:
 	_check_bigmap_watchdog()
 	if _online:
 		_update_fast_mode()
+	if _automap_image_pending and _automap_enabled \
+			and Time.get_ticks_msec() - _automap_image_msec >= 200:
+		_automap_image_pending = false
+		_automap_image_msec = Time.get_ticks_msec()
+		_update_automap_image()
 	_bgm_gate_tick()
 	for tab_v in _tabs:
 		var tab_net: PhiNet = (tab_v as Dictionary)["net"]
@@ -966,6 +990,17 @@ func _process(delta: float) -> void:
 		if is_instance_valid(root):
 			root.position = entry["pos"] if not _smooth_scroll else root.position.move_toward(entry["pos"], delta / maxf(_scroll_duration * 0.5, 0.05))
 	_drive_map_zoom_growth()
+	var win_size := get_window().size
+	if win_size != _last_window_size:
+		var first_size := _last_window_size == Vector2i.ZERO
+		_last_window_size = win_size
+		if not first_size:
+			_apply_map_zoom_distance()
+			# Snap, do not lerp: during a resize drag the map
+			# must not visibly grow and then shrink back.
+			# (First observation must not override the
+			# sample / viewer camera distance.)
+			_dist = _dist_target
 	_update_auto_camera(delta)
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
@@ -1002,6 +1037,12 @@ func _process(delta: float) -> void:
 		var on := int((_time + float(entry["phase"])) / 0.30) % 2 == 0
 		(frames[0] as Node3D).visible = on
 		(frames[1] as Node3D).visible = not on
+		if bool(entry.get("bob", false)):
+			# Proposal walk bob + slight forward tilt on frame 1,
+			# now live for every character (2026-12-24).
+			var f1 := frames[1] as Node3D
+			f1.position.y = 0.0 if on else 0.045
+			f1.rotation_degrees.x = 0.0 if on else -3.0
 	if _online:
 		_update_zzz()
 
@@ -2388,16 +2429,33 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 				var wave := sin(wx * 1.1 + wy * 0.8) * 0.5 \
 					+ sin(wy * 1.6 - wx * 0.6 + 1.7) * 0.35 \
 					+ sin((wx + wy) * 2.6) * 0.15
-				var f := 1.0 + wave * 0.028
-				# Fine mottling (world-space, continuous): small
-				# light/dark patches so natural ground has tooth
-				# without a per-cell pattern.
+				var f := 1.0 + wave * 0.022
+				# Multi-scale light/dark drift (world-space value
+				# noise): broad patches a few cells across, medium
+				# blotches and fine mottling, so a whole field is
+				# never one flat tone (2026-12-24 user request).
+				# Mean stays ~1.0, so chip brightness is kept.
+				f += _value_noise(wx, wy, 3.7, 911) * 0.055
+				f += _value_noise(wx, wy, 1.35, 919) * 0.038
 				f *= 1.0 + 0.024 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
 					* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
+				# Dirt stains and worn-light patches: irregular
+				# thresholded noise, brown-grey darkening in the
+				# stains (blue drops most), pale wear elsewhere.
+				# Bright low-saturation ground (snow) stains less.
+				var stain := clampf((_value_noise(wx, wy, 2.3, 929) - 0.16) / 0.55, 0.0, 1.0)
+				stain = stain * stain * (3.0 - 2.0 * stain)
+				if color.get_luminance() > 0.72 and color.s < 0.28:
+					stain *= 0.35
+				var worn := clampf((-_value_noise(wx, wy, 2.9, 937) - 0.30) / 0.55, 0.0, 1.0)
+				worn = worn * worn * (3.0 - 2.0 * worn)
 				# Edge blend: vertices near a different ground part
 				# lean toward that part's colour, so grass/flower/
 				# road boundaries grade instead of cutting a square.
-				var vcol := Color(color.r * f, color.g * f, color.b * f)
+				var vcol := Color(
+					color.r * f * (1.0 - stain * 0.10 + worn * 0.035),
+					color.g * f * (1.0 - stain * 0.13 + worn * 0.025),
+					color.b * f * (1.0 - stain * 0.17 + worn * 0.010))
 				for axis in 2:
 					var off: float = fx if axis == 0 else fz
 					if absf(off) < 0.24:
@@ -2411,7 +2469,9 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 						var amt := 0.16 if absf(off) > 0.49 else 0.06
 						vcol = vcol.lerp(Color(ncol.r * f, ncol.g * f,
 							ncol.b * f), amt)
-				var vh := _terrain_h_smooth(float(x) + fx, float(y) + fz)
+				var vh := _terrain_h_smooth(float(x) + fx, float(y) + fz) \
+					+ _value_noise(wx, wy, 0.55, 941) * 0.0032 \
+					+ _value_noise(wx, wy, 0.23, 947) * 0.0018
 				var gx := _terrain_h_smooth(float(x) + fx + 0.08, float(y) + fz) \
 					- _terrain_h_smooth(float(x) + fx - 0.08, float(y) + fz)
 				var gz := _terrain_h_smooth(float(x) + fx, float(y) + fz + 0.08) \
@@ -2432,9 +2492,9 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 	mi.position = p
 	var mat := StandardMaterial3D.new()
 	mat.vertex_color_use_as_albedo = true
-	_apply_surface_texture(mat, 0.62)
+	_apply_surface_texture(mat, 0.95)
 	mat.uv1_triplanar = true
-	mat.uv1_scale = Vector3(8.0, 8.0, 8.0)
+	mat.uv1_scale = Vector3(2.6, 2.6, 2.6)
 	mat.roughness = 1.0
 	# Double-sided: the Eagle Eye top-down shot must not lose the
 	# ground to back-face culling.
@@ -2462,7 +2522,7 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 	# the cut face; no substitute earth/green colour.  At a
 	# step such as lowered water this side face of the
 	# neighbouring terrain is what must be visible.
-	var side_col := color.darkened(0.12)
+	var side_col := _vary(color.darkened(0.12), x, y, 0.05)
 	# Slab top stays below the sheet's lowest corner: at
 	# corner_low + 0.01 it poked through slopes as a rim
 	# frame around the cell (the green frame at water edges).
@@ -3059,6 +3119,27 @@ func _cell_pos(x: int, y: int) -> Vector3:
 func _hash2(x: int, y: int, salt: int) -> int:
 	var h := ((x + _origin.x) * 73856093) ^ ((y + _origin.y) * 19349663) ^ (salt * 83492791)
 	return absi(h)
+
+
+func _value_noise(wx: float, wy: float, scale: float, salt: int) -> float:
+	# Smooth world-space value noise in -1..1 (absolute coords, so
+	# patches stay put while the board scrolls and meet across cell
+	# boundaries).  Used for the large light/dark drift, dirt stains
+	# and worn patches the user asked for (2026-12-24: ground and
+	# structures read too clean / straight / uniform).
+	var gx := wx / scale
+	var gy := wy / scale
+	var ix := int(floor(gx))
+	var iy := int(floor(gy))
+	var fx := gx - float(ix)
+	var fy := gy - float(iy)
+	fx = fx * fx * (3.0 - 2.0 * fx)
+	fy = fy * fy * (3.0 - 2.0 * fy)
+	var v00 := float(absi((ix * 73856093) ^ (iy * 19349663) ^ (salt * 83492791)) % 10000) / 9999.0
+	var v10 := float(absi(((ix + 1) * 73856093) ^ (iy * 19349663) ^ (salt * 83492791)) % 10000) / 9999.0
+	var v01 := float(absi((ix * 73856093) ^ ((iy + 1) * 19349663) ^ (salt * 83492791)) % 10000) / 9999.0
+	var v11 := float(absi(((ix + 1) * 73856093) ^ ((iy + 1) * 19349663) ^ (salt * 83492791)) % 10000) / 9999.0
+	return lerpf(lerpf(v00, v10, fx), lerpf(v01, v11, fx), fy) * 2.0 - 1.0
 
 
 func _vary(color: Color, x: int, y: int, amount: float) -> Color:
@@ -5064,16 +5145,23 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 		else light_col
 	# Mortar/grout body behind brick, block and tile faces is
 	# the chip's light tone; other designs show the base tone.
-	var plaster := _vary(light_col, x, y, 0.02) \
-		if design in ["brick", "block", "tile", "cracked_wall"] else _vary(base_col, x, y, 0.02)
+	# Per-cell tone drift (world-space, so a long wall grades
+	# light/dark instead of repeating one flat colour; secret
+	# doors drift like any wall cell, so nothing gives them away).
+	var plaster := _vary(light_col, x, y, 0.055) \
+		if design in ["brick", "block", "tile", "cracked_wall"] else _vary(base_col, x, y, 0.055)
 	if design in ["plank", "shelf"]:
-		plaster = _vary(dark_col, x, y, 0.02)
-	_box(holder, p + Vector3(0, 0.14, 0), Vector3(1.0, 0.28, 1.0), dark_col)
+		plaster = _vary(dark_col, x, y, 0.055)
+	_box(holder, p + Vector3(0, 0.14, 0), Vector3(1.0, 0.28, 1.0),
+		_vary(dark_col, x, y, 0.05))
 	_box(holder, p + Vector3(0, wall_h / 2.0 + 0.1, 0), Vector3(1.0, wall_h, 1.0), plaster)
 	# Wall-top cap in the chip's own tone (slightly darkened),
-	# unified per wall kind/mapset, never per cell.
-	_box(holder, p + Vector3(0, wall_h + 0.10, 0), Vector3(0.96, 0.05, 0.96),
-		base_col.darkened(0.08))
+	# with a hair of per-cell size/height unevenness so the
+	# roofline is not machined straight.
+	var cap_hv := float(_hash2(x * 13, y * 17, 401) % 100) / 100.0
+	_box(holder, p + Vector3(0, wall_h + 0.095 + cap_hv * 0.012, 0),
+		Vector3(0.945 + cap_hv * 0.04, 0.05, 0.945 + (1.0 - cap_hv) * 0.04),
+		_vary(base_col.darkened(0.08), x, y, 0.045))
 	var timber := dark_col
 	var bands := [wall_h - 0.02] if design in ["brick", "block", "plank", "cracked_wall"] else []
 	if stories > 1:
@@ -5095,8 +5183,12 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 		var face_off := Vector3(dir2.x * 0.5, 0, dir2.y * 0.5)
 		var tang := Vector3(dir2.y, 0, dir2.x)
 		var face_box := func(off: float, yy: float, wdt: float, hgt: float,
-				col: Color, emit: float = 0.0) -> void:
-			var bp: Vector3 = p + face_off * 1.02 + tang * off + Vector3(0, yy, 0)
+				col: Color, emit: float = 0.0, depth: float = 0.0) -> void:
+			# depth: how far this face element stands proud of
+			# the wall plane (bricks / boards / tiles are never
+			# perfectly flush; 2026-12-24 user request).
+			var bp: Vector3 = p + face_off * (1.02 + depth * 2.0) \
+				+ tang * off + Vector3(0, yy, 0)
 			if dir2.y != 0:
 				_box(holder, bp, Vector3(wdt, hgt, 0.03), col, emit)
 			else:
@@ -5157,10 +5249,13 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 							bw = 0.11
 						var hv := float(_hash2(x * 7 + ci * 13 + dir2.x * 3,
 							y * 11 + row * 17 + dir2.y * 5, 97) % 100) / 100.0
-						var bcol := base_col.lightened(hv * 0.14 - 0.04)
-						if hv > 0.82:
-							bcol = bcol.darkened(0.16)
-						face_box.call(off, by, bw, bh, bcol)
+						var bcol := base_col.lightened(hv * 0.26 - 0.10)
+						if hv > 0.80:
+							bcol = bcol.darkened(0.22)
+						elif hv < 0.14:
+							bcol = bcol.lightened(0.10)
+						face_box.call(off, by + (hv - 0.5) * 0.012, bw, bh,
+							bcol, 0.0, hv * 0.011)
 			"tile":
 				for row in 4:
 					for ci in 4:
@@ -5168,7 +5263,7 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 						face_box.call(-0.375 + ci * 0.25,
 							0.22 + (float(row) + 0.5) * (wall_h - 0.16) / 4.0,
 							0.225, (wall_h - 0.16) / 4.0 - 0.03,
-							base_col.lightened(hv2 * 0.12 - 0.03))
+							base_col.lightened(hv2 * 0.22 - 0.08), 0.0, hv2 * 0.008)
 			"shoji":
 				# Shoji screen wall: white paper panels in a
 				# dark wood lattice grid.
@@ -5184,15 +5279,19 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 				# Horizontal wood boards (Galley ship walls).
 				for row in 7:
 					var hy := 0.18 + (float(row) + 0.5) * (wall_h - 0.10) / 7.0
-					face_box.call(0.0, hy, 0.98, (wall_h - 0.10) / 7.0 - 0.025,
-						base_col.lightened(0.10 if row % 2 == 0 else -0.04))
+					var hv7b := float(_hash2(x * 7 + row * 13 + dir2.x, y * 11 + dir2.y, 419) % 100) / 100.0
+					face_box.call(0.0, hy + (hv7b - 0.5) * 0.010, 0.98,
+						(wall_h - 0.10) / 7.0 - 0.025,
+						base_col.lightened(hv7b * 0.24 - 0.09), 0.0, hv7b * 0.009)
 					face_box.call(-0.22 if row % 2 == 0 else 0.24, hy,
 						0.03, (wall_h - 0.10) / 7.0 - 0.02, dark_col)
 			"plank":
 				for ci in 5:
 					var hv3 := float(_hash2(x * 3 + ci, y, 103) % 100) / 100.0
-					face_box.call(-0.40 + ci * 0.20, wall_h / 2.0 + 0.08,
-						0.175, wall_h - 0.06, base_col.lightened(hv3 * 0.14 - 0.04))
+					face_box.call(-0.40 + ci * 0.20 + (hv3 - 0.5) * 0.012,
+						wall_h / 2.0 + 0.08,
+						0.175, wall_h - 0.06,
+						base_col.lightened(hv3 * 0.24 - 0.09), 0.0, hv3 * 0.009)
 			"stripes":
 				for row in 6:
 					var scol: Color = [base_col, dark_col, light_col][row % 3]
@@ -5216,12 +5315,35 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 						Vector3(1.0, 0.9, 0.45) if dir2.y != 0 else Vector3(0.45, 0.9, 1.0),
 						0.0, true)
 			_:  # plain: speckle only, no courses (Astral01 etc.)
-				for i in 10:
+				for i in 16:
 					var hv5 := float(_hash2(x * 11 + i * 3, y * 13 + i, 109) % 100) / 100.0
 					var hv6 := float(_hash2(x * 5 + i, y * 17 + i * 7, 113) % 100) / 100.0
 					face_box.call(-0.42 + hv5 * 0.84,
-						0.25 + hv6 * (wall_h - 0.35), 0.07, 0.05,
-						light_col if i % 2 == 0 else dark_col)
+						0.25 + hv6 * (wall_h - 0.35),
+						0.05 + hv6 * 0.09, 0.04 + hv5 * 0.07,
+						(light_col if i % 3 == 0 else dark_col).lightened(hv5 * 0.16 - 0.08),
+						0.0, hv6 * 0.006)
+		# Grime / wear patches: soft translucent stains at
+		# deterministic spots per face, heavier low on the wall
+		# (splash dirt), odd pale worn patch higher up.  Panel /
+		# shoji / shelf stay clean; secret doors match plain wall.
+		if not (design in ["panel", "shoji", "shelf"]):
+			for gi in 4:
+				var gh1 := float(_hash2(x * 19 + gi * 7 + dir2.x * 3, y * 23 + gi * 11 + dir2.y * 5, 431) % 100) / 100.0
+				var gh2 := float(_hash2(x * 29 + gi * 13, y * 31 + gi * 17, 433) % 100) / 100.0
+				var gy := 0.16 + gh2 * gh2 * (wall_h - 0.30)
+				var gw := 0.16 + gh1 * 0.30
+				var ghgt := 0.10 + gh2 * 0.22
+				var gcol := Color(0.16, 0.13, 0.10, 0.16 + gh1 * 0.14) if gi < 3 else Color(0.92, 0.90, 0.84, 0.10)
+				var gp: Vector3 = p + face_off * 1.045 + tang * (-0.34 + gh1 * 0.68) + Vector3(0, gy, 0)
+				var gbox: MeshInstance3D
+				if dir2.y != 0:
+					gbox = _box(holder, gp, Vector3(gw, ghgt, 0.012), gcol)
+					gbox.rotation_degrees.z = (gh2 - 0.5) * 14.0
+				else:
+					gbox = _box(holder, gp, Vector3(0.012, ghgt, gw), gcol)
+					gbox.rotation_degrees.x = (gh2 - 0.5) * 14.0
+				gbox.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_box(holder, p + face_off + Vector3(0, 0.10, 0),
 			Vector3(0.98 if dir2.y != 0 else 0.04, 0.20,
 				0.04 if dir2.y != 0 else 0.98), Color(0.10, 0.09, 0.08, 0.35))
@@ -5430,9 +5552,13 @@ func _rock_color(base_in: Color, wx: float, wy: float, wz: float) -> Color:
 	# plus strata bands keyed to absolute height (gently waved), so
 	# a band runs unbroken across cells and continues from the face
 	# up over the top surface instead of stopping at the rim.
-	var drift := 1.0 + 0.05 * sin(wx * 0.53 + wz * 0.31) \
-		+ 0.03 * sin(wz * 0.47 - wx * 0.23 + 1.7)
-	var c := Color(base.r * drift, base.g * drift, base.b * drift, base.a)
+	var drift := 1.0 + 0.07 * sin(wx * 0.53 + wz * 0.31) \
+		+ 0.04 * sin(wz * 0.47 - wx * 0.23 + 1.7) \
+		+ _value_noise(wx, wz, 1.8, 953) * 0.06
+	var rstain := clampf((_value_noise(wx, wz, 2.6, 967) - 0.22) / 0.55, 0.0, 1.0)
+	var c := Color(base.r * drift * (1.0 - rstain * 0.10),
+		base.g * drift * (1.0 - rstain * 0.13),
+		base.b * drift * (1.0 - rstain * 0.16), base.a)
 	var phase := (wy + 0.06 * sin(wx * 0.9) + 0.04 * sin(wz * 1.1)) / 0.5
 	var frac := phase - floorf(phase)
 	if frac < 0.16:
@@ -5447,7 +5573,7 @@ func _rock_mat() -> StandardMaterial3D:
 		return _mats["__rock"]
 	var m := StandardMaterial3D.new()
 	m.vertex_color_use_as_albedo = true
-	_apply_surface_texture(m, 0.75)
+	_apply_surface_texture(m, 1.05)
 	m.uv1_triplanar = true
 	m.uv1_scale = Vector3(0.95, 0.95, 0.95)
 	m.roughness = 1.0
@@ -7770,7 +7896,7 @@ const _DEFAULT_GRA_BY_CODE := {
 }
 
 
-func _build_voxel_actor(root: Node3D, actor: Dictionary) -> bool:
+func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) -> bool:
 	var graphic := String(actor.get("graphic", ""))
 	var path := _find_graphic(graphic)
 	if path == "":
@@ -7800,18 +7926,22 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary) -> bool:
 	var centers := _voxel_centers(img, debu)
 	var frames: Array = []
 	for frame in 2:
-		var key := "%s|inflate2|%s|%d" % [graphic, str(debu), frame]
+		var key := "%s|inflate2|%s|%d|%s" % [graphic, str(debu), frame,
+			"enh" if enhanced else "std"]
 		if not _voxel_cache.has(key):
-			_voxel_cache[key] = _voxel_mesh(img, debu, frame, centers)
+			_voxel_cache[key] = _voxel_mesh(img, debu, frame, centers, enhanced)
 		var mi := MeshInstance3D.new()
 		mi.mesh = _voxel_cache[key]
-		mi.material_override = _voxel_material()
+		mi.material_override = _voxel_material_enhanced() if enhanced else _voxel_material()
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		mi.visible = frame == 0
 		root.add_child(mi)
 		frames.append(mi)
+	if enhanced:
+		_contact_shadow(root, Vector3(0, 0.012, 0), 0.36 if debu else 0.30)
 	_walk_actors.append({
 		"frames": frames,
+		"bob": enhanced and absf(root.rotation_degrees.x) < 1.0,
 		"phase": float(abs(hash(String(actor.get("name", "")))) % 10) * 0.07,
 	})
 	print("PHIA voxel actor: ", actor.get("name", ""), " graphic=", graphic,
@@ -7834,6 +7964,113 @@ func _voxel_material() -> StandardMaterial3D:
 	m.rim_tint = 0.4
 	_mats["__voxel"] = m
 	return m
+
+
+func _part_code(c: Color, y: int, front: bool) -> float:
+	# Material class for the enhanced characters (all live since
+	# v0.1.77), estimated from colour + height (proposal 2026-12-23):
+	# face 0.12 / skin 0.30 / hair 0.48 / cloth 0.66 /
+	# leather 0.82 / metal 0.97.  Encoded in vertex alpha; the
+	# enhanced shader reads it back as roughness/specular class.
+	# Colours themselves are untouched.
+	var lum := c.get_luminance()
+	var skin := c.r > 0.42 and c.r > c.g and c.g > c.b \
+		and c.g / maxf(c.r, 0.01) > 0.52 and c.g / maxf(c.r, 0.01) < 0.88 \
+		and c.b / maxf(c.r, 0.01) > 0.32 and c.b / maxf(c.r, 0.01) < 0.80
+	if front and y >= 3 and y <= 12 and (skin or lum < 0.25):
+		return 0.12  # face: protected from grain / smoothing
+	if skin and y <= 16:
+		return 0.30
+	var metal := (c.s < 0.18 and lum > 0.34 and y >= 8) \
+		or (c.r > 0.68 and c.g > 0.52 and c.b < 0.32 and y >= 8)
+	if metal:
+		return 0.97
+	if y <= 10 and not skin:
+		return 0.48  # hair / headgear mass
+	var leather := c.r > c.g and c.g > c.b and c.r > 0.22 and c.r < 0.68 \
+		and c.g / maxf(c.r, 0.01) > 0.42 and c.g / maxf(c.r, 0.01) < 0.78 and y >= 14
+	if leather:
+		return 0.82
+	return 0.66
+
+
+func _voxel_material_enhanced() -> ShaderMaterial:
+	# Enhanced character material (all characters): per-part roughness /
+	# specular / metallic from the vertex-alpha class, a whisper
+	# of grain everywhere except the face, and a soft fresnel
+	# sheen on hair and metal.  Dot-art colours stay as drawn.
+	if _mats.has("__voxel_enh"):
+		return _mats["__voxel_enh"]
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode specular_schlick_ggx;
+varying vec3 wp;
+varying float code;
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	code = COLOR.a;
+}
+float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+void fragment() {
+	vec3 col = COLOR.rgb;
+	float rough = 0.92;
+	float spec = 0.18;
+	float metal = 0.0;
+	if (code < 0.20) { rough = 0.92; spec = 0.16; }
+	else if (code < 0.39) { rough = 0.62; spec = 0.34; }
+	else if (code < 0.57) { rough = 0.48; spec = 0.52; }
+	else if (code < 0.74) { rough = 0.94; spec = 0.14; }
+	else if (code < 0.90) { rough = 0.58; spec = 0.42; }
+	else { rough = 0.32; spec = 0.78; metal = 0.55; }
+	if (code >= 0.20) {
+		float g = hash(floor(wp * 90.0));
+		col *= 0.975 + g * 0.05;
+	}
+	ALBEDO = col;
+	ROUGHNESS = rough;
+	SPECULAR = spec;
+	METALLIC = metal;
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	if (code > 0.39 && code < 0.57) EMISSION = col * fres * 0.30;
+	if (code >= 0.90) EMISSION = col * fres * 0.34;
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	_mats["__voxel_enh"] = m
+	return m
+
+
+func _contact_shadow(parent: Node, pos: Vector3, radius: float) -> void:
+	# Soft elliptical contact shadow (proposal: grounding without
+	# relying on the shadow map, so it survives shadow OFF /
+	# fast display).  Radial-gradient alpha disc, no depth write.
+	var mi := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(radius * 2.2, radius * 1.7)
+	mi.mesh = plane
+	mi.position = pos
+	if not _mats.has("__contact_shadow"):
+		var sh := Shader.new()
+		sh.code = """
+shader_type spatial;
+render_mode unshaded, depth_draw_never, cull_disabled;
+void fragment() {
+	vec2 d = UV - vec2(0.5);
+	float r = length(d * vec2(2.0, 2.0));
+	float a = smoothstep(1.0, 0.25, r) * 0.42;
+	ALBEDO = vec3(0.02, 0.02, 0.03);
+	ALPHA = a;
+}
+"""
+		var m := ShaderMaterial.new()
+		m.shader = sh
+		m.render_priority = 1
+		_mats["__contact_shadow"] = m
+	mi.material_override = _mats["__contact_shadow"]
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
 
 
 func _sprite_grid(img: Image, row: int, debu: bool, frame: int) -> Array:
@@ -8041,7 +8278,7 @@ func _simplify_grid(grid: Array, w: int) -> Array:
 	return out
 
 
-func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2) -> ArrayMesh:
+func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced: bool = false) -> ArrayMesh:
 	var w := 32 if debu else 16
 	var h := 32
 	var grid_f := _sprite_grid(img, 2, debu, frame)   # front
@@ -8177,6 +8414,8 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2) -> ArrayM
 					x += 1
 					continue
 				var c: Color = col_f[y * w + x]
+				if enhanced:
+					c.a = _part_code(c, y, true)
 				var x1 := x
 				while x1 + 1 < w and _face_z(occ, w, x1 + 1, y, d, 1) \
 						and (col_f[y * w + x1 + 1] as Color).is_equal_approx(c):
@@ -8184,6 +8423,25 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2) -> ArrayM
 				var u_avg := (float(u_map[y * w + x]) \
 					+ float(u_map[y * w + x1])) / 2.0
 				var z := _z_edge(d + 1, centers.y)
+				if enhanced:
+					# Rounded contour: per-vertex normals following
+					# the elliptical cross-section + vertical slope,
+					# instead of one flat normal per run.
+					var ua := float(u_map[y * w + x])
+					var ub := float(u_map[y * w + x1])
+					var vt := clampf((float(hd_map[maxi(0, y - 1) * w + x]) \
+						- float(hd_map[mini(h - 1, y + 1) * w + x])) * 0.10, -0.45, 0.45)
+					_quad_normals(verts, normals, colors,
+						Vector3(_x_edge(x, centers.x), _y_edge(y + 1), z),
+						Vector3(_x_edge(x1 + 1, centers.x), _y_edge(y + 1), z),
+						Vector3(_x_edge(x1 + 1, centers.x), _y_edge(y), z),
+						Vector3(_x_edge(x, centers.x), _y_edge(y), z),
+						Vector3(ua * 1.15, vt, 1).normalized(),
+						Vector3(ub * 1.15, vt, 1).normalized(),
+						Vector3(ub * 1.15, vt, 1).normalized(),
+						Vector3(ua * 1.15, vt, 1).normalized(), c)
+					x = x1 + 1
+					continue
 				_quad(verts, normals, colors,
 					Vector3(_x_edge(x, centers.x), _y_edge(y + 1), z),
 					Vector3(_x_edge(x1 + 1, centers.x), _y_edge(y + 1), z),
@@ -8200,6 +8458,8 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2) -> ArrayM
 					x += 1
 					continue
 				var c: Color = col_b[y * w + x]
+				if enhanced:
+					c.a = _part_code(c, y, false)
 				var x1 := x
 				while x1 + 1 < w and _face_z(occ, w, x1 + 1, y, d, -1) \
 						and (col_b[y * w + x1 + 1] as Color).is_equal_approx(c):
@@ -8224,6 +8484,8 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2) -> ArrayM
 						d += 1
 						continue
 					var c: Color = col_wrap[(y * w + x) * w + d]
+					if enhanced:
+						c.a = _part_code(c, y, false)
 					var d1 := d
 					while d1 + 1 < w and _face_x(occ, w, x, y, d1 + 1, side) \
 							and (col_wrap[(y * w + x) * w + d1 + 1] as Color).is_equal_approx(c):
@@ -8231,7 +8493,7 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2) -> ArrayM
 					var t_avg := (float(t_map[(y * w + x) * w + d]) \
 						+ float(t_map[(y * w + x) * w + d1])) / 2.0
 					var normal := Vector3(float(side), 0,
-						(t_avg - 0.5) * 1.2).normalized()
+						(t_avg - 0.5) * (1.7 if enhanced else 1.2)).normalized()
 					var xe := _x_edge(x + 1 if side > 0 else x, centers.x)
 					if side > 0:
 						_quad(verts, normals, colors,
@@ -8261,6 +8523,8 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2) -> ArrayM
 						continue
 					var shade := 0.05 if top_side > 0 else 0.30
 					var c: Color = (col_wrap[(y * w + x) * w + d] as Color).darkened(shade)
+					if enhanced:
+						c.a = _part_code(c, y, false)
 					var x1 := x
 					while x1 + 1 < w and _occ_at(occ, w, x1 + 1, y, d) \
 							and not _occ_at(occ, w, x1 + 1,
@@ -8282,6 +8546,14 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2) -> ArrayM
 							Vector3(_x_edge(x, centers.x), _y_edge(y + 1), _z_edge(d + 1, centers.y)),
 							Vector3(0, -1, 0), c)
 					x = x1 + 1
+	# Round the dots (2026-12-24 user request): weld vertices
+	# and Laplacian-smooth the solid so voxel corners are
+	# actually cut, with smooth averaged normals, instead of
+	# stacked square pixels.  Colours stay per-vertex, so the
+	# sprite detail remains and only the silhouette softens.
+	var smoothed := _smooth_voxel_arrays(verts, normals)
+	verts = smoothed["verts"]
+	normals = smoothed["normals"]
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -8291,6 +8563,116 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2) -> ArrayM
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
 
+
+static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
+		normals_in: PackedVector3Array = PackedVector3Array()) -> Dictionary:
+	# Weld coincident vertices, move each toward its edge
+	# neighbours' centroid twice (corner cutting), expand
+	# slightly to offset the shrinkage, and average face
+	# normals per welded vertex for smooth shading.  Feet
+	# (minimum y) stay planted.
+	var index_of: Dictionary = {}
+	var pos: Array = []
+	var remap: Array = []
+	for v in verts_in:
+		var key := "%d,%d,%d" % [roundi(v.x * 4096.0),
+				roundi(v.y * 4096.0), roundi(v.z * 4096.0)]
+		if not index_of.has(key):
+			index_of[key] = pos.size()
+			pos.append(v)
+		remap.append(int(index_of[key]))
+	var neighbours: Array = []
+	for i in pos.size():
+		neighbours.append({})
+	for t in range(0, remap.size() - 2, 3):
+		for e in 3:
+			var a := int(remap[t + e])
+			var b := int(remap[t + (e + 1) % 3])
+			if a != b:
+				(neighbours[a] as Dictionary)[b] = true
+				(neighbours[b] as Dictionary)[a] = true
+	var min_y := INF
+	for v in pos:
+		min_y = minf(min_y, (v as Vector3).y)
+	# Corner weight per vertex from incident face-normal
+	# spread: flat detail (face, clothing front) barely
+	# moves, silhouette corners cut the most.  Smoothing
+	# everything melted the face detail (sample check).
+	var face_normals: Array = []
+	for t in range(0, remap.size() - 2, 3):
+		var fa: Vector3 = pos[int(remap[t])]
+		var fb: Vector3 = pos[int(remap[t + 1])]
+		var fc: Vector3 = pos[int(remap[t + 2])]
+		var fn0 := (fb - fa).cross(fc - fa)
+		face_normals.append(fn0.normalized()
+				if fn0.length() > 0.00001 else Vector3.UP)
+	var corner_w: Array = []
+	corner_w.resize(pos.size())
+	corner_w.fill(0.0)
+	var first_fn: Array = []
+	first_fn.resize(pos.size())
+	for t in range(face_normals.size()):
+		for e in 3:
+			var idx := int(remap[t * 3 + e])
+			if first_fn[idx] == null:
+				first_fn[idx] = face_normals[t]
+			else:
+				var spread := 1.0 - (first_fn[idx] as Vector3).dot(
+						face_normals[t])
+				corner_w[idx] = maxf(float(corner_w[idx]),
+						clampf(spread / 0.9, 0.0, 1.0))
+	for iteration in 2:
+		var next: Array = pos.duplicate()
+		for i in pos.size():
+			var ns: Dictionary = neighbours[i]
+			if ns.is_empty():
+				continue
+			var centroid := Vector3.ZERO
+			for j in ns.keys():
+				centroid += pos[int(j)] as Vector3
+			centroid /= float(ns.size())
+			var moved: Vector3 = (pos[i] as Vector3).lerp(centroid,
+					0.30 * float(corner_w[i]))
+			if absf((pos[i] as Vector3).y - min_y) < 0.0001:
+				moved.y = min_y
+			next[i] = moved
+		pos = next
+	var centre := Vector3.ZERO
+	for v in pos:
+		centre += v as Vector3
+	if not pos.is_empty():
+		centre /= float(pos.size())
+	for i in pos.size():
+		var v: Vector3 = pos[i]
+		v.x = centre.x + (v.x - centre.x) * 1.05
+		v.z = centre.z + (v.z - centre.z) * 1.05
+		v.y = min_y + (v.y - min_y) * 1.015
+		pos[i] = v
+	var normal_sum: Array = []
+	normal_sum.resize(pos.size())
+	normal_sum.fill(Vector3.ZERO)
+	for t in range(0, remap.size() - 2, 3):
+		var a: Vector3 = pos[int(remap[t])]
+		var b: Vector3 = pos[int(remap[t + 1])]
+		var c: Vector3 = pos[int(remap[t + 2])]
+		var fn := (b - a).cross(c - a)
+		for e in 3:
+			var idx := int(remap[t + e])
+			normal_sum[idx] = (normal_sum[idx] as Vector3) + fn
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	for i in remap.size():
+		var idx := int(remap[i])
+		verts.append(pos[idx])
+		var n: Vector3 = normal_sum[idx]
+		var smooth_n := n.normalized() if n.length() > 0.00001 \
+				else Vector3.UP
+		if i < normals_in.size():
+			# Half original, half averaged: rounded shading
+			# without washing the sprite detail flat.
+			smooth_n = (normals_in[i] + smooth_n).normalized()
+		normals.append(smooth_n)
+	return {"verts": verts, "normals": normals}
 
 func _union_at(grid_f: Array, grid_b: Array, w: int, x: int, y: int) -> bool:
 	# Front sprite, or back sprite mirrored into model x.
@@ -8323,6 +8705,17 @@ func _z_edge(i: int, center: float) -> float:
 func _y_edge(i: int) -> float:
 	# World y of the top edge of sprite row i (i may be 32 = feet).
 	return float(32 - i) * PX
+
+
+func _quad_normals(verts: PackedVector3Array, normals: PackedVector3Array,
+		colors: PackedColorArray, a: Vector3, b: Vector3, c: Vector3,
+		d: Vector3, na: Vector3, nb: Vector3, nc: Vector3, nd: Vector3,
+		color: Color) -> void:
+	# Same winding as _quad, per-vertex normals (a,b,c,d order).
+	for pair in [[a, na], [c, nc], [b, nb], [a, na], [d, nd], [c, nc]]:
+		verts.append(pair[0])
+		normals.append(pair[1])
+		colors.append(color)
 
 
 func _quad(verts: PackedVector3Array, normals: PackedVector3Array,
@@ -8359,6 +8752,8 @@ func _grain_textures() -> Dictionary:
 		grids.append([cells, g])
 	var heights := PackedFloat32Array()
 	heights.resize(size * size)
+	var stains := PackedFloat32Array()
+	stains.resize(size * size)
 	for yy in size:
 		for xx in size:
 			var h := 0.0
@@ -8388,25 +8783,63 @@ func _grain_textures() -> Dictionary:
 				h += 0.13
 			h += (float(_hash2(xx, yy, 271) % 100) / 100.0 - 0.5) * 0.05
 			heights[yy * size + xx] = h
+			# Dirt stain field: low-frequency blotches plus
+			# vertical drip streaks (sampled stretched), so
+			# walls and ground carry grime, not just grain.
+			var macro := 0.0
+			for gi in 3:
+				var cells2: int = grids[gi][0]
+				var g2: Array = grids[gi][1]
+				var mx := float(xx) / size * float(cells2 - 1)
+				var my := float(yy) / size * float(cells2 - 1)
+				var mx0 := int(mx) % cells2
+				var my0 := int(my) % cells2
+				var mfx: float = mx - floor(mx)
+				var mfy: float = my - floor(my)
+				mfx = mfx * mfx * (3.0 - 2.0 * mfx)
+				mfy = mfy * mfy * (3.0 - 2.0 * mfy)
+				macro += lerpf(
+					lerpf(g2[my0 * cells2 + mx0], g2[my0 * cells2 + (mx0 + 1) % cells2], mfx),
+					lerpf(g2[((my0 + 1) % cells2) * cells2 + mx0],
+						g2[((my0 + 1) % cells2) * cells2 + (mx0 + 1) % cells2], mfx), mfy) \
+					* [0.55, 0.30, 0.15][gi]
+			var drip_cells: int = grids[3][0]
+			var drip_g: Array = grids[3][1]
+			var dx2 := float(xx) / size * float(drip_cells - 1)
+			var dy2 := float(yy) / size * float(drip_cells - 1) * 0.16
+			var dx0 := int(dx2) % drip_cells
+			var dy0 := int(dy2) % drip_cells
+			var dfx: float = dx2 - floor(dx2)
+			var dfy: float = dy2 - floor(dy2)
+			dfx = dfx * dfx * (3.0 - 2.0 * dfx)
+			dfy = dfy * dfy * (3.0 - 2.0 * dfy)
+			var drip := lerpf(
+				lerpf(drip_g[dy0 * drip_cells + dx0], drip_g[dy0 * drip_cells + (dx0 + 1) % drip_cells], dfx),
+				lerpf(drip_g[((dy0 + 1) % drip_cells) * drip_cells + dx0],
+					drip_g[((dy0 + 1) % drip_cells) * drip_cells + (dx0 + 1) % drip_cells], dfx), dfy)
+			var st := clampf((macro - 0.56) / 0.30, 0.0, 1.0) * 0.75 \
+				+ clampf((drip - 0.62) / 0.28, 0.0, 1.0) * 0.45
+			stains[yy * size + xx] = clampf(st, 0.0, 1.0)
 	var albedo := Image.create(size, size, false, Image.FORMAT_RGB8)
 	var normal := Image.create(size, size, false, Image.FORMAT_RGB8)
 	var rough := Image.create(size, size, false, Image.FORMAT_RGB8)
 	for yy in size:
 		for xx in size:
 			var h: float = heights[yy * size + xx]
-			var v := clampf(1.0 + h * 0.34, 0.72, 1.10)
+			var stain2: float = stains[yy * size + xx]
+			var v := clampf(1.02 + h * 0.46 - stain2 * 0.17, 0.58, 1.14)
 			var tint := float(_hash2(xx / 4, yy / 4, 389) % 100) / 100.0 - 0.5
 			albedo.set_pixel(xx, yy, Color(
-				clampf(v * (1.0 + tint * 0.035), 0.0, 1.0),
-				clampf(v, 0.0, 1.0),
-				clampf(v * (1.0 - tint * 0.035), 0.0, 1.0)))
+				clampf(v * (1.0 + tint * 0.05 + stain2 * 0.045), 0.0, 1.0),
+				clampf(v * (1.0 - stain2 * 0.02), 0.0, 1.0),
+				clampf(v * (1.0 - tint * 0.05 - stain2 * 0.10), 0.0, 1.0)))
 			var dx: float = heights[yy * size + (xx + 1) % size] \
 				- heights[yy * size + (xx - 1 + size) % size]
 			var dy: float = heights[((yy + 1) % size) * size + xx] \
 				- heights[((yy - 1 + size) % size) * size + xx]
-			var n := Vector3(-dx * 2.6, dy * 2.6, 1.0).normalized()
+			var n := Vector3(-dx * 3.6, dy * 3.6, 1.0).normalized()
 			normal.set_pixel(xx, yy, Color(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5))
-			var r := clampf(0.92 - h * 0.35, 0.68, 1.0)
+			var r := clampf(0.94 - h * 0.30 + stain2 * 0.08, 0.62, 1.0)
 			rough.set_pixel(xx, yy, Color(r, r, r))
 	var set_out := {}
 	for pair in [["albedo", albedo], ["normal", normal], ["rough", rough]]:
@@ -8437,9 +8870,9 @@ func _mat(color_in: Color, emission: float = 0.0) -> StandardMaterial3D:
 		return _mats[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
-	_apply_surface_texture(m, 0.68)
+	_apply_surface_texture(m, 0.95)
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.95, 0.95, 0.95)
+	m.uv1_scale = Vector3(0.72, 0.72, 0.72)
 	m.roughness = 1.0
 	if color.a < 1.0:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -9573,7 +10006,7 @@ func _apply_map(event: Dictionary) -> void:
 	var automap_key := "%s|%d" % [_last_self_abs, _automap_cells.size()]
 	if _automap_enabled and automap_key != String(get_meta("automap_key", "")):
 		set_meta("automap_key", automap_key)
-		_update_automap_image()
+		_automap_image_pending = true
 	if Vector2i(w, h) != get_meta("layout_dims", Vector2i.ZERO):
 		set_meta("layout_dims", Vector2i(w, h))
 		_layout_neophi_chrome()
@@ -10365,7 +10798,7 @@ func _update_fast_mode() -> void:
 		if _fast_mode:
 			_set_fast(false)
 		return
-	if not _fast_mode and (_step_times.size() >= 3 or (_online and _perf_dt_max > 0.06 and _step_times.size() >= 2)):
+	if not _fast_mode and (_step_times.size() >= 2 or (_online and _perf_dt_max > 0.045 and _step_times.size() >= 1)):
 		_set_fast(true)
 	elif _fast_mode and now - _last_step_msec > 800:
 		_step_times.clear()
@@ -10375,13 +10808,13 @@ func _update_fast_mode() -> void:
 func _set_fast(on: bool) -> void:
 	# Quality/speed coexistence (2026-12-23 user question): keep
 	# every model, texture and normal map, and cut only the
-	# per-pixel cost while moving fast -- 3D render scale 0.65,
+	# per-pixel cost while moving fast -- 3D render scale 0.5,
 	# glow/fog/shadows off.  Standing still restores full
 	# resolution and effects, so the texture quality the user
 	# asked for is what is seen whenever it can be inspected.
 	_fast_mode = on
 	_apply_shadow()
-	get_viewport().scaling_3d_scale = 0.65 if on else 1.0
+	get_viewport().scaling_3d_scale = 0.5 if on else 1.0
 	if _env_node != null and is_instance_valid(_env_node):
 		_env_node.environment.fog_enabled = not on
 		_env_node.environment.glow_enabled = not on
@@ -10713,11 +11146,12 @@ func _pet_node(ptype: String) -> Node3D:
 			synth.blit_rect(sheet, Rect2i(0, row * 32, 32, 32), Vector2i(64, 0))
 			synth.blit_rect(sheet, Rect2i(64, row * 32, 32, 32), Vector2i(32, 64))
 			synth.blit_rect(sheet, Rect2i(64, row * 32, 32, 32), Vector2i(64, 64))
-			_pet_mesh_cache[ptype] = _voxel_mesh(synth, true, 0, Vector2(16, 16))
+			_pet_mesh_cache[ptype] = _voxel_mesh(synth, true, 0, Vector2(16, 16), true)
 		var mi := MeshInstance3D.new()
 		mi.mesh = _pet_mesh_cache[ptype]
-		mi.material_override = _voxel_material()
+		mi.material_override = _voxel_material_enhanced()
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		_contact_shadow(root, Vector3(0, 0.012, 0), 0.22)
 		# Debu sprite is ~1.15 cells; NeoPHI pet reads ~0.6-0.8 cell.
 		mi.scale = Vector3.ONE * 0.68
 		root.add_child(mi)
@@ -11689,9 +12123,11 @@ func _record_automap(w: int, h: int, cells: Array) -> void:
 				_automap_cells[key] = chip
 				changed = true
 	if changed:
-		_automap_store[world] = _automap_cells.duplicate()
+		# No duplicate(): copying the whole explored dict on
+		# every step grew with the map and dropped frames.
+		_automap_store[world] = _automap_cells
 		_automap_dirty = true
-		_update_automap_image()
+		_automap_image_pending = true
 
 
 func _update_automap_image() -> void:
@@ -17155,22 +17591,39 @@ func _apply_map_zoom_distance() -> void:
 		# fit zoom at 1.5 there (distance 16).  Fixed-zoom mode
 		# is the user's explicit choice and is untouched.
 		eff_zoom = minf(eff_zoom, 1.5)
-	var vp_h := get_viewport().get_visible_rect().size.y
-	_dist_target = _zoom_distance(eff_zoom, vp_h, _camera_zoom_factor)
+	_dist_target = _zoom_distance(eff_zoom, _content_scale(),
+			_camera_zoom_factor)
 
 
-static func _zoom_distance(eff_zoom: float, vp_h: float,
+static func _content_scale_for(win: Vector2i) -> float:
+	# Stretch is canvas_items/expand over a 1280x1024 base:
+	# enlarging the window keeping its aspect leaves the
+	# visible rect at 1280x1024 and only raises the physical
+	# pixels per canvas unit (the content scale, the smaller
+	# of the two ratios; the other axis expands instead).
+	# The previous fix scaled distance with visible-rect
+	# height, which does not change in that case, so fixed
+	# magnification still grew with the window (2026-12-24
+	# live report).  Distance must scale with content scale.
+	if win.x < 100 or win.y < 100:
+		return 1.0
+	return minf(float(win.x) / 1280.0, float(win.y) / 1024.0)
+
+
+func _content_scale() -> float:
+	return _content_scale_for(get_window().size)
+
+
+static func _zoom_distance(eff_zoom: float, content_scale: float,
 		camera_factor: float) -> float:
-	# Fixed magnification must keep the cell's pixel size when
-	# the window is resized (2026-12-23 live report): with a
-	# fixed FOV a taller window magnifies everything, so the
-	# camera distance scales with viewport height (reference
-	# 1024px, where zoom 1 = distance 24).  Fit mode then also
-	# changes apparent size only at integer zoom steps, like
-	# NeoPHI, instead of continuously with the window.
-	var h := vp_h if vp_h >= 100.0 else 1024.0
-	return clampf(24.0 / maxf(eff_zoom, 0.01) / maxf(camera_factor, 0.01)
-			* h / 1024.0, 3.0, 128.0)
+	# Fixed magnification keeps the cell's pixel size when
+	# the window is resized: distance scales with the
+	# content scale (1.0 at 1280x1024, where zoom 1 =
+	# distance 24).  Fit mode then also changes apparent
+	# size only at integer zoom steps, like NeoPHI.
+	var cs := content_scale if content_scale > 0.01 else 1.0
+	return clampf(24.0 / maxf(eff_zoom, 0.01)
+			/ maxf(camera_factor, 0.01) * cs, 3.0, 128.0)
 
 
 func _zoom_camera(factor: float) -> void:
@@ -17314,6 +17767,78 @@ func _preview_label(text: String, pos: Vector3, size: int = 64) -> Label3D:
 	lab.outline_modulate = Color(0.05, 0.05, 0.08)
 	lab.position = pos
 	return lab
+
+
+func _build_chara_sample() -> void:
+	# Character-graphic proposal sample (2026-12-24 user request):
+	# current vs enhanced (part materials / rounded normals /
+	# contact shadow / walk bob+tilt / face protection), same
+	# graphics, same angle, on a plain platform above the town.
+	# The enhanced path is the live default for all characters
+	# since v0.1.77; this sample keeps the old variant for compare.
+	if _ui_layer != null:
+		_ui_layer.visible = false
+	var base_y := 9.0
+	var holder := Node3D.new()
+	add_child(holder)
+	_box(holder, Vector3(0, base_y - 0.26, 0), Vector3(11.5, 0.5, 7.2),
+		Color(0.42, 0.38, 0.33))
+	var backdrop := MeshInstance3D.new()
+	var bplane := PlaneMesh.new()
+	bplane.size = Vector2(13.0, 6.5)
+	backdrop.mesh = bplane
+	backdrop.position = Vector3(0, base_y + 2.2, -3.4)
+	backdrop.rotation_degrees.x = 90.0
+	var bmat := StandardMaterial3D.new()
+	bmat.albedo_color = Color(0.16, 0.19, 0.26)
+	bmat.roughness = 1.0
+	backdrop.material_override = bmat
+	holder.add_child(backdrop)
+	var graphics := ["LANU_Vknight", "LANU_Rmage", "LANU_TravelerF"]
+	for gi in graphics.size():
+		var gx := -3.8 + float(gi) * 3.8
+		for variant in 2:
+			var enhanced := variant == 1
+			var root := Node3D.new()
+			root.position = Vector3(gx + (-1.15 if variant == 0 else 0.0),
+				base_y, 0.0)
+			root.scale = Vector3.ONE * 1.60
+			holder.add_child(root)
+			var before := _walk_actors.size()
+			_build_voxel_actor(root, {"graphic": graphics[gi],
+				"name": graphics[gi], "dir": "S", "debu": false}, enhanced)
+			if _walk_actors.size() > before:
+				_walk_actors.remove_at(_walk_actors.size() - 1)
+			var lab := _preview_label("推し案" if enhanced else "現行",
+				root.position + Vector3(0, 2.45, 0.3), 60)
+			holder.add_child(lab)
+		# Walk bob + tilt, enhanced frame 1 (proposal item 4).
+		var wroot := Node3D.new()
+		wroot.position = Vector3(gx + 1.15, base_y + 0.055, 0.0)
+		wroot.rotation_degrees.x = -3.0
+		wroot.scale = Vector3.ONE * 1.60
+		holder.add_child(wroot)
+		var wbefore := _walk_actors.size()
+		_build_voxel_actor(wroot, {"graphic": graphics[gi],
+			"name": graphics[gi], "dir": "S", "debu": false}, true)
+		if _walk_actors.size() > wbefore:
+			var entry: Dictionary = _walk_actors[_walk_actors.size() - 1]
+			_walk_actors.remove_at(_walk_actors.size() - 1)
+			var frames: Array = entry.get("frames", [])
+			if frames.size() >= 2:
+				(frames[0] as Node3D).visible = false
+				(frames[1] as Node3D).visible = true
+		var wlab := _preview_label("歩行上下動",
+			wroot.position + Vector3(0, 2.45, 0.3), 44)
+		holder.add_child(wlab)
+	_focus = Vector3(0, base_y + 0.85, -0.2)
+	_focus_target = _focus
+	_yaw = 0.0
+	_yaw_target = 0.0
+	_pitch = 13.0
+	_dist = 13.0
+	_dist_target = 13.0
+	_update_camera()
 
 
 func _build_chara_preview(graphic: String) -> Dictionary:
@@ -17602,7 +18127,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.74")
+	check.call("version", VERSION == "0.1.77")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -18195,12 +18720,43 @@ func _run_test_v012() -> void:
 	_map_zoom_fixed = 3
 	_update_map_zoom(Vector2i(21, 15), zoom_area)
 	check.call("map zoom fixed", _map_zoom == 3 and absf(_dist_target - 8.0) < 0.01)
-	# Fixed magnification: doubling window height doubles the
-	# camera distance, so cell pixel size does not change.
+	# Fixed magnification: enlarging the window keeping its
+	# aspect doubles the content scale (visible rect stays
+	# 1280x1024), so distance must double with it; widening
+	# or heightening alone expands the rect at scale 1.
 	check.call("fixed zoom resize invariant",
-		absf(_zoom_distance(3.0, 2048.0, 1.0)
-			- 2.0 * _zoom_distance(3.0, 1024.0, 1.0)) < 0.01
-		and absf(_zoom_distance(1.0, 1024.0, 1.0) - 24.0) < 0.01)
+		absf(_content_scale_for(Vector2i(2560, 2048)) - 2.0) < 0.01
+		and absf(_content_scale_for(Vector2i(2560, 1024)) - 1.0) < 0.01
+		and absf(_content_scale_for(Vector2i(1280, 2048)) - 1.0) < 0.01
+		and absf(_zoom_distance(3.0, 2.0, 1.0)
+			- 2.0 * _zoom_distance(3.0, 1.0, 1.0)) < 0.01
+		and absf(_zoom_distance(1.0, 1.0, 1.0) - 24.0) < 0.01)
+	var cube := PackedVector3Array([
+		Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(1, 1, 0),
+		Vector3(0, 0, 0), Vector3(1, 1, 0), Vector3(0, 1, 0),
+		Vector3(1, 0, 0), Vector3(1, 0, 1), Vector3(1, 1, 1),
+		Vector3(1, 0, 0), Vector3(1, 1, 1), Vector3(1, 1, 0)])
+	var sm := _smooth_voxel_arrays(cube)
+	var sm_verts: PackedVector3Array = sm["verts"]
+	var sm_normals: PackedVector3Array = sm["normals"]
+	var enh_root := Node3D.new()
+	add_child(enh_root)
+	var enh_before := _walk_actors.size()
+	var enh_ok := _build_voxel_actor(enh_root, {"graphic": "LANU_Oyaji",
+			"name": "", "dir": "S", "debu": false})
+	var enh_entry: Dictionary = _walk_actors[_walk_actors.size() - 1] \
+			if _walk_actors.size() > enh_before else {}
+	if _walk_actors.size() > enh_before:
+		_walk_actors.remove_at(_walk_actors.size() - 1)
+	check.call("enhanced chara all live", enh_ok
+		and enh_root.get_child_count() >= 3
+		and (enh_root.get_child(0) as MeshInstance3D).material_override \
+			is ShaderMaterial
+		and bool(enh_entry.get("bob", false)))
+	enh_root.free()
+	check.call("chara dots rounded",
+		sm_verts[2].x < 1.05 and sm_verts[2].y < 1.02
+		and absf(sm_normals[2].x) > 0.2 and sm_normals[2].z > 0.2)
 	_map_zoom_mode = 0
 	_map_zoom = 1
 	_apply_map_zoom_distance()
