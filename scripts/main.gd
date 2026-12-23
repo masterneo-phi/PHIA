@@ -1703,12 +1703,24 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 		# terrains (secret/deep/barrier/storehouse) never enter
 		# here: their categories are not in the table.
 		var cid := int(cells[i])
-		if cid == 0 and part in ["grass", "flower_grass"]:
+		if cid == 0 and part in ["grass", "flower_grass", "cobble"]:
+			# Chip 0 is ordinary (space) ground, never grass:
+			# a cell whose visual terrain is ordinary ground
+			# over a functional barrier (intelligent beings
+			# may enter, grass does not grow there) arrives
+			# as space and must stay light-brown ordinary
+			# ground, with no grass colour or tufts
+			# (2026-12-23 live report).  Grass is chip 17.
 			var sentry: Dictionary = cell_palette.get("0", {})
 			var sbase: Array = sentry.get("base", [])
-			if sbase.size() >= 3 and not (float(sbase[1]) > float(sbase[0]) * 1.08 \
-					and float(sbase[1]) > float(sbase[2]) * 1.08):
-				part = "cobble"
+			if sbase.size() >= 3 and float(sbase[0]) > 0.78 \
+					and float(sbase[1]) > 0.78 and float(sbase[2]) > 0.78:
+				part = "snow"
+			elif sbase.size() >= 3 and float(sbase[0]) > 0.62 \
+					and float(sbase[1]) > 0.52 and float(sbase[2]) < 0.42:
+				part = "sand"
+			else:
+				part = "dirt"
 		var vtab: Dictionary = CHIP_VARIANTS.get(cell_sheet, {})
 		if vtab.has(cid):
 			part = String(vtab[cid])
@@ -1989,7 +2001,7 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 		# Non-grass ground sampled green (dirt/cobble/space on
 		# green sheets) is the central-4 / water-frame green.
 		# Cap green at the red level: earth/stone tone remains.
-		color.g = color.r
+		color.g = color.r * 0.85
 	# Subdivided ground quad with vertex colours from smooth
 	# world-space noise, so tone drifts continuously across cell
 	# boundaries and no chip lattice shows. Skirt underneath so
@@ -2010,11 +2022,11 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 				var wave := sin(wx * 1.1 + wy * 0.8) * 0.5 \
 					+ sin(wy * 1.6 - wx * 0.6 + 1.7) * 0.35 \
 					+ sin((wx + wy) * 2.6) * 0.15
-				var f := 1.0 + wave * 0.028
+				var f := 1.0 + wave * 0.006
 				# Fine mottling (world-space, continuous): small
 				# light/dark patches so natural ground has tooth
 				# without a per-cell pattern.
-				f *= 1.0 + 0.022 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
+				f *= 1.0 + 0.005 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
 					* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
 				# Edge blend: vertices near a different ground part
 				# lean toward that part's colour, so grass/flower/
@@ -2051,7 +2063,7 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 	mat.vertex_color_use_as_albedo = true
 	mat.albedo_texture = _grain_texture()
 	mat.uv1_triplanar = true
-	mat.uv1_scale = Vector3(2.6, 2.6, 2.6)
+	mat.uv1_scale = Vector3(8.0, 8.0, 8.0)
 	mat.roughness = 1.0
 	# Double-sided: the Eagle Eye top-down shot must not lose the
 	# ground to back-face culling.
@@ -2073,18 +2085,18 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 		for cfz in [-0.5, 0.5]:
 			corner_low = minf(corner_low,
 				_terrain_h_smooth(float(x) + cfx, float(y) + cfz))
-	var side_col := color.darkened(0.22)
-	if side_col.g > side_col.r * 1.02 and side_col.g > side_col.b * 1.02:
-		# Grass-green slab sides showed as a green frame around
-		# lowered water (2026-12-23 report, repeated): the
-		# earlier 0.72 lerp still left an olive-green rim.
-		# The cut face of the ground is earth, full stop.
-		side_col = Color(0.40, 0.32, 0.22)
+	# The plate's side is the same colour as the plate
+	# (2026-12-23 user instruction: terrain plate, rock,
+	# floor, everything alike).  Only a slight darkening for
+	# the cut face; no substitute earth/green colour.  At a
+	# step such as lowered water this side face of the
+	# neighbouring terrain is what must be visible.
+	var side_col := color.darkened(0.12)
 	# Slab top stays below the sheet's lowest corner: at
 	# corner_low + 0.01 it poked through slopes as a rim
 	# frame around the cell (the green frame at water edges).
 	var thick := _box(self,
-		p + Vector3(0, corner_low - 0.19, 0),
+		p + Vector3(0, corner_low - 0.175, 0),
 		Vector3(1.0, 0.34, 1.0), side_col)
 	thick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	thick.set_meta("no_fade", true)
@@ -2817,10 +2829,14 @@ func _ordinary_ground_color(x: int, y: int) -> Color:
 	if idx < _cell_palette_grid.size() and _cell_palette_grid[idx] is Dictionary:
 		pal = (_cell_palette_grid[idx] as Dictionary).get("0", pal)
 	var col := _pal_entry(pal, Color(0.62, 0.48, 0.34))
-	if col.g > col.r * 0.95:
+	if col.g > col.r * 0.85:
 		# Even mildly green-dominant samples read as the
 		# central-4-cells dark green / water green frame.
-		return Color(0.62, 0.48, 0.34)
+		return Color(0.72, 0.58, 0.40)
+	if col.get_luminance() < 0.34:
+		# Ordinary ground is light brown, not dark brown
+		# (real-board placement check 2026-12-23).
+		col = col.lerp(Color(0.72, 0.58, 0.40), 0.65)
 	return col
 
 
@@ -2864,6 +2880,24 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 		if cidx0 < _cell_profile_grid.size() else _board_profile
 	var part := _part_at(x, y)
 	var p := _cell_pos(x, y)
+	if not (part in ["grass", "flower_grass", "dirt", "sand",
+			"cobble", "floor_stone", "snow", "mist_floor", "tree",
+			"rock", "fence", "signpost", "crate", "stairs",
+			"stairs_up", "stairs_down", "storehouse",
+			"barrier_monster", "barrier_intelligent",
+			"barrier_astral", "antimagic", "water", "deep_water"]):
+		# Floor height follows terrain undulation: ground-tile
+		# floors/walls/plates/circles were built at y=0 while
+		# the terrain sheet undulated around them
+		# (2026-12-23 live report).
+		p.y += _terrain_h_at(x, y)
+	if part in ["bridge"]:
+		# Every model carries a part below the ground plane
+		# (2026-12-23 user instruction): bridge planks get
+		# thick beams reaching below ground level, same wood.
+		for dz in [-0.375, -0.125, 0.125, 0.375]:
+			_no_fade(_box(self, p + Vector3(0, -0.12, dz),
+				Vector3(1.02, 0.36, 0.22), Color(0.55, 0.41, 0.26)))
 	match part:
 		"grass":
 			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)), true)
@@ -2873,7 +2907,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)), true)
 			_flowers(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"dirt":
-			_terrain_tile(p, x, y, _pal(x, y, Color(0.62, 0.48, 0.34)))
+			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 		"sand":
 			_terrain_tile(p, x, y, _pal(x, y, Color(0.86, 0.76, 0.55)))
 		"cobble":
@@ -2942,7 +2976,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 			_crate(p + Vector3(0, _terrain_h_at(x, y), 0))
 		"wood_floor":
-			_no_fade(_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
+			_no_fade(_box(self, p + Vector3(0, -0.25, 0), Vector3(1.0, 0.5, 1.0),
 				_vary(_pal(x, y, Color(0.68, 0.52, 0.34)), x, y, 0.05)))
 			# Plank seams + grain, in the chip's dark tone.
 			for dz in [-0.25, 0.25]:
@@ -3000,7 +3034,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			# ground, no seam around it (user decision 2026-12-22).
 			# Only a shallow inset groove marks it as steppable.
 			_ground_tile(p, _vary(_ordinary_ground_color(x, y), x, y, 0.04))
-			_no_fade(_box(self, p + Vector3(0, 0.012, 0), Vector3(1.0, 0.024, 1.0),
+			_no_fade(_box(self, p + Vector3(0, -0.20, 0), Vector3(1.0, 0.45, 1.0),
 				_pal(x, y, Color(0.60, 0.56, 0.50))))
 			# Groove only on the outer edge of a plate region, so a
 			# run of plates is one flush square field with no seams
@@ -3013,6 +3047,21 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				_no_fade(_box(self, p + Vector3(d.x * 0.38, 0.026, d.y * 0.38),
 					Vector3(0.80 if d.y != 0 else 0.04, 0.008,
 						0.04 if d.y != 0 else 0.80), groove))
+		"water_edge":
+			# Water-edge chips 24-30 are not recoloured water:
+			# each carries its own shore bank shape (side by
+			# sheet index), reproduced as geometry.
+			_water_surface(p, x, y, false)
+			var bank := _ordinary_ground_color(x, y)
+			var side := x % 4
+			if side == 0:
+				_box(self, p + Vector3(0, -0.02, -0.38), Vector3(1.0, 0.20, 0.24), bank)
+			elif side == 1:
+				_box(self, p + Vector3(0, -0.02, 0.38), Vector3(1.0, 0.20, 0.24), bank)
+			elif side == 2:
+				_box(self, p + Vector3(-0.38, -0.02, 0), Vector3(0.24, 0.20, 1.0), bank)
+			else:
+				_box(self, p + Vector3(0.38, -0.02, 0), Vector3(0.24, 0.20, 1.0), bank)
 		"lava":
 			_lava_cell(p, x, y)
 		"magic_circle":
@@ -3443,16 +3492,11 @@ func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
 	mi.material_override = _water_mat(wcol)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
-	if bank:
-		var wet := _vary(_ordinary_ground_color(x, y).darkened(0.25), x, y, 0.04)
-		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
-			var d: Vector2i = d_v
-			if not (_part_at(x + d.x, y + d.y) in ["water", "deep_water", "bridge"]):
-				var strip := _no_fade(_box(self,
-					p + Vector3(d.x * 0.44, -0.105, d.y * 0.44),
-					Vector3(0.12 if d.x != 0 else 1.0, 0.03,
-						0.12 if d.y != 0 else 1.0), wet)) as MeshInstance3D
-				strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# No wet-bank strip: it drew a frame band around every
+	# water cell (2026-12-23 live report: green frame, then
+	# "only darker green").  The step to lowered water is
+	# shown by the earth cut face of the neighbouring land
+	# slab alone; nothing frames the water itself.
 
 func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 	# Protection circle (x) / locked circle (%): a treasure chest
@@ -3891,8 +3935,6 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			var d_wall := pow(dc.r - wc2.r, 2.0) + pow(dc.g - wc2.g, 2.0) + pow(dc.b - wc2.b, 2.0)
 			if dc.s < 0.20 or d_metal < d_wall:
 				is_metal = true
-				_door_metal_cache["%d,%d" % [_origin.x + x,
-					_origin.y + y]] = true
 	# Non-metal walls are brick (user decision 2026-12-22): the
 	# body is pale mortar and individual bricks with staggered
 	# joints and colour variation sit on the exposed faces. The
@@ -7008,7 +7050,7 @@ func _grain_texture() -> ImageTexture:
 				lerpf(mid[((my0 + 1) % 64) * 64 + mx0],
 					mid[((my0 + 1) % 64) * 64 + (mx0 + 1) % 64], mfx), mfy)
 			var fine := float(_hash2(xx, yy, 167) % 100) / 100.0
-			var v: float = 0.90 + smooth * 0.045 + msmooth * 0.035 + fine * 0.03
+			var v: float = 0.965 + smooth * 0.012 + msmooth * 0.010 + fine * 0.010
 			img.set_pixel(xx, yy, Color(v, v, v))
 	img.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(img)
@@ -7357,7 +7399,6 @@ func _on_net_event(event: Dictionary) -> void:
 						# First login: drop the offline sample town so
 						# only the received board is drawn.
 						_clear_world()
-						_cell_holders.clear()
 						_obj_holders.clear()
 						_roof_nodes.clear()
 						_edge_nodes.clear()
@@ -7631,7 +7672,7 @@ func _sample_palette(sheet: String) -> Dictionary:
 			var chip_index := {0: 0, 17: 1, 18: 2, 13: 3, 15: 4, 16: 4,
 				1: 5, 14: 6, 2: 7, 3: 8, 10: 9, 5: 10, 6: 11, 7: 12,
 				4: 13, 19: 14, 20: 15, 22: 16, 28: 16, 27: 17, 31: 17,
-				32: 17, 25: 31, 21: 0, 8: 8, 9: 7, 11: 0, 12: 0,
+				32: 18, 25: 31, 21: 0, 8: 8, 9: 7, 11: 0, 12: 0,
 				23: 0, 24: 0, 26: 4, 29: 0, 30: 11}
 			for cid in chip_index:
 				var key := "sheet%d" % int(chip_index[cid])
@@ -7881,14 +7922,14 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		# Transfer gate (T_TGATE) arrives as the pair "><":
 		# chip 18, the magic circle.  Reading only the first
 		# byte made it stairs-up (2026-12-23 live report).
-		var is_gate_pair := byte == 0x3E and (attr & 0x3F) == 0x3C
+		var is_gate_pair := byte == 0x3E and (attr & 0x3C) == 0x3C
 		chip_ids.append(32 if is_gate_pair else int(_BYTE_TO_CHIP_ID.get(byte, 0)))
 		stairs_dirs.append("" if is_gate_pair else ("up" if byte == 0x3E else ("down" if byte == 0x3C else "")))
 		heights.append(int(cell.get("height", 0)))
 		# attr lower 2 bits select the mapset slot (#mapset-define),
 		# exactly as NeoPHI picks the chip sheet per cell.
 		var slot := attr & 0x03
-		var cell_sheet := String(_mapset_defines.get(slot, sheet))
+		var cell_sheet := String(_mapset_defines.get(slot, sheet)).to_lower()
 		if cell_sheet == "":
 			cell_sheet = sheet
 		cell_sheets.append(cell_sheet)
@@ -8653,12 +8694,12 @@ func _build_eagle_preview(event: Dictionary) -> Dictionary:
 				# on top (NeoPHI PhiEagleView form).
 				persons.append(Vector2i(x, y))
 				attr = 0
-			var gate_pair := byte == 0x3E and (attr & 0x3F) == 0x3C
+			var gate_pair := byte == 0x3E and (attr & 0x3C) == 0x3C
 			chip_ids.append(32 if gate_pair else int(_BYTE_TO_CHIP_ID.get(byte, 0)))
 			stairs_dirs.append("" if gate_pair else ("up" if byte == 0x3E \
 				else ("down" if byte == 0x3C else "")))
 			heights.append(0)
-			var cell_sheet := String(_mapset_defines.get(attr & 0x03, sheet))
+			var cell_sheet := String(_mapset_defines.get(attr & 0x03, sheet)).to_lower()
 			if cell_sheet == "":
 				cell_sheet = sheet
 			cell_sheets.append(cell_sheet)
@@ -15426,7 +15467,7 @@ func _build_chip_preview(sheet: String) -> Dictionary:
 	# part (2026-12-23 live report: non-base sheets were not
 	# replacements of the original chips at all).
 	var sheet_cid := [0, 17, 18, 13, 15, 1, 14, 2, 3, 10, 5, 6, 7, 4,
-		19, 20, 28, 27, 0, 19, 0, 19, 20, 20, 15, 15, 15, 15, 15,
+		19, 20, 28, 27, 32, 19, 0, 19, 20, 20, 15, 15, 15, 15, 15,
 		15, 15, 25]
 	var cells: Array = sheet_cid.duplicate()
 	var sample := {"width": 16, "height": 2, "cells": cells,
@@ -15460,9 +15501,12 @@ func _build_chip_preview(sheet: String) -> Dictionary:
 	# indistinguishable-in-game chips included, user 2026-12-23).
 	set_meta("chip_preview", true)
 	# Decorative chips with no terrain category of their own.
-	_part_grid[18] = "signpost"
-	_part_grid[19] = "orb_marker"
-	_part_grid[20] = "plaque"
+	_part_grid[18] = "magic_circle"
+	_part_grid[19] = "signpost"
+	_part_grid[20] = "orb_marker"
+	_part_grid[21] = "plaque"
+	for wi in range(24, 31):
+		_part_grid[wi] = "water_edge"
 	var before_children := get_child_count()
 	for y in 2:
 		for x in 16:
@@ -15610,7 +15654,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.52")
+	check.call("version", VERSION == "0.1.58")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible

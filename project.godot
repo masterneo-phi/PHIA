@@ -32,3 +32,8 @@ textures/vram_compression/import_etc2_astc=true
 
 file_logging/enable_file_logging=true
 file_logging/log_path="user://logs/godot.log"
+
+[physics]
+
+common/physics_ticks_per_second=120
+common/max_physics_steps_per_frame=16

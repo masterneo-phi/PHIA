@@ -731,7 +731,7 @@ func _tick( delta:float ) -> void:
 		# while walking ate the release) is released here, so
 		# part of a note never rings on (2026-12-23 report).
 		if asp.playing and not asp.releasing and not asp.request_release \
-				and asp.using_timer > 2.5 and asp.channel_number >= 0 \
+				and asp.using_timer > 1.2 and asp.channel_number >= 0 \
 				and asp.channel_number < self.channel_status.size( ):
 			var ch:GodotMIDIPlayerChannelStatus = self.channel_status[asp.channel_number]
 			if not ch.note_on.has( asp.key_number ):
