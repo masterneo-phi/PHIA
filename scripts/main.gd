@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.8"
+const VERSION := "0.1.9"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -8824,7 +8824,7 @@ func _build_title_overlay() -> void:
 	logo.set_anchors_preset(Control.PRESET_FULL_RECT)
 	logo.offset_left = 80
 	logo.offset_right = -80
-	logo.offset_top = 40
+	logo.offset_top = 118
 	logo.offset_bottom = -120
 	logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_overlay.add_child(logo)
@@ -8850,7 +8850,14 @@ func _refresh_connection_chrome() -> void:
 		_title_overlay.visible = not show
 		if not show:
 			_title_overlay.move_to_front()
-	for node_v in [_menu_bar_panel, _log_panel, _chat_panel, _toolbar_panel,
+	# NeoPHI shows the menu (with tabs/area bar) even on the
+	# unconnected title screen, at startup and after disconnect;
+	# only the map-area floats hide.  Menu stays in front of the
+	# title so connection operations are reachable from it.
+	if _menu_bar_panel != null:
+		_menu_bar_panel.visible = true
+		_menu_bar_panel.move_to_front()
+	for node_v in [_log_panel, _chat_panel, _toolbar_panel,
 			_talk_button, _status_view, _compass_view]:
 		if node_v != null and is_instance_valid(node_v):
 			(node_v as CanvasItem).visible = show
@@ -12289,7 +12296,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.8")
+	check.call("version", VERSION == "0.1.9")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -12345,7 +12352,7 @@ func _run_test_v012() -> void:
 		"[Schedule1]\nTitle=T\nURL=https://example.invalid/chara_x.lzh\nexOption=chara_x\\\nDate=20261222\n").size() == 1)
 	check.call("unew zip twin", PhiaFeatures.unew_zip_twin(
 		"https://example.invalid/a.lzh").ends_with("a.zip"))
-	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.8", "0.1.7")
+	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.9", "0.1.8")
 		and not PhiaFeatures.version_is_newer("v0.1.5", "0.1.5"))
 	check.call("log html", PhiaFeatures.log_html("t", ["<x>"]).contains("&lt;x&gt;"))
 	check.call("log filter", PhiaFeatures.log_filter_patterns("desc\n/priv/\n").size() == 1)
@@ -12478,6 +12485,12 @@ func _run_test_v012() -> void:
 	var pallet_bg := pallet_btn.get_theme_stylebox("normal") as StyleBoxFlat
 	check.call("pallet button dark", pallet_bg != null and pallet_bg.bg_color.r < 0.3)
 	check.call("pallet button size", pallet_btn.custom_minimum_size.x >= 28.0)
+	_chrome_visible = false
+	_refresh_connection_chrome()
+	check.call("title keeps menu", _title_overlay.visible and _menu_bar_panel.visible
+		and _menu_bar_panel.get_index() > _title_overlay.get_index())
+	_chrome_visible = true
+	_refresh_connection_chrome()
 	_automap_size_px = 384
 	_layout_neophi_chrome()
 	check.call("automap frame size", _automap_panel != null and absf(_automap_panel.size.x - 384.0) < 2.0)
@@ -12520,7 +12533,7 @@ func _run_test_v012() -> void:
 	check.call("status panel", _status_view != null)
 	check.call("sound engine", _sound_engine != null)
 	_show_connect_dialog(-1)
-	_log_message("system", "PHIA v0.1.8 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	_log_message("system", "PHIA v0.1.9 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
 	if _shot_path != "":
 		await RenderingServer.frame_post_draw

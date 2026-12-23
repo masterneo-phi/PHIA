@@ -1,4 +1,4 @@
 class_name PhiVersion
 extends RefCounted
 
-const VERSION := "0.1.8"
+const VERSION := "0.1.9"
