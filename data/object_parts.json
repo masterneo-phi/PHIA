@@ -181,7 +181,24 @@
    "part": "basket"
   },
   "bm_gate": {
-   "part": "gate"
+   "part": "magic_circle",
+   "color": "#c23b3b"
+  },
+  "bm_gate:B": {
+   "part": "crystal",
+   "color": "#a83bb8"
+  },
+  "bm_gate:R": {
+   "part": "magic_circle",
+   "color": "#c23b3b"
+  },
+  "bm_gate:F": {
+   "part": "magic_circle",
+   "color": "#3ba85a"
+  },
+  "bm_gate:L": {
+   "part": "magic_circle",
+   "color": "#3b6ac2"
   },
   "bm_kazari": {
    "part": "banner"

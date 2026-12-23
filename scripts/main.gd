@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.9"
+const VERSION := "0.1.13"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -152,6 +152,7 @@ var _candidates_cache: Array = []
 var _mesh_cache: Dictionary = {}
 var _roof_sig := ""
 var _roof_built_origin := Vector2i.ZERO
+var _roof_color_cache: Dictionary = {}  # abs wall key -> palette index
 var _edge_sig := ""
 var _edge_built_origin := Vector2i.ZERO
 var _roof_panels_cache: Array = []
@@ -201,6 +202,8 @@ var _history: Array = []
 var _history_idx := -1
 var _log_lines: Array = []
 var _log_scroll := true
+var _pin_bottom_pending := false
+var _stick_log_bottom_until := 0.0
 var _log_time := true
 var _list_panel: PanelContainer
 var _list_box: VBoxContainer
@@ -579,6 +582,11 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if _pin_bottom_pending:
+		_pin_bottom_pending = false
+		_pin_log_bottom()
+	elif _log_scroll and _time < _stick_log_bottom_until:
+		_pin_log_bottom()
 	_time += delta
 	# NeoPHI countermeasures: 30fps while active, 15fps idle.
 	# Background tabs only poll their sockets (below); board,
@@ -1256,12 +1264,14 @@ func _rebuild_log_view(keep_ratio: bool = true) -> void:
 	for entry_v in _log_entries:
 		_log_label.append_text(_log_entry_bbcode(entry_v) + "
 ")
-	_log_label.scroll_following = false
+	_log_label.scroll_following = _log_scroll
 	if bar != null:
 		if at_bottom and _log_scroll:
-			bar.value = bar.max_value
+			_pin_bottom_pending = true
+			_stick_log_bottom_until = _time + 1.5
 		elif keep_ratio:
-			bar.value = bar.min_value + ratio * maxf(0.0, bar.max_value - bar.page - bar.min_value)
+			var saved_ratio := ratio
+			call_deferred("_restore_log_ratio", saved_ratio)
 
 
 func _log_message(channel: String, plain: String, raw: String = "") -> void:
@@ -1298,12 +1308,12 @@ func _log_message(channel: String, plain: String, raw: String = "") -> void:
 			var bar := _log_label.get_v_scroll_bar()
 			var was_bottom := true
 			if bar != null and bar.max_value > bar.page:
-				was_bottom = bar.value >= bar.max_value - bar.page - 2.0
-			_log_label.scroll_following = false
+				was_bottom = bar.value >= bar.max_value - bar.page - 36.0
+			_log_label.scroll_following = _log_scroll
 			_log_label.append_text(_log_entry_bbcode(entry) + "
 ")
-			if was_bottom and _log_scroll and bar != null:
-				bar.value = bar.max_value
+			if was_bottom and _log_scroll:
+				_pin_bottom_pending = true
 		print("PHIA log: ", String(entry["display"]))
 		if _log_autosave:
 			_autosave_log_entry(entry)
@@ -3616,6 +3626,33 @@ func _roof_rectangles(b: Dictionary) -> Array:
 	return rects
 
 
+func _roof_color_index(b: Dictionary) -> int:
+	# Stable per building: keyed by absolute wall cells, never by
+	# detection order (which changes as the board window moves and
+	# made roof colours change every step).  A building seen before
+	# keeps its colour through overlap; a new one hashes its
+	# absolute wall centroid.
+	var walls: Dictionary = b.get("walls", {})
+	for idx in walls:
+		var ak := "%d,%d" % [_origin.x + int(idx) % _map_w,
+			_origin.y + int(idx) / _map_w]
+		if _roof_color_cache.has(ak):
+			var ci := int(_roof_color_cache[ak])
+			for idx2 in walls:
+				_roof_color_cache["%d,%d" % [_origin.x + int(idx2) % _map_w,
+					_origin.y + int(idx2) / _map_w]] = ci
+			return ci
+	var cx := _origin.x + int(b.get("min_x", 0))
+	var cy := _origin.y + int(b.get("min_y", 0))
+	var ci2 := absi(cx * 73856093 ^ cy * 19349663) % 4
+	if _roof_color_cache.size() > 20000:
+		_roof_color_cache.clear()
+	for idx in walls:
+		_roof_color_cache["%d,%d" % [_origin.x + int(idx) % _map_w,
+			_origin.y + int(idx) / _map_w]] = ci2
+	return ci2
+
+
 func _build_roofs() -> void:
 	# One roof per inferred building, split into slope / gable panels
 	# so entry fade and dollhouse cutaway can address each face.
@@ -3634,7 +3671,7 @@ func _build_roofs() -> void:
 		add_child(root)
 		b["roof_root"] = root
 		var wall_h := float(b["wall_h"])
-		var col: Color = roof_colors[int(b["id"]) % roof_colors.size()]
+		var col: Color = roof_colors[_roof_color_index(b) % roof_colors.size()]
 		if String(b["roof_color"]) != "":
 			col = Color.html(String(b["roof_color"]))
 		var largest: Dictionary = rects[0]
@@ -9012,9 +9049,19 @@ func _apply_float_fonts() -> void:
 
 
 func _pin_log_bottom() -> void:
+	if _log_label == null or not is_instance_valid(_log_label):
+		return
 	var bar := _log_label.get_v_scroll_bar()
 	if bar != null:
 		bar.value = bar.max_value
+
+
+func _restore_log_ratio(ratio: float) -> void:
+	if _log_label == null or not is_instance_valid(_log_label):
+		return
+	var bar := _log_label.get_v_scroll_bar()
+	if bar != null:
+		bar.value = bar.min_value + ratio * maxf(0.0, bar.max_value - bar.page - bar.min_value)
 
 
 func _on_float_band_input(event: InputEvent, panel: PanelContainer) -> void:
@@ -9382,6 +9429,15 @@ func _update_master_magic_visibility() -> void:
 		_master_menu_button.visible = _master_always or _current_exp == 99999999
 
 
+func _set_popup_icon(popup: PopupMenu, idx: int, action: String) -> void:
+	# Every menu item gets an icon: skin Buttons first, else the
+	# PHIA generated fallback (assets/icons), else NoImage.
+	var icon: Variant = _button_icon_sized(action, maxi(24, _menu_font_size))
+	if icon != null:
+		popup.set_item_icon(idx, icon)
+		popup.set_item_icon_max_width(idx, maxi(24, _menu_font_size))
+
+
 func _build_character_menu(bar: HBoxContainer) -> void:
 	var button := MenuButton.new()
 	button.text = "キャラクター"
@@ -9416,6 +9472,7 @@ func _rebuild_character_menu() -> void:
 	if _character_menu_entries.is_empty():
 		_character_menu_popup.add_item("（登録済みキャラクターはありません）", 4)
 		_character_menu_popup.set_item_disabled(_character_menu_popup.get_item_index(4), true)
+		_set_popup_icon(_character_menu_popup, _character_menu_popup.get_item_index(4), "CharaEntry")
 	else:
 		for i in _character_menu_entries.size():
 			_character_menu_popup.add_item(String((_character_menu_entries[i] as Dictionary).get("name", "キャラ")), 100 + i)
@@ -9483,6 +9540,8 @@ func _build_master_magic_menu(bar: HBoxContainer) -> void:
 			_master_items[_master_next_id] = item
 			sub.add_item(String(item.get("caption", "")), _master_next_id)
 			sub.set_item_tooltip(sub.get_item_index(_master_next_id), String(item.get("hint", "")))
+			_set_popup_icon(sub, sub.get_item_index(_master_next_id),
+				String(cat_icons.get(String(menu.get("caption", "")), "MasterMagic")))
 			_master_next_id += 1
 		sub.id_pressed.connect(_on_master_magic_id)
 		popup.add_child(sub)
@@ -10194,6 +10253,10 @@ func _do_action(action: String) -> void:
 			_save_screenshot()
 		"scroll-toggle":
 			_log_scroll = not _log_scroll
+			if _log_label != null:
+				_log_label.scroll_following = _log_scroll
+				if _log_scroll:
+					_pin_bottom_pending = true
 			_save_config()
 		"automap-toggle":
 			_automap_enabled = not _automap_enabled
@@ -10547,6 +10610,8 @@ func _show_log_copy_popup() -> void:
 			popup.add_separator()
 		else:
 			popup.add_item(items[i], i)
+			_set_popup_icon(popup, popup.get_item_index(i),
+				"Talk" if i == 7 else "LogCopy")
 	popup.id_pressed.connect(func(id: int) -> void:
 		var text := _log_copy_text(id)
 		if id in [0, 1, 2, 3, 4]:
@@ -10625,13 +10690,19 @@ func _show_tag_popup() -> void:
 	var items := PhiaFeatures.tag_items()
 	for i in items.size():
 		popup.add_item(String((items[i] as Array)[0]), i)
+		_set_popup_icon(popup, popup.get_item_index(i), "TagInsert")
 	popup.add_separator()
 	popup.add_item("切り取り", 1000)
+	_set_popup_icon(popup, popup.get_item_index(1000), "EditCut")
 	popup.add_item("コピー", 1001)
+	_set_popup_icon(popup, popup.get_item_index(1001), "EditCopy")
 	popup.add_item("貼り付け", 1002)
+	_set_popup_icon(popup, popup.get_item_index(1002), "EditPaste")
 	popup.add_item("すべて選択", 1003)
+	_set_popup_icon(popup, popup.get_item_index(1003), "EditSelectAll")
 	popup.add_separator()
 	popup.add_item("履歴をクリア", 1004)
+	_set_popup_icon(popup, popup.get_item_index(1004), "EditClearHistory")
 	popup.id_pressed.connect(func(id: int) -> void:
 		if id < 1000:
 			var item: Array = items[id]
@@ -11727,29 +11798,86 @@ func _show_bubble(speaker: String, body: String) -> void:
 		var old: Dictionary = _bubbles[speaker]
 		if is_instance_valid(old.get("node")):
 			(old["node"] as Node).queue_free()
-	var label := Label3D.new()
+	# NeoPHI bubble: white rounded box, black border, tail to the
+	# head, black text.  Drawn in screen space over the 3D view.
+	var holder := Control.new()
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tail := Polygon2D.new()
+	tail.color = Color.WHITE
+	holder.add_child(tail)
+	var tail_line := Line2D.new()
+	tail_line.default_color = Color.BLACK
+	tail_line.width = 2.0
+	tail_line.closed = false
+	holder.add_child(tail_line)
+	var panel := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color.WHITE
+	sb.border_color = Color.BLACK
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(12)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	panel.add_theme_stylebox_override("panel", sb)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var label := Label.new()
 	label.text = body
-	label.position = Vector3(0, 1.95, 0)
-	label.font_size = 44
-	label.pixel_size = 0.0055
-	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.no_depth_test = true
-	label.modulate = Color(0.08, 0.10, 0.16)
-	label.outline_size = 14
-	label.outline_modulate = Color(1, 1, 1, 0.95)
+	label.add_theme_color_override("font_color", Color.BLACK)
+	label.add_theme_font_size_override("font_size", 18)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	label.width = 420.0
-	root.add_child(label)
-	_bubbles[speaker] = {"node": label, "until": _time + 4.0}
+	label.custom_minimum_size = Vector2(minf(320.0, 18.0 + body.length() * 18.0), 0)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(label)
+	holder.add_child(panel)
+	_ui_layer.add_child(holder)
+	_bubbles[speaker] = {"node": holder, "panel": panel, "tail": tail,
+		"tail_line": tail_line, "root": root, "until": _time + 4.0}
+	_update_bubbles()
 
 
 func _update_bubbles() -> void:
 	for speaker in _bubbles.keys():
 		var entry: Dictionary = _bubbles[speaker]
-		if _time > float(entry.get("until", 0.0)):
-			if is_instance_valid(entry.get("node")):
-				(entry["node"] as Node).queue_free()
+		var holder: Control = entry.get("node")
+		var root: Node3D = entry.get("root")
+		if _time > float(entry.get("until", 0.0)) or holder == null \
+				or not is_instance_valid(holder) or root == null \
+				or not is_instance_valid(root):
+			if holder != null and is_instance_valid(holder):
+				holder.queue_free()
 			_bubbles.erase(speaker)
+			continue
+		if _camera == null:
+			holder.visible = false
+			continue
+		var head := root.global_position + Vector3(0, 1.85, 0)
+		if _camera.is_position_behind(head):
+			holder.visible = false
+			continue
+		holder.visible = true
+		var sp := _camera.unproject_position(head)
+		var panel: PanelContainer = entry["panel"]
+		var sz := panel.get_combined_minimum_size()
+		panel.size = sz
+		var view := get_viewport().get_visible_rect().size
+		var x0 := clampf(sp.x - sz.x * 0.5, 4.0, maxf(4.0, view.x - sz.x - 4.0))
+		var y1 := sp.y - 14.0
+		var y0 := y1 - sz.y
+		if y0 < 76.0:
+			y0 = 76.0
+			y1 = y0 + sz.y
+		panel.position = Vector2(x0, y0)
+		var tail: Polygon2D = entry["tail"]
+		var base_x := clampf(sp.x, x0 + 14.0, x0 + sz.x - 14.0)
+		tail.polygon = PackedVector2Array([
+			Vector2(base_x - 9.0, y1 - 2.0), Vector2(base_x + 9.0, y1 - 2.0),
+			Vector2(sp.x, sp.y - 2.0)])
+		var tl: Line2D = entry["tail_line"]
+		tl.points = PackedVector2Array([
+			Vector2(base_x - 9.0, y1 - 2.0), Vector2(sp.x, sp.y - 2.0),
+			Vector2(base_x + 9.0, y1 - 2.0)])
 
 
 # ------------------------------------------------------------ BGM / sound
@@ -12296,7 +12424,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.9")
+	check.call("version", VERSION == "0.1.13")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -12352,7 +12480,7 @@ func _run_test_v012() -> void:
 		"[Schedule1]\nTitle=T\nURL=https://example.invalid/chara_x.lzh\nexOption=chara_x\\\nDate=20261222\n").size() == 1)
 	check.call("unew zip twin", PhiaFeatures.unew_zip_twin(
 		"https://example.invalid/a.lzh").ends_with("a.zip"))
-	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.9", "0.1.8")
+	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.13", "0.1.9")
 		and not PhiaFeatures.version_is_newer("v0.1.5", "0.1.5"))
 	check.call("log html", PhiaFeatures.log_html("t", ["<x>"]).contains("&lt;x&gt;"))
 	check.call("log filter", PhiaFeatures.log_filter_patterns("desc\n/priv/\n").size() == 1)
@@ -12427,7 +12555,28 @@ func _run_test_v012() -> void:
 	_feed_v012_server_line("done", "done")
 	check.call("appraisal capture", _appr_item.appraisal_entries().size() >= 1)
 	_feed_v012_server_line("Guest > hello", "Guest > hello")
-	check.call("speech bubble", _bubbles.has("Guest"))
+	var rb := {"walls": {5: true, 6: true}, "min_x": 5, "min_y": 0}
+	var rc1 := _roof_color_index(rb)
+	_origin += Vector2i(1, 0)
+	var rb2 := {"walls": {4: true, 5: true}, "min_x": 4, "min_y": 0}
+	var rc2 := _roof_color_index(rb2)
+	_origin -= Vector2i(1, 0)
+	check.call("gate is magic circle", String((_object_table.get("entries", {}) as Dictionary).get("bm_gate", {}).get("part", "")) == "magic_circle")
+	check.call("roof color stable %d=%d" % [rc1, rc2], rc1 == rc2)
+	check.call("speech bubble", _bubbles.has("Guest")
+		and (_bubbles["Guest"]["panel"] as PanelContainer).visible)
+	# Log follow: stop OFF keeps scroll_following and pins next frame.
+	_log_scroll = true
+	_log_label.scroll_following = true
+	for i in 40:
+		_log_message("log", "scroll test %d" % i)
+	check.call("log follow pending p=%s f=%s s=%s" % [_pin_bottom_pending, _log_label.scroll_following, _log_scroll], _log_label.scroll_following)
+	_process(0.016)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var lbar := _log_label.get_v_scroll_bar()
+	check.call("log scrolled to bottom %s/%s" % [lbar.value, lbar.max_value - lbar.page],
+		lbar.value >= lbar.max_value - lbar.page - 2.0)
 	# MIDI playback with bundled SF2 (tiny generated SMF).
 	var midi_bytes := PackedByteArray([
 		0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0,
@@ -12487,6 +12636,13 @@ func _run_test_v012() -> void:
 	check.call("pallet button size", pallet_btn.custom_minimum_size.x >= 28.0)
 	_chrome_visible = false
 	_refresh_connection_chrome()
+	var missing_icons: Array = []
+	for popup_v in _menu_popups:
+		var pp := popup_v as PopupMenu
+		for i in pp.item_count:
+			if not pp.is_item_separator(i) and pp.get_item_icon(i) == null:
+				missing_icons.append(pp.get_item_text(i))
+	check.call("all menu items have icons " + str(missing_icons), missing_icons.is_empty())
 	check.call("title keeps menu", _title_overlay.visible and _menu_bar_panel.visible
 		and _menu_bar_panel.get_index() > _title_overlay.get_index())
 	_chrome_visible = true
@@ -12533,7 +12689,7 @@ func _run_test_v012() -> void:
 	check.call("status panel", _status_view != null)
 	check.call("sound engine", _sound_engine != null)
 	_show_connect_dialog(-1)
-	_log_message("system", "PHIA v0.1.9 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	_log_message("system", "PHIA v0.1.13 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
 	if _shot_path != "":
 		await RenderingServer.frame_post_draw

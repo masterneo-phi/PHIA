@@ -73,6 +73,22 @@ ICONS = {
     "Paths": ("路", "#3a4a6b"), "OpenConfigFolder": ("庫", "#3a4a6b"),
     "PaletteSearch": ("索", "#3a4a6b"), "CheckUpdate": ("更", "#2e6b46"),
     "VersionInfo": ("情", "#3a4a6b"),
+    "MapSizeSetting": ("寸", "#2e6b46"), "DisplaySizeSetting": ("字", "#3a4a6b"),
+    "ChipViewer": ("片", "#2e5a6b"), "M7x7": ("小", "#2e6b46"),
+    "MTurn": ("回", "#2e6b46"), "MSolid": ("固", "#2e6b46"),
+    "SmoothScroll": ("滑", "#2e6b46"), "UiStyleFloat": ("浮", "#3a4a6b"),
+    "MapAlignCenter": ("中", "#2e6b46"), "MapAlignLeft": ("左", "#2e6b46"),
+    "MapAlignRight": ("右", "#2e6b46"),
+    "CreateCharacter": ("新", "#2e6b46"), "ImportCharacter": ("入", "#3a4a6b"),
+    "CharaEntry": ("人", "#2e5a6b"), "NextTab": ("次", "#3a4a6b"),
+    "PrevTab": ("前", "#3a4a6b"),
+    "MMMove": ("移", "#7a3030"), "MMWorldStop": ("停", "#7a3030"),
+    "MMCreate": ("創", "#7a3030"), "MMOperate": ("操", "#7a3030"),
+    "MMNormal": ("普", "#7a3030"),
+    "LogCopy": ("写", "#3a4a6b"), "TagInsert": ("札", "#3a4a6b"),
+    "EditCut": ("切", "#555555"), "EditCopy": ("写", "#555555"),
+    "EditPaste": ("貼", "#555555"), "EditSelectAll": ("選", "#555555"),
+    "EditClearHistory": ("掃", "#555555"),
 }
 for i in range(1, 8):
     ICONS["Cast%d" % i] = (str(i), "#4a2e6b")
