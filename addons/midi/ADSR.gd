@@ -196,17 +196,17 @@ func _update_adsr( delta:float ) -> void:
 
 	self._update_volume( )
 
-	if self.hold:
-		pass
-	else:
-		if self.request_release and not self.releasing:
-			self.request_release_second -= delta
-			# PHIA: 発音待ちの間にリリースが発火してタイマーが
-			# 0へ戻ると、無音ゲートが早く開いてしまう。
-			if self.request_release_second <= 0.0 and self.timer >= 0.0:
-				self.releasing = true
-				self.current_volume_db = self.release_state[0].volume_db
-				self.timer = 0.0
+	if self.request_release and not self.releasing:
+		# PHIA: release countdown always runs, even under the hold
+		# pedal.  Pausing it while held made the note ring on for
+		# the whole remaining delay after pedal-up (stuck note,
+		# 2026-12-23 video: one pitch sustained ~2.7s).
+		self.request_release_second -= delta
+		if self.request_release_second <= 0.0 and self.timer >= 0.0 \
+				and not self.hold:
+			self.releasing = true
+			self.current_volume_db = self.release_state[0].volume_db
+			self.timer = 0.0
 
 ## 音量を更新
 func _update_volume( ) -> void:

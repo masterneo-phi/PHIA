@@ -700,7 +700,14 @@ func _stop_all_notes( keep_future:bool = false ) -> void:
 ## @param	delta
 var _last_process_usec:int = 0
 
-func _process( delta:float ) -> void:
+func _physics_process( delta:float ) -> void:
+	# PHIA: BGM dispatch/envelope on the physics tick (120/s),
+	# not the render frame.  At the 30/15fps render cap, note
+	# dispatch and release were quantised to 33-66ms and the
+	# tempo wobbled while walking (2026-12-23 report).
+	self._tick( delta )
+
+func _tick( delta:float ) -> void:
 	# PHIA: advance musical time by the wall clock, not the frame
 	# delta.  Engine delta is capped/smoothed, so a long 3D frame
 	# stretched the tempo (notes dispatched late, then bunched).
@@ -724,7 +731,7 @@ func _process( delta:float ) -> void:
 		# while walking ate the release) is released here, so
 		# part of a note never rings on (2026-12-23 report).
 		if asp.playing and not asp.releasing and not asp.request_release \
-				and asp.using_timer > 6.0 and asp.channel_number >= 0 \
+				and asp.using_timer > 2.5 and asp.channel_number >= 0 \
 				and asp.channel_number < self.channel_status.size( ):
 			var ch:GodotMIDIPlayerChannelStatus = self.channel_status[asp.channel_number]
 			if not ch.note_on.has( asp.key_number ):
