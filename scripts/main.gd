@@ -353,6 +353,8 @@ var _status_values: Dictionary = {}
 var _layout_v := 0
 var _compass_panel: PanelContainer
 var _compass_view: Control
+var _cursor_cache: Dictionary = {}
+var _cursor_now := ""
 var _title_overlay: Control
 var _title_logo: TextureRect
 var _explicit_map := false
@@ -415,6 +417,7 @@ var _unew_pending: Dictionary = {}
 var _generic_panel: PanelContainer
 var _generic_box: VBoxContainer
 var _generic_title: Label
+var _generic_band: PanelContainer
 var _ask_dialog: ConfirmationDialog
 var _ask_edit: LineEdit
 var _ask_edit2: LineEdit
@@ -692,6 +695,7 @@ func _process(delta: float) -> void:
 	var want_fps := 30 if (_online or _connecting) else 15
 	if Engine.max_fps != want_fps:
 		Engine.max_fps = want_fps
+	_refresh_mouse_cursor()
 	if absf(_yaw - float(get_meta("compass_yaw", 9999.0))) > 0.05:
 		set_meta("compass_yaw", _yaw)
 		_update_compass()
@@ -1018,12 +1022,14 @@ func _dialog_title(parent: Container, text: String,
 		panel: Control = null) -> void:
 	var lab := Label.new()
 	lab.text = text
-	lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lab.add_theme_font_size_override("font_size", 20)
-	lab.add_theme_color_override("font_color", Color(0.95, 0.9, 0.75))
-	parent.add_child(lab)
+	lab.add_theme_color_override("font_color", Color.WHITE)
+	# NeoPHI blue title band on every dialog (2026-12-23 report:
+	# many menus had no blue band).
+	var band := UiStyle.title_band(lab)
+	parent.add_child(band)
 	if panel != null:
-		_make_title_draggable(lab, panel)
+		_make_title_draggable(band, panel)
 
 
 func _make_title_draggable(handle: Control, panel: Control) -> void:
@@ -2559,6 +2565,17 @@ func _joint_lines(p: Vector3, x: int, y: int, col: Color) -> void:
 		var vx: float = clampf(stagger + off, -0.48, 0.48)
 		_no_fade(_box(self, p + Vector3(vx, 0.006, 0), Vector3(0.018, 0.012, 1.0), soft))
 
+func _preview_marker(p: Vector3, color: Color) -> void:
+	# Chip-confirmation only: translucent outline volume for
+	# chips that are indistinguishable / invisible in game
+	# (barrier, storehouse, unknown), so all 32 kinds are
+	# visible in the confirmation window.  Never in game.
+	var box := _box(self, p + Vector3(0, 0.45, 0),
+		Vector3(0.86, 0.9, 0.86), color)
+	box.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	box.set_meta("no_fade", true)
+
+
 func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 	# Render exactly like the space terrain of this mapset.
 	# Barriers (.. / !! / a / ** antimagic) are blank in 2D and
@@ -2743,23 +2760,36 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 						0.04 if d.y != 0 else 0.80), groove))
 		"lava":
 			_lava_cell(p, x, y)
+		"magic_circle":
+			# Chip 18: glowing magic circle flat on plaza stone.
+			_ground_tile(p, _vary(_pal_ground(Color(0.48, 0.46, 0.44)), x, y, 0.05))
+			var holder := Node3D.new()
+			holder.position = p
+			add_child(holder)
+			_obj_magic_circle(holder, Color(0.55, 0.75, 1.0))
 		"circle", "circle_locked":
 			_ground_tile(p, _vary(_pal_ground(Color(0.48, 0.46, 0.44)), x, y, 0.05))
 			_circle_cell(p, x, y, part == "circle_locked")
 		"storehouse":
 			_space_ground_cell(p, x, y)
+			if bool(get_meta("chip_preview", false)):
+				_preview_marker(p, Color(0.85, 0.65, 0.25, 0.45))
 		"mist":
 			_ground_tile(p, _vary(_pal_ground(Color(0.45, 0.47, 0.50)), x, y, 0.05))
 			_mist_cell(p, x, y)
 		"barrier_monster", "barrier_intelligent", "barrier_astral", \
 				"antimagic":
 			_space_ground_cell(p, x, y)
+			if bool(get_meta("chip_preview", false)):
+				_preview_marker(p, Color(0.55, 0.75, 1.0, 0.40))
 		"invisible":
 			# Unknown / '?' cells: never a dark void hole in the
 			# floor (2026-12-23 live report: navy patches read as
 			# floor missing under transparency).  Draw the space
 			# ground of this mapset, like barriers/storehouse.
 			_space_ground_cell(p, x, y)
+			if bool(get_meta("chip_preview", false)):
+				_preview_marker(p, Color(0.9, 0.9, 0.95, 0.35))
 		_:
 			_ground_tile(p, Color(0.5, 0.5, 0.5))
 	# Cheap AO: a soft dark strip where open ground meets a wall,
@@ -7080,10 +7110,14 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	for i in w * h:
 		var cell: Dictionary = cells[i]
 		var byte := int(cell.get("chip", 0x20))
-		chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 0)))
-		stairs_dirs.append("up" if byte == 0x3E else ("down" if byte == 0x3C else ""))
-		heights.append(int(cell.get("height", 0)))
 		var attr := int(cell.get("attr", 0))
+		# Transfer gate (T_TGATE) arrives as the pair "><":
+		# chip 18, the magic circle.  Reading only the first
+		# byte made it stairs-up (2026-12-23 live report).
+		var is_gate_pair := byte == 0x3E and attr == 0x3C
+		chip_ids.append(32 if is_gate_pair else int(_BYTE_TO_CHIP_ID.get(byte, 0)))
+		stairs_dirs.append("" if is_gate_pair else ("up" if byte == 0x3E else ("down" if byte == 0x3C else "")))
+		heights.append(int(cell.get("height", 0)))
 		# attr lower 2 bits select the mapset slot (#mapset-define),
 		# exactly as NeoPHI picks the chip sheet per cell.
 		var slot := attr & 0x03
@@ -7933,6 +7967,7 @@ func _build_eagle_preview(event: Dictionary) -> Dictionary:
 	var built: Array = []
 	for i in range(before_children, get_child_count()):
 		built.append(get_child(i))
+	set_meta("chip_preview", false)
 	for node_v in built:
 		var node: Node = node_v
 		remove_child(node)
@@ -8908,8 +8943,8 @@ func _panel_title(vb: Container, text: String) -> void:
 	var lab := Label.new()
 	lab.text = text
 	lab.add_theme_font_size_override("font_size", 19)
-	lab.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
-	vb.add_child(lab)
+	lab.add_theme_color_override("font_color", Color.WHITE)
+	vb.add_child(UiStyle.title_band(lab))
 
 
 func _build_feature_panels() -> void:
@@ -8921,8 +8956,8 @@ func _build_feature_panels() -> void:
 	_list_header = Label.new()
 	_list_header.text = "リスト"
 	_list_header.add_theme_font_size_override("font_size", 19)
-	_list_header.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
-	lvb.add_child(_list_header)
+	_list_header.add_theme_color_override("font_color", Color.WHITE)
+	lvb.add_child(UiStyle.title_band(_list_header))
 	_list_box = ItemList.new()
 	_list_box.select_mode = ItemList.SELECT_SINGLE
 	_list_box.allow_reselect = true
@@ -9055,6 +9090,93 @@ func _update_compass() -> void:
 		_compass_view.visible = (_online or _connecting or _explicit_map) and _map_w_now > 0
 	if _compass_label != null:
 		_compass_label.visible = false
+
+
+func _cursor_texture(cursor_name: String) -> Variant:
+	# Skin Cursor/<name>.cur (white direction pointer, NeoPHI
+	# form).  Bundled Skins/Mine/Cursor/*.cur; user skin first
+	# via the asset bases.  Falls back to a drawn white arrow.
+	if _cursor_cache.has(cursor_name):
+		return _cursor_cache[cursor_name]
+	var result: Variant = null
+	for base_v in _asset_bases():
+		var base := String(base_v).trim_suffix("/")
+		for rel in ["Skins/Mine/Cursor/" + cursor_name + ".cur",
+				"Cursor/" + cursor_name + ".cur"]:
+			var path: String = base + "/" + String(rel)
+			if FileAccess.file_exists(path):
+				var decoded := SkinFiles.decode_cur(
+					FileAccess.get_file_as_bytes(path))
+				if not decoded.is_empty():
+					result = {"texture": ImageTexture.create_from_image(decoded["image"]),
+						"hotspot": decoded["hotspot"]}
+					break
+		if result != null:
+			break
+	if result == null:
+		result = _fallback_cursor(cursor_name)
+	_cursor_cache[cursor_name] = result
+	return result
+
+
+func _fallback_cursor(cursor_name: String) -> Dictionary:
+	# White arrow with black outline, pointing the named way.
+	var dirs := {"MouseUp": Vector2(0, -1), "MouseDown": Vector2(0, 1),
+		"MouseLeft": Vector2(-1, 0), "MouseRight": Vector2(1, 0),
+		"MouseUpLeft": Vector2(-1, -1), "MouseUpRight": Vector2(1, -1),
+		"MouseDownLeft": Vector2(-1, 1), "MouseDownRight": Vector2(1, 1)}
+	var d: Vector2 = (dirs.get(cursor_name, Vector2(0, -1)) as Vector2).normalized()
+	var side := Vector2(-d.y, d.x)
+	var img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	for y in 32:
+		for x in 32:
+			var rel := Vector2(x - 16, y - 16)
+			var along := rel.dot(d)
+			var across := absf(rel.dot(side))
+			var half_w := clampf((14.0 - along) * 0.55, 0.0, 11.0)
+			if along > -13.0 and along < 14.0 and across <= half_w:
+				img.set_pixel(x, y, Color.WHITE if across <= half_w - 2.0 else Color.BLACK)
+	return {"texture": ImageTexture.create_from_image(img),
+		"hotspot": Vector2i(16, 16)}
+
+
+func _refresh_mouse_cursor() -> void:
+	# White direction pointer over the map within mouse-move
+	# range (self +-3 cells, NeoPHI), pointing the screen way
+	# the click would move; default arrow elsewhere / over UI.
+	var want := ""
+	if _online and _camera != null and _player_cell.x >= 0 \
+			and get_viewport().gui_get_hovered_control() == null:
+		var pos := get_viewport().get_mouse_position()
+		var from := _camera.project_ray_origin(pos)
+		var dir := _camera.project_ray_normal(pos)
+		if absf(dir.y) > 0.001:
+			var t := -from.y / dir.y
+			if t >= 0.0:
+				var hit := from + dir * t
+				var cell := Vector2i(
+					int(round(hit.x + float(_map_w - 1) / 2.0)),
+					int(round(hit.z + float(_map_h - 1) / 2.0)))
+				var dx := cell.x - _player_cell.x
+				var dy := cell.y - _player_cell.y
+				if maxi(absi(dx), absi(dy)) <= 3 and (dx != 0 or dy != 0):
+					var player_screen := _camera.unproject_position(
+						_cell_pos(_player_cell.x, _player_cell.y))
+					var v := pos - player_screen
+					var names := ["MouseRight", "MouseDownRight", "MouseDown",
+						"MouseDownLeft", "MouseLeft", "MouseUpLeft",
+						"MouseUp", "MouseUpRight"]
+					var idx := int(round(fposmod(atan2(v.y, v.x), TAU) / (PI / 4.0))) % 8
+					want = names[idx]
+	if want == _cursor_now:
+		return
+	_cursor_now = want
+	if want.is_empty():
+		Input.set_custom_mouse_cursor(null)
+	else:
+		var cursor: Variant = _cursor_texture(want)
+		Input.set_custom_mouse_cursor(cursor["texture"],
+			Input.CURSOR_ARROW, cursor["hotspot"])
 
 
 func _mouse_move_to(screen_pos: Vector2) -> void:
@@ -11766,13 +11888,14 @@ func _build_generic_panel() -> void:
 	_generic_title = Label.new()
 	_generic_title.add_theme_font_size_override("font_size", 20)
 	_generic_title.add_theme_color_override("font_color", Color.WHITE)
-	_generic_box.add_child(_generic_title)
-	_make_title_draggable(_generic_title, _generic_panel)
+	_generic_band = UiStyle.title_band(_generic_title)
+	_generic_box.add_child(_generic_band)
+	_make_title_draggable(_generic_band, _generic_panel)
 
 
 func _show_generic(title: String) -> void:
 	for child in _generic_box.get_children():
-		if child != _generic_title:
+		if child != _generic_band:
 			_generic_box.remove_child(child)
 			child.free()
 	_generic_title.text = title
@@ -14442,6 +14565,19 @@ func _build_chip_preview(sheet: String) -> Dictionary:
 	}
 	var mapping := _load_json("res://data/chip_parts.json")
 	_setup_board(sample, mapping)
+	# Every one of the 32 sheet chips shows the 3D part that
+	# mimics that original chip, by sheet index directly (not
+	# only chips reachable from a server byte; decorative and
+	# indistinguishable-in-game chips included, user 2026-12-23).
+	var table: Dictionary = (mapping.get("mapsets", {}) as Dictionary).get(
+		String(cls.get("mapset", "RealTown")), {})
+	set_meta("chip_preview", true)
+	for i in 32:
+		# Sheet 18 is the gate magic circle (pair "><", cid 32).
+		var entry: Dictionary = table.get("32" if i == 18 else str(i), {})
+		if not entry.is_empty():
+			_part_grid[i] = String(entry.get("part", _part_grid[i]))
+			_chip_opts_grid[i] = entry
 	var before_children := get_child_count()
 	for y in 2:
 		for x in 16:
@@ -14466,6 +14602,8 @@ func _build_chip_preview(sheet: String) -> Dictionary:
 		var x := i % 16
 		var y := i / 16
 		var text := str(i)
+		if i == 18:
+			text += " ><"
 		if String(labels[i]) != "":
 			text += " " + String(labels[i])
 		holder.add_child(_preview_label(text,
@@ -14583,7 +14721,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.37")
+	check.call("version", VERSION == "0.1.39")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
