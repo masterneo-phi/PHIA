@@ -41,6 +41,9 @@ var _graphics_dir := ""
 var _graphics_cli := false
 var _voxel_cache: Dictionary = {}
 var _walk_actors: Array = []      # {frames: [MeshInstance3D, MeshInstance3D], phase: float}
+var _zzz_frames: Array = []        # sleeping Zzz: [frame0, frame1] node pairs
+var _items_tex_cache: Texture2D = null
+var _items_tex_tried := false
 var _chip_opts_grid: Array = []   # chip mapping entry per cell
 var _buildings: Array = []        # inferred buildings (see _detect_buildings)
 var _cell_building: Array = []    # building index per cell, -1 = none
@@ -719,6 +722,24 @@ func _process(delta: float) -> void:
 		var on := int((_time + float(entry["phase"])) / 0.30) % 2 == 0
 		(frames[0] as Node3D).visible = on
 		(frames[1] as Node3D).visible = not on
+	if _online:
+		_update_zzz()
+
+
+func _update_zzz() -> void:
+	# NeoPHI sleeping icon: Items.bmp cells 14/15 alternate every
+	# 500ms (anim = int(now * 2) % 2 in map_view.gd).  Stops when
+	# disconnected because _process only calls this while online
+	# and the markers are cleared with the board.
+	var frame := int(_time * 2.0) % 2
+	for i in range(_zzz_frames.size() - 1, -1, -1):
+		var pair: Array = _zzz_frames[i]
+		if pair.size() < 2 or not is_instance_valid(pair[0]) \
+				or not is_instance_valid(pair[1]):
+			_zzz_frames.remove_at(i)
+			continue
+		(pair[0] as Node3D).visible = frame == 0
+		(pair[1] as Node3D).visible = frame == 1
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -6066,6 +6087,7 @@ func _clear_world() -> void:
 		(child as Node).free()
 	_water_nodes.clear()
 	_walk_actors.clear()
+	_zzz_frames.clear()
 	_actor_nodes.clear()
 	_player_root = null
 	_alpha_mats.clear()
@@ -7198,14 +7220,46 @@ func _actor_markers(entry: Dictionary, cn: int, status: int) -> void:
 			Color(0.45, 0.70, 1.0, 0.55))
 		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	elif status == 0x70:
-		var lab := Label3D.new()
-		lab.text = "Zzz"
-		lab.font_size = 48
-		lab.pixel_size = 0.005
-		lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		lab.no_depth_test = true
-		lab.position = Vector3(0.25, 0.25, 0)
-		holder.add_child(lab)
+		# Sleeping: NeoPHI draws Items.bmp cells 14/15 above the
+		# head (dx 0, dy -9), alternating every 500ms.  Use the
+		# real skin picture as two billboard quads; without the
+		# skin, alternate two Z labels at the same cadence.
+		var pair: Array = []
+		var tex := _items_texture()
+		for cell in [14, 15]:
+			var node: Node3D
+			if tex != null and tex.get_width() >= (cell + 1) * 32:
+				var atlas := AtlasTexture.new()
+				atlas.atlas = tex
+				atlas.region = Rect2(cell * 32, 0, 32, 32)
+				var mat := StandardMaterial3D.new()
+				mat.albedo_texture = atlas
+				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+				mat.no_depth_test = true
+				mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+				var quad := QuadMesh.new()
+				quad.size = Vector2(0.85, 0.85)
+				var mi := MeshInstance3D.new()
+				mi.mesh = quad
+				mi.material_override = mat
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				node = mi
+			else:
+				var lab := Label3D.new()
+				lab.text = "Z"
+				lab.font_size = 64
+				lab.pixel_size = 0.005
+				lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+				lab.no_depth_test = true
+				lab.outline_size = 8
+				node = lab
+			node.position = Vector3(0.18, 0.30, 0)
+			holder.add_child(node)
+			pair.append(node)
+		_zzz_frames.append(pair)
+		_update_zzz()
 
 
 func _combat_fx_from_log(text: String) -> void:
@@ -9490,7 +9544,7 @@ func _make_status_bar(color: Color, caption: String) -> Array:
 	return [bar, lab]
 
 
-func _skin_image_texture(file_name: String) -> Texture2D:
+func _skin_image_texture(file_name: String, teal_key: bool = false) -> Texture2D:
 	for root_v in _asset_bases():
 		var skins := _child_dir_ci(String(root_v), "Skins")
 		if skins == "":
@@ -9506,10 +9560,17 @@ func _skin_image_texture(file_name: String) -> Texture2D:
 			var images := _child_dir_ci(skin_dir, "Images") if skin_dir != "" else ""
 			var path := _child_file_ci(images, file_name) if images != "" else ""
 			if path != "":
-				var img := _load_bmp_image(path, false)
+				var img := _load_bmp_image(path, teal_key)
 				if img != null:
 					return ImageTexture.create_from_image(img)
 	return null
+
+
+func _items_texture() -> Texture2D:
+	if not _items_tex_tried:
+		_items_tex_tried = true
+		_items_tex_cache = _skin_image_texture("Items.bmp", true)
+	return _items_tex_cache
 
 
 func _build_status_compass() -> void:
@@ -13171,7 +13232,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.24")
+	check.call("version", VERSION == "0.1.25")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -13378,9 +13439,9 @@ func _run_test_v012() -> void:
 		and PhiVersion.about_text().contains("Godot "))
 	check.call("update check tag fallback",
 		PhiaFeatures.parse_latest_tag(
-			'[{"name":"v0.1.9"},{"name":"v0.1.25"},{"name":"test"}]')
-			== "v0.1.25"
-		and PhiaFeatures.version_is_newer("v0.1.25", VERSION)
+			'[{"name":"v0.1.9"},{"name":"v0.1.26"},{"name":"test"}]')
+			== "v0.1.26"
+		and PhiaFeatures.version_is_newer("v0.1.26", VERSION)
 		and not PhiaFeatures.version_is_newer("v" + VERSION, VERSION))
 	check.call("shortcut dialog NeoPHI contents",
 		sc_joined.contains("Alt+G") and sc_joined.contains("リスト")
@@ -13535,6 +13596,24 @@ func _run_test_v012() -> void:
 	var pet_node := _pet_node("bird")
 	check.call("pet inflated mesh", pet_node.get_child_count() >= 1 and pet_node.get_child(0) is MeshInstance3D)
 	pet_node.free()
+	var zzz_root := Node3D.new()
+	add_child(zzz_root)
+	var zzz_entry := {"root": zzz_root}
+	_actor_markers(zzz_entry, 0, 0x70)
+	var zzz_pair: Array = _zzz_frames[_zzz_frames.size() - 1] \
+		if not _zzz_frames.is_empty() else []
+	_time = 0.0
+	_update_zzz()
+	var zzz_first: bool = zzz_pair.size() == 2 \
+		and (zzz_pair[0] as Node3D).visible \
+		and not (zzz_pair[1] as Node3D).visible
+	_time = 0.6
+	_update_zzz()
+	check.call("sleeping zzz alternates", zzz_first \
+		and not (zzz_pair[0] as Node3D).visible \
+		and (zzz_pair[1] as Node3D).visible)
+	zzz_root.free()
+	_update_zzz()
 	check.call("status panel", _status_view != null)
 	check.call("sound engine", _sound_engine != null)
 	_show_connect_dialog(-1)
