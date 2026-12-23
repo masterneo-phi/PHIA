@@ -153,6 +153,7 @@ var _obj_holders: Dictionary = {}
 var _roof_nodes: Array = []
 var _edge_nodes: Array = []
 var _slab_nodes: Array = []
+var _slab_dims := Vector2i.ZERO
 var _fast_mode := false
 var _step_times: Array = []
 var _last_step_msec := 0
@@ -181,7 +182,7 @@ var _overlay_built_origin := Vector2i.ZERO
 var _sample_overlays: Array = []
 var _no_ui := false
 var _show_menu := false
-var _eagle_active := false
+var _eagle_window: PhiEagleWindow
 var _pets: Dictionary = {}        # owner name -> pet entry
 var _fx_nodes: Array = []         # {node, ttl}
 var _tod_anchor_msec := 0
@@ -477,6 +478,7 @@ var _mode_attack := false
 var _mode_magic := false
 var _dragged_panels: Dictionary = {}
 var _test_ui_shot := ""
+var _show_eagle := false
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
@@ -558,6 +560,8 @@ func _ready() -> void:
 			_show_chara = true
 		elif arg == "--show-sizes":
 			_show_sizes = true
+		elif arg == "--show-eagle":
+			_show_eagle = true
 		elif arg.begins_with("--test-ui-shot="):
 			_test_ui_shot = arg.trim_prefix("--test-ui-shot=")
 		elif arg.begins_with("--view="):
@@ -601,6 +605,21 @@ func _ready() -> void:
 		_show_chara_viewer()
 	if _show_sizes:
 		_show_display_size_setting()
+	if _show_eagle:
+		var ecells: Array = []
+		for y in 25:
+			for x in 25:
+				var byte := 0x20
+				if x == 0 or y == 0 or x == 24 or y == 24:
+					byte = 0x23
+				elif x >= 16 and x <= 20 and y >= 4 and y <= 8:
+					byte = 0x5F
+				elif (x * 7 + y * 13) % 29 == 0:
+					byte = 0x54
+				ecells.append({"chip": byte,
+					"attr": 0x58 if x == 12 and y == 12 else 0})
+		_apply_eagle({"w": 25, "h": 25, "cells": ecells,
+			"self": {"x": 12, "y": 12}})
 	var mapping := _load_json("res://data/chip_parts.json")
 	_build_town(sample, mapping)
 	if _test_fx:
@@ -852,11 +871,18 @@ func _build_environment(style: String = "") -> void:
 	sun.light_energy = 0.88
 	sun.shadow_blur = 1.6
 	sun.light_color = Color(1.0, 0.96, 0.88)
-	sun.shadow_enabled = _shadow_enabled and not _fast_mode
+	# Always keep shadow_enabled=true (see _apply_shadow): in the
+	# Compatibility renderer a shadow-enabled light is drawn
+	# brighter (sRGB light path), so toggling shadow_enabled off
+	# darkened the whole scene (measured ground ratio ~0.70).
+	# Shadow OFF is shadow_opacity=0 instead, which keeps the
+	# brightness identical to ON.
+	sun.shadow_enabled = true
 	_sun = sun
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 60.0
 	add_child(sun)
+	_apply_shadow()
 	# Soft fill from the opposite side so character sides facing away
 	# from the sun keep their hair / skin / clothing colours instead
 	# of collapsing to black.
@@ -1603,8 +1629,10 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	_setup_board(sample, mapping)
 	# Diorama base slab.
-	var slab_col := Color(0.16, 0.15, 0.17) if _map_style == "dungeon" else Color(0.48, 0.42, 0.34)
-	var rim_col := Color(0.22, 0.21, 0.24) if _map_style == "dungeon" else _pal_ground(Color(0.30, 0.52, 0.26))
+	# Board base is dark surroundings, never a green frame
+	# (repeated live reports, incl. 11x11 after Eagle Eye).
+	var slab_col := Color(0.03, 0.04, 0.07)
+	var rim_col := Color(0.04, 0.06, 0.11)
 	_box(self, Vector3(0, -0.48, 0), Vector3(_map_w + 1.2, 0.55, _map_h + 1.2), slab_col)
 	# Slab tops at -0.20 / -0.18, below the lowered water surface
 	# (-0.12), so the diorama base never covers water cells.
@@ -1863,6 +1891,9 @@ func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 	mat.uv1_triplanar = true
 	mat.uv1_scale = Vector3(0.95, 0.95, 0.95)
 	mat.roughness = 1.0
+	# Double-sided: the Eagle Eye top-down shot must not lose the
+	# ground to back-face culling.
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.set_meta("no_fade", true)
@@ -1941,7 +1972,7 @@ func _detect_buildings() -> void:
 				"id": id, "walls": cells, "interior": {},
 				"courtyard": {}, "atrium": {}, "balcony": {},
 				"rooftop": {}, "pocket_types": {},
-				"wall_nodes": {}, "wall_alpha": {},
+				"wall_nodes": {}, "wall_alpha": {}, "roofable": {},
 				"panels": [], "roof_root": null,
 			})
 	# Exterior flood from the border over non-wall cells.
@@ -2040,8 +2071,32 @@ func _detect_buildings() -> void:
 				key = "rooftop"
 			var pocket_id := _pocket_serial
 			_pocket_serial += 1
+			# Roofable pocket (2026-12-23 live report: roofs over
+			# streets / plaza): a street or plaza network enclosed
+			# by house walls and doors reads as a floor pocket, but
+			# it is outdoors.  Only a modest pocket with few door
+			# openings is a room that may carry a roof; a large or
+			# many-doored pocket, or a big pocket cut by the board
+			# edge, gets no roof.  Missing a roof is the lesser
+			# error than roofing the town square.
+			var door_n := 0
+			var edge_touch := false
+			for cidx2 in cells:
+				var px := int(cidx2) % _map_w
+				var py := int(cidx2) / _map_w
+				if px <= 0 or py <= 0 or px >= _map_w - 1 or py >= _map_h - 1:
+					edge_touch = true
+				for d3 in [[1, 0], [-1, 0], [0, 1], [0, -1]]:
+					if _part_at(px + d3[0], py + d3[1]) in ["door", "locked_door"]:
+						door_n += 1
+			var roofable := key in ["interior", "atrium", "rooftop"] \
+				and cells.size() <= 64 and door_n <= 3 \
+				and (not edge_touch or cells.size() <= 40)
 			for idx in cells:
 				(b[key] as Dictionary)[idx] = true
+				if roofable and (key != "atrium" \
+						or _part_at(int(idx) % _map_w, int(idx) / _map_w) in FLOOR_PARTS):
+					(b["roofable"] as Dictionary)[idx] = true
 				_cell_building[idx] = best
 				if key in ["interior", "atrium", "rooftop"]:
 					_cell_pocket[idx] = pocket_id
@@ -2078,17 +2133,22 @@ func _finish_building(b: Dictionary) -> void:
 	var eave_color := ""
 	var roof_specified := false
 	var no_roof := false
+	# Majority vote, never first-found: dictionary iteration order
+	# changes as the board window moves, and first-found made the
+	# roof colour / style flip while walking (2026-12-23 report).
+	var color_votes: Dictionary = {}
+	var style_votes: Dictionary = {}
+	var eave_votes: Dictionary = {}
 	for idx in b["walls"]:
 		var opts: Dictionary = _chip_opts_grid[idx]
 		stories = maxi(stories, int(opts.get("stories", 1)))
 		wall_h = maxf(wall_h, float(opts.get("wall_height", 0.0)))
 		roof_h = maxf(roof_h, float(opts.get("roof_height", 0.0)))
-		if roof_color == "":
-			roof_color = String(opts.get("roof_color", ""))
-		if roof_style == "":
-			roof_style = String(opts.get("roof_style", ""))
-		if eave_color == "":
-			eave_color = String(opts.get("eave_color", ""))
+		for pair in [[color_votes, "roof_color"], [style_votes, "roof_style"],
+				[eave_votes, "eave_color"]]:
+			var v := String(opts.get(pair[1], ""))
+			if v != "":
+				(pair[0] as Dictionary)[v] = int((pair[0] as Dictionary).get(v, 0)) + 1
 		# Explicit correspondence-table marking only; a roof_color or
 		# a storey count alone does not imply a roof.
 		if opts.get("roof", false) == true \
@@ -2098,6 +2158,22 @@ func _finish_building(b: Dictionary) -> void:
 		# never gets a roof in any mode (no glass roof).
 		if opts.get("no_roof", false) == true:
 			no_roof = true
+	for pair2 in [[color_votes, "roof_color"], [style_votes, "roof_style"],
+			[eave_votes, "eave_color"]]:
+		var best_v := ""
+		var best_c := -1
+		var vote_keys: Array = (pair2[0] as Dictionary).keys()
+		vote_keys.sort()
+		for vk in vote_keys:
+			if int((pair2[0] as Dictionary)[vk]) > best_c:
+				best_c = int((pair2[0] as Dictionary)[vk])
+				best_v = String(vk)
+		if pair2[1] == "roof_color":
+			roof_color = best_v
+		elif pair2[1] == "roof_style":
+			roof_style = best_v
+		else:
+			eave_color = best_v
 	var footprint := (max_x - min_x + 1) * (max_y - min_y + 1)
 	for rule_v in _roof_config.get("by_size", []):
 		var rule: Dictionary = rule_v
@@ -2122,12 +2198,13 @@ func _finish_building(b: Dictionary) -> void:
 	b["roof_specified"] = roof_specified
 	if roof_style == "":
 		roof_style = String(defaults.get("roof_style", "gable"))
-	if (b["interior"] as Dictionary).is_empty() \
-			and (b["atrium"] as Dictionary).is_empty() \
-			and (b["rooftop"] as Dictionary).is_empty() \
-			and (not (b["courtyard"] as Dictionary).is_empty() \
-				or not (b["balcony"] as Dictionary).is_empty()):
+	if (b.get("roofable", {}) as Dictionary).is_empty():
+		# No room-like pocket: a wall ring, town wall, cliff mass
+		# or street-enclosing wall network is not a house and
+		# never gets a roof, in any mode.
 		roof_style = "none"
+		roof_specified = false
+		b["roof_specified"] = false
 	if no_roof:
 		roof_style = "none"
 		roof_specified = false
@@ -2409,7 +2486,7 @@ func _pal(x: int, y: int, fallback: Color, shade: int = 0,
 		return fallback
 	var key := "base" if shade == 0 else ("dark" if shade < 0 else "light")
 	var arr: Array = entry.get(key, [])
-	if arr.size() < 3:
+	if arr.size() < 3 or float(arr[0]) + float(arr[1]) + float(arr[2]) < 0.09:
 		return fallback
 	var c := Color(float(arr[0]), float(arr[1]), float(arr[2]), fallback.a).srgb_to_linear()
 	return fallback.lerp(c, blend)
@@ -2418,7 +2495,10 @@ func _pal(x: int, y: int, fallback: Color, shade: int = 0,
 func _pal_ground(fallback: Color) -> Color:
 	var entry: Dictionary = _palette.get("ground", {})
 	var arr: Array = entry.get("base", [])
-	if arr.size() < 3:
+	if arr.size() < 3 or float(arr[0]) + float(arr[1]) + float(arr[2]) < 0.09:
+		# Missing / unsampled palette reads near-black; keep the
+		# fallback colour instead of a black board (Eagle Eye
+		# offline synthetic, 2026-12-23).
 		return fallback
 	return fallback.lerp(Color(float(arr[0]), float(arr[1]), float(arr[2])).srgb_to_linear(), 0.85)
 
@@ -2447,11 +2527,11 @@ func _joint_lines(p: Vector3, x: int, y: int, col: Color) -> void:
 	# as paving, not as the tile grid.
 	var soft := Color(col.r, col.g, col.b, 0.16)
 	for off in [-0.25, 0.25]:
-		_box(self, p + Vector3(0, 0.006, off), Vector3(1.0, 0.012, 0.018), soft)
+		_no_fade(_box(self, p + Vector3(0, 0.006, off), Vector3(1.0, 0.012, 0.018), soft))
 	var stagger := 0.25 if y % 2 == 0 else -0.25
 	for off in [-0.25, 0.25]:
 		var vx: float = clampf(stagger + off, -0.48, 0.48)
-		_box(self, p + Vector3(vx, 0.006, 0), Vector3(0.018, 0.012, 1.0), soft)
+		_no_fade(_box(self, p + Vector3(vx, 0.006, 0), Vector3(0.018, 0.012, 1.0), soft))
 
 func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 	# Render exactly like the space terrain of this mapset.
@@ -2507,10 +2587,10 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 		"cobble":
 			_terrain_tile(p, x, y, _pal(x, y, Color(0.50, 0.51, 0.56)))
 		"stone_floor":
-			_box(self, p + Vector3(0, 0.225, 0), Vector3(1.0, 0.45, 1.0),
-				_vary(Color(0.62, 0.60, 0.58), x, y, 0.05))
-			_box(self, p + Vector3(0, 0.465, 0), Vector3(1.0, 0.03, 1.0),
-				_vary(Color(0.66, 0.64, 0.62), x, y, 0.04))
+			_no_fade(_box(self, p + Vector3(0, 0.225, 0), Vector3(1.0, 0.45, 1.0),
+				_vary(Color(0.62, 0.60, 0.58), x, y, 0.05)))
+			_no_fade(_box(self, p + Vector3(0, 0.465, 0), Vector3(1.0, 0.03, 1.0),
+				_vary(Color(0.66, 0.64, 0.62), x, y, 0.04)))
 		"water", "deep_water":
 			# Deep water (^) must look exactly like plain water (_),
 			# with no depth or colour clue (user decision
@@ -2570,25 +2650,25 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
 			_crate(p + Vector3(0, _terrain_h_at(x, y), 0))
 		"wood_floor":
-			_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
-				_vary(_pal(x, y, Color(0.68, 0.52, 0.34)), x, y, 0.05))
+			_no_fade(_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
+				_vary(_pal(x, y, Color(0.68, 0.52, 0.34)), x, y, 0.05)))
 			# Plank seams + grain, in the chip's dark tone.
 			for dz in [-0.25, 0.25]:
-				_box(self, p + Vector3(0, 0.005, dz), Vector3(1.0, 0.02, 0.045),
-					_pal(x, y, Color(0.55, 0.41, 0.26), -1))
-			_box(self, p + Vector3(0.18, 0.005, -0.16), Vector3(0.5, 0.015, 0.03),
-				_pal(x, y, Color(0.60, 0.45, 0.28), -1))
+				_no_fade(_box(self, p + Vector3(0, 0.005, dz), Vector3(1.0, 0.02, 0.045),
+					_pal(x, y, Color(0.55, 0.41, 0.26), -1)))
+			_no_fade(_box(self, p + Vector3(0.18, 0.005, -0.16), Vector3(0.5, 0.015, 0.03),
+				_pal(x, y, Color(0.60, 0.45, 0.28), -1)))
 			var frng := RandomNumberGenerator.new()
 			frng.seed = _hash2(x, y, 149)
 			for i in 3:
-				_box(self, p + Vector3(frng.randf_range(-0.25, 0.25), 0.006,
+				_no_fade(_box(self, p + Vector3(frng.randf_range(-0.25, 0.25), 0.006,
 					frng.randf_range(-0.4, 0.4)),
 					Vector3(frng.randf_range(0.25, 0.55), 0.012, 0.025),
-					_pal(x, y, Color(0.58, 0.43, 0.27), -1))
+					_pal(x, y, Color(0.58, 0.43, 0.27), -1)))
 			if _hash2(x, y, 151) % 3 == 0:
-				_cylinder(self, p + Vector3(frng.randf_range(-0.3, 0.3), 0.008,
+				_no_fade(_cylinder(self, p + Vector3(frng.randf_range(-0.3, 0.3), 0.008,
 					frng.randf_range(-0.3, 0.3)), 0.045, 0.014,
-					_pal(x, y, Color(0.45, 0.32, 0.20), -1))
+					_pal(x, y, Color(0.45, 0.32, 0.20), -1)))
 		"floor_stone":
 			_terrain_tile(p, x, y, _pal(x, y, Color(0.48, 0.48, 0.52)))
 			_joint_lines(p, x, y, _pal(x, y, Color(0.30, 0.30, 0.34), -1))
@@ -2622,8 +2702,8 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			# ground, no seam around it (user decision 2026-12-22).
 			# Only a shallow inset groove marks it as steppable.
 			_ground_tile(p, _vary(_pal_ground(Color(0.50, 0.48, 0.45)), x, y, 0.04))
-			_box(self, p + Vector3(0, 0.012, 0), Vector3(1.0, 0.024, 1.0),
-				_pal(x, y, Color(0.60, 0.56, 0.50)))
+			_no_fade(_box(self, p + Vector3(0, 0.012, 0), Vector3(1.0, 0.024, 1.0),
+				_pal(x, y, Color(0.60, 0.56, 0.50))))
 			# Groove only on the outer edge of a plate region, so a
 			# run of plates is one flush square field with no seams
 			# between cells.
@@ -2632,9 +2712,9 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				var d: Vector2i = d_v
 				if _part_at(x + d.x, y + d.y) == "plate":
 					continue
-				_box(self, p + Vector3(d.x * 0.38, 0.026, d.y * 0.38),
+				_no_fade(_box(self, p + Vector3(d.x * 0.38, 0.026, d.y * 0.38),
 					Vector3(0.80 if d.y != 0 else 0.04, 0.008,
-						0.04 if d.y != 0 else 0.80), groove)
+						0.04 if d.y != 0 else 0.80), groove))
 		"lava":
 			_lava_cell(p, x, y)
 		"circle", "circle_locked":
@@ -2651,8 +2731,8 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 		"invisible":
 			# T_UNKNOWN: shown as a dark void cell so the catalog can
 			# point at it; in game it is simply not drawn / impassable.
-			_box(self, p + Vector3(0, -0.06, 0), Vector3(1.0, 0.12, 1.0),
-				Color(0.08, 0.08, 0.11))
+			_no_fade(_box(self, p + Vector3(0, -0.06, 0), Vector3(1.0, 0.12, 1.0),
+				Color(0.08, 0.08, 0.11)))
 		_:
 			_ground_tile(p, Color(0.5, 0.5, 0.5))
 	# Cheap AO: a soft dark strip where open ground meets a wall,
@@ -2661,12 +2741,20 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 			var d: Vector2i = d_v
 			if _part_at(x + d.x, y + d.y) in WALL_PARTS:
-				var strip := _box(self,
+				var strip := _no_fade(_box(self,
 					p + Vector3(d.x * 0.43, 0.02, d.y * 0.43),
 					Vector3(0.14 if d.x != 0 else 1.0, 0.012,
 						0.14 if d.y != 0 else 1.0),
-					Color(0.05, 0.05, 0.06, 0.15))
+					Color(0.05, 0.05, 0.06, 0.15))) as MeshInstance3D
 				strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func _no_fade(node: Node) -> Node:
+	# Floor / ground geometry never fades: occlusion and wall
+	# ghosting must not punch holes in the floor (2026-12-23
+	# live report, repeated).
+	node.set_meta("no_fade", true)
+	return node
 
 
 func _ground_tile(p: Vector3, color: Color) -> void:
@@ -2763,10 +2851,10 @@ func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
 		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 			var d: Vector2i = d_v
 			if not (_part_at(x + d.x, y + d.y) in ["water", "deep_water", "bridge"]):
-				var strip := _box(self,
+				var strip := _no_fade(_box(self,
 					p + Vector3(d.x * 0.44, -0.105, d.y * 0.44),
 					Vector3(0.12 if d.x != 0 else 1.0, 0.03,
-						0.12 if d.y != 0 else 1.0), wet)
+						0.12 if d.y != 0 else 1.0), wet)) as MeshInstance3D
 				strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
@@ -4128,12 +4216,22 @@ func _roof_rectangles(b: Dictionary) -> Array:
 	# rectangles meeting at the inside corner instead of one big
 	# rectangle covering the notch.
 	var cells: Dictionary = {}
-	for group in ["walls", "interior", "rooftop"]:
-		for idx in b.get(group, {}):
-			cells[int(idx)] = true
-	for idx in b.get("atrium", {}):
-		if _part_at(int(idx) % _map_w, int(idx) / _map_w) in FLOOR_PARTS:
-			cells[int(idx)] = true
+	for idx in b.get("roofable", {}):
+		cells[int(idx)] = true
+	# Only the walls directly around a roofable room join the
+	# footprint; the rest of a merged wall network (street-facing
+	# walls, perimeter walls) must not be roofed over.
+	var walls: Dictionary = b.get("walls", {})
+	for idx in cells.keys():
+		var cx := int(idx) % _map_w
+		var cy := int(idx) / _map_w
+		for d in [[1, 0], [-1, 0], [0, 1], [0, -1],
+				[1, 1], [1, -1], [-1, 1], [-1, -1]]:
+			var nx: int = cx + int(d[0])
+			var ny: int = cy + int(d[1])
+			if nx >= 0 and ny >= 0 and nx < _map_w and ny < _map_h \
+					and walls.has(ny * _map_w + nx):
+				cells[ny * _map_w + nx] = true
 	if cells.is_empty():
 		return []
 	var rows: Dictionary = {}
@@ -4179,30 +4277,42 @@ func _roof_rectangles(b: Dictionary) -> Array:
 
 
 func _roof_color_index(b: Dictionary) -> int:
-	# Stable per building: keyed by absolute wall cells, never by
-	# detection order (which changes as the board window moves and
-	# made roof colours change every step).  A building seen before
-	# keeps its colour through overlap; a new one hashes its
-	# absolute wall centroid.
+	# Stable per building (2026-12-23 report: colour still changed
+	# while walking).  Majority vote over cached absolute wall
+	# cells, never first-found in dictionary order: when wall
+	# components merge/split as the window moves, the majority
+	# colour wins deterministically.  A new building hashes its
+	# absolute wall centroid (quantised), not its min corner,
+	# which slides with the board window.
 	var walls: Dictionary = b.get("walls", {})
+	var votes := [0, 0, 0, 0]
+	var sum_x := 0
+	var sum_y := 0
 	for idx in walls:
-		var ak := "%d,%d" % [_origin.x + int(idx) % _map_w,
-			_origin.y + int(idx) / _map_w]
+		var ax := _origin.x + int(idx) % _map_w
+		var ay := _origin.y + int(idx) / _map_w
+		sum_x += ax
+		sum_y += ay
+		var ak := "%d,%d" % [ax, ay]
 		if _roof_color_cache.has(ak):
-			var ci := int(_roof_color_cache[ak])
-			for idx2 in walls:
-				_roof_color_cache["%d,%d" % [_origin.x + int(idx2) % _map_w,
-					_origin.y + int(idx2) / _map_w]] = ci
-			return ci
-	var cx := _origin.x + int(b.get("min_x", 0))
-	var cy := _origin.y + int(b.get("min_y", 0))
-	var ci2 := absi(cx * 73856093 ^ cy * 19349663) % 4
+			votes[int(_roof_color_cache[ak]) % 4] += 1
+	var ci := -1
+	var best := 0
+	for i in 4:
+		if votes[i] > best:
+			best = votes[i]
+			ci = i
+	if ci < 0:
+		var n := maxi(walls.size(), 1)
+		var cx := int(round(float(sum_x) / float(n) / 4.0))
+		var cy := int(round(float(sum_y) / float(n) / 4.0))
+		ci = absi(cx * 73856093 ^ cy * 19349663) % 4
 	if _roof_color_cache.size() > 20000:
 		_roof_color_cache.clear()
 	for idx in walls:
 		_roof_color_cache["%d,%d" % [_origin.x + int(idx) % _map_w,
-			_origin.y + int(idx) / _map_w]] = ci2
-	return ci2
+			_origin.y + int(idx) / _map_w]] = ci
+	return ci
 
 
 func _build_roofs() -> void:
@@ -6804,16 +6914,6 @@ func _apply_map(event: Dictionary) -> void:
 	_repeat_on_map()
 	if not _tabs.is_empty():
 		(_tabs[_active_tab] as Dictionary)["last_map"] = event.duplicate()
-	if _eagle_active:
-		# Eagle board is isolated and discarded; normal frame
-		# rebuilds from scratch so eagle terrain never persists.
-		_eagle_active = false
-		_camera_focus_valid = false
-		_reset_pet_trails()
-		_clear_board_holders()
-		_board_sig = ""
-		_apply_map_zoom_distance()
-		_pitch = BASE_PITCH
 	var w := int(event.get("w", 0))
 	var h := int(event.get("h", 0))
 	var cells: Array = event.get("cells", [])
@@ -7021,7 +7121,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		"cells": chip_ids, "objects": [], "actors": [],
 		"player": _self_name, "style": cls["style"],
 		"chip_sheet": sheet + ".bmp" if sheet != "" else "",
-		"palette": _sample_palette(sheet),
+		"palette": _sample_palette(sheet) if sheet != "" else {},
 		"cell_mapsets": cell_mapsets, "cell_palettes": cell_palettes,
 		"cell_sheets": cell_sheets, "stairs_dirs": stairs_dirs,
 		"circle_items": circle_items, "heights": heights,
@@ -7050,15 +7150,23 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 				if String(_part_grid[gy * w + gx]) in ["stairs", "stairs_down", "stairs_up"]:
 					_part_grid[gy * w + gx] = "cobble"
 	_pt = _prof_add("setup", _pt)
-	# Slab: persistent, resized only when the board size changes.
-	if _slab_nodes.is_empty() or not is_instance_valid(_slab_nodes[0]):
+	# Slab: persistent, rebuilt when the board size changes.
+	# It was created once and never resized, so after a 25x25
+	# Eagle board (or 21x15) the 11x11 board sat on a huge
+	# green-rimmed slab (2026-12-23 live report).  The base is
+	# dark surroundings in every style: no green frame outside
+	# the board, under transparent walls, or at the slab edge.
+	if _slab_nodes.is_empty() or not is_instance_valid(_slab_nodes[0]) \
+			or _slab_dims != Vector2i(w, h):
+		for n in _slab_nodes:
+			if is_instance_valid(n):
+				(n as Node).free()
 		_slab_nodes.clear()
-		var slab_col := Color(0.16, 0.15, 0.17) if _map_style == "dungeon" else Color(0.48, 0.42, 0.34)
-		var rim_col := Color(0.22, 0.21, 0.24) if _map_style == "dungeon" else _pal_ground(Color(0.30, 0.52, 0.26))
-		_slab_nodes.append(_box(self, Vector3(0, -0.48, 0),
-			Vector3(w + 1.2, 0.55, h + 1.2), slab_col))
-		_slab_nodes.append(_box(self, Vector3(0, -0.25, 0),
-			Vector3(w + 1.2, 0.14, h + 1.2), rim_col))
+		_slab_dims = Vector2i(w, h)
+		_slab_nodes.append(_no_fade(_box(self, Vector3(0, -0.48, 0),
+			Vector3(w + 1.2, 0.55, h + 1.2), Color(0.03, 0.04, 0.07))))
+		_slab_nodes.append(_no_fade(_box(self, Vector3(0, -0.25, 0),
+			Vector3(w + 1.2, 0.14, h + 1.2), Color(0.04, 0.06, 0.11))))
 	# Cells diff.
 	var seen_cells := {}
 	_water_nodes.clear()
@@ -7642,6 +7750,7 @@ func _clear_board_holders() -> void:
 	_edge_nodes.clear()
 	_overlay_nodes.clear()
 	_slab_nodes.clear()
+	_slab_dims = Vector2i.ZERO
 	_roof_sig = ""
 	_edge_sig = ""
 	_overlay_sig = ""
@@ -7650,29 +7759,210 @@ func _clear_board_holders() -> void:
 
 
 func _apply_eagle(event: Dictionary) -> void:
+	# Eagle Eye: NeoPHI opens a separate wide-map window and the
+	# main map is untouched (2026-12-23 live question: PHIA used
+	# to replace the main board, green frame and all, until the
+	# next step).  User direction: a top-down shot of the
+	# specified cells in a separate window.  Window form, title,
+	# save button and log line follow NeoPHI; the board inside
+	# is the 3D form seen from directly above.
 	var w := int(event.get("w", 0))
 	var h := int(event.get("h", 0))
 	var cells: Array = event.get("cells", [])
 	if w <= 0 or h <= 0 or cells.size() < w * h:
 		return
-	_clear_board_holders()
-	_eagle_active = true
-	_rebuild_board({}, w, h, cells, [])
-	# Person presence (attr 0x58): generic marker, no name/graphic,
-	# exactly the information the frame carries.
-	for i in w * h:
-		var cell: Dictionary = cells[i]
-		if int(cell.get("attr", 0)) == 0x58:
-			var p := _cell_pos(i % w, i / w)
-			var mk := _cylinder(self, p + Vector3(0, 0.35, 0), 0.16,
-				0.7, Color(0.92, 0.80, 0.45))
-			mk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_edge_nodes.append(mk)
-	_focus_target = Vector3(0, 0.4, 0)
-	_dist_target = clampf(float(maxi(w, h)) * 1.25, 18.0, 64.0)
-	_pitch = 68.0
+	_log_message("system", "EagleEye %dx%d" % [w, h])
+	if _eagle_window == null:
+		_eagle_window = PhiEagleWindow.new()
+		_eagle_window.transparent = true
+		_eagle_window.title_font = ThemeDB.fallback_font
+		_apply_tool_window_theme(_eagle_window)
+		_eagle_window.builder = _build_eagle_preview
+		_eagle_window.image_saved.connect(func(path: String) -> void:
+			_log_message("system",
+				"イーグルアイの画像を保存しました: " + path))
+		add_child(_eagle_window)
+	_eagle_window.title_size = _menu_font_size
+	_eagle_window.save_dir = _screenshot_dir_path
+	_eagle_window.show_event(event, _self_name)
 	print("PHIA eagle: ", w, "x", h)
 
+
+func _build_eagle_preview(event: Dictionary) -> Dictionary:
+	# Build the eagle board (specified w x h cells, squared with
+	# unknown '?' cells outside, NeoPHI form) as a detached 3D
+	# holder for the eagle window, restoring every live-board
+	# global afterwards (same save/restore as the chip preview).
+	var w := int(event.get("w", 0))
+	var h := int(event.get("h", 0))
+	var dim := maxi(maxi(w, h), 1)
+	var src: Array = event.get("cells", [])
+	var sheet := _mapset
+	var cls := _mapset_style(sheet)
+	var chip_ids: Array = []
+	var cell_mapsets: Array = []
+	var cell_palettes: Array = []
+	var cell_sheets: Array = []
+	var stairs_dirs: Array = []
+	var heights: Array = []
+	var circle_items: Array = []
+	var overlays: Array = []
+	var persons: Array = []
+	for y in dim:
+		for x in dim:
+			var cell := {"chip": 0x3F, "attr": 0}
+			if x < w and y < h and y * w + x < src.size():
+				cell = src[y * w + x]
+			var byte := int(cell.get("chip", 0x3F))
+			var attr := int(cell.get("attr", 0))
+			if attr == 0x58:
+				# Person presence: terrain stays, default person
+				# on top (NeoPHI PhiEagleView form).
+				persons.append(Vector2i(x, y))
+				attr = 0
+			chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 0)))
+			stairs_dirs.append("up" if byte == 0x3E \
+				else ("down" if byte == 0x3C else ""))
+			heights.append(0)
+			var cell_sheet := String(_mapset_defines.get(attr & 0x03, sheet))
+			if cell_sheet == "":
+				cell_sheet = sheet
+			cell_sheets.append(cell_sheet)
+			cell_mapsets.append(String(_mapset_style(cell_sheet)["mapset"]))
+			cell_palettes.append(_sample_palette(cell_sheet) if cell_sheet != "" else {})
+			var item_no := (attr & 0x70) >> 4
+			var item_kind: String = {1: "coin", 2: "sword", 3: "armor",
+				4: "ring", 5: "gem", 6: "gem", 7: "sack"}.get(item_no, "")
+			if byte in [0x78, 0x25] and item_no != 0:
+				var it := {"name": "", "kind": item_kind}
+				if item_no == 5:
+					it["color"] = "#3a7bd5"
+				elif item_no == 6:
+					it["color"] = "#d55a7b"
+				circle_items.append({"x": x, "y": y, "items": [it]})
+			elif item_no != 0:
+				overlays.append({"x": x, "y": y, "type": "item",
+					"kind": item_kind, "no": item_no})
+			if (attr & 0x08) != 0:
+				overlays.append({"x": x, "y": y, "type": "board",
+					"hard": byte in [0x40, 0x23, 0x48, 0x3D, 0x5B, 0x7B,
+						0x7C, 0x25]})
+	var board := {
+		"mapset": cls["mapset"], "width": dim, "height": dim,
+		"cells": chip_ids, "objects": [], "actors": [],
+		"player": _self_name, "style": cls["style"],
+		"chip_sheet": sheet + ".bmp" if sheet != "" else "",
+		"palette": _sample_palette(sheet),
+		"cell_mapsets": cell_mapsets, "cell_palettes": cell_palettes,
+		"cell_sheets": cell_sheets, "stairs_dirs": stairs_dirs,
+		"circle_items": circle_items, "heights": heights,
+	}
+	var saved := {
+		"map_w": _map_w, "map_h": _map_h,
+		"part_grid": _part_grid.duplicate(),
+		"ground_h": _ground_h.duplicate(),
+		"chip_opts": _chip_opts_grid.duplicate(),
+		"chip_id": _chip_id_grid.duplicate(),
+		"cell_palette": _cell_palette_grid.duplicate(),
+		"cell_space": _cell_space_part_grid.duplicate(),
+		"cell_sheet": _cell_sheet_grid.duplicate(),
+		"stairs": _stairs_dir_grid.duplicate(),
+		"palette": _palette.duplicate(),
+		"wall_pal": _wall_pal_entry.duplicate(),
+		"metal_pal": _metal_pal_entry.duplicate(),
+		"space_pal": _space_pal_entry.duplicate(),
+		"water_pal": _water_pal_entry.duplicate(),
+		"space_part": _space_part, "style": _map_style,
+		"chip_sheet": _chip_sheet,
+		"overlays": _sample_overlays.duplicate(),
+		"circle": _circle_items.duplicate(),
+		"terrain_h": _terrain_h.duplicate(),
+		"buildings": _buildings.duplicate(),
+		"cell_building": _cell_building.duplicate(),
+		"cell_pocket": _cell_pocket.duplicate(),
+		"pocket_serial": _pocket_serial,
+		"focus": _focus, "focus_target": _focus_target,
+		"lava": _lava_nodes.duplicate(),
+		"overlay_nodes": _overlay_nodes.duplicate(),
+		"overlay_sig": _overlay_sig,
+		"overlay_origin": _overlay_built_origin,
+		"door_cache": _door_metal_cache.duplicate(),
+	}
+	if _chip_mapping_cache.is_empty():
+		_chip_mapping_cache = _load_json("res://data/chip_parts.json")
+	_overlay_nodes = []
+	_overlay_sig = ""
+	_setup_board(board, _chip_mapping_cache)
+	var holder := Node3D.new()
+	# Dark base under the board (NeoPHI board outside is black;
+	# no green frame).
+	_box(holder, Vector3(0, -0.48, 0),
+		Vector3(dim + 0.6, 0.55, dim + 0.6), Color(0.05, 0.05, 0.06))
+	var before_children := get_child_count()
+	for y in dim:
+		for x in dim:
+			_build_cell(x, y, _chip_opts_grid[y * dim + x])
+	_build_overlays(overlays)
+	var built: Array = []
+	for i in range(before_children, get_child_count()):
+		built.append(get_child(i))
+	for node_v in built:
+		var node: Node = node_v
+		remove_child(node)
+		holder.add_child(node)
+	# Persons: default graphic, front, walking 2-frame.
+	var pairs: Array = []
+	for p_v in persons:
+		var p: Vector2i = p_v
+		var root := Node3D.new()
+		root.position = _cell_pos(p.x, p.y) \
+			+ Vector3(0, _terrain_h_at(p.x, p.y), 0)
+		holder.add_child(root)
+		var before_walk := _walk_actors.size()
+		var ok := _build_voxel_actor(root, {"graphic": "t_man",
+			"name": "", "dir": "S", "debu": false,
+			"default_code": 0x40})
+		if ok and _walk_actors.size() > before_walk:
+			var entry: Dictionary = _walk_actors[_walk_actors.size() - 1]
+			_walk_actors.remove_at(_walk_actors.size() - 1)
+			pairs.append(entry.get("frames", []))
+		else:
+			var mk := _cylinder(root, Vector3(0, 0.35, 0), 0.16,
+				0.7, Color(0.92, 0.80, 0.45))
+			mk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_map_w = int(saved["map_w"])
+	_map_h = int(saved["map_h"])
+	_part_grid = saved["part_grid"]
+	_ground_h = saved["ground_h"]
+	_chip_opts_grid = saved["chip_opts"]
+	_chip_id_grid = saved["chip_id"]
+	_cell_palette_grid = saved["cell_palette"]
+	_cell_space_part_grid = saved["cell_space"]
+	_cell_sheet_grid = saved["cell_sheet"]
+	_stairs_dir_grid = saved["stairs"]
+	_palette = saved["palette"]
+	_wall_pal_entry = saved["wall_pal"]
+	_metal_pal_entry = saved["metal_pal"]
+	_space_pal_entry = saved["space_pal"]
+	_water_pal_entry = saved["water_pal"]
+	_space_part = String(saved["space_part"])
+	_map_style = String(saved["style"])
+	_chip_sheet = String(saved["chip_sheet"])
+	_sample_overlays = saved["overlays"]
+	_circle_items = saved["circle"]
+	_terrain_h = saved["terrain_h"]
+	_buildings = saved["buildings"]
+	_cell_building = saved["cell_building"]
+	_cell_pocket = saved["cell_pocket"]
+	_pocket_serial = int(saved["pocket_serial"])
+	_focus = saved["focus"]
+	_focus_target = saved["focus_target"]
+	_lava_nodes = saved["lava"]
+	_overlay_nodes = saved["overlay_nodes"]
+	_overlay_sig = String(saved["overlay_sig"])
+	_overlay_built_origin = saved["overlay_origin"]
+	_door_metal_cache = saved["door_cache"]
+	return {"root": holder, "dim": dim, "frames": pairs}
 
 func _apply_pet(event: Dictionary) -> void:
 	var owner := _self_name if bool(event.get("self", false)) \
@@ -9769,8 +10059,27 @@ func _toggle_shadow() -> void:
 
 
 func _apply_shadow() -> void:
+	# Shadow ON/OFF must not change brightness.  In Godot's
+	# Compatibility renderer, lights with shadows enabled are
+	# brighter than the same light with shadows disabled (the
+	# shadow path uses sRGB lighting; known engine issue), so
+	# shadow_enabled=false darkened the whole screen (~0.70x on
+	# the ground in local measurement).  Keep the light
+	# shadow-enabled at all times and switch only the shadow
+	# opacity; when OFF also shrink the shadow camera to a
+	# pinhole (orthogonal, max distance ~0, caster mask 0) so the
+	# shadow pass has essentially no casters to draw and the
+	# OFF / fast-display performance benefit is kept.
 	if _sun != null and is_instance_valid(_sun):
-		_sun.shadow_enabled = _shadow_enabled and not _fast_mode
+		var on := _shadow_enabled and not _fast_mode
+		_sun.shadow_enabled = true
+		_sun.shadow_opacity = 1.0 if on else 0.0
+		_sun.shadow_blur = 1.6 if on else 0.0
+		_sun.directional_shadow_mode = \
+			DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if on \
+			else DirectionalLight3D.SHADOW_ORTHOGONAL
+		_sun.directional_shadow_max_distance = 60.0 if on else 0.01
+		_sun.shadow_caster_mask = 0xFFFFFFFF if on else 0
 
 
 func _cycle_fast() -> void:
@@ -13855,8 +14164,6 @@ func _apply_map_zoom_distance() -> void:
 	# 24.0 is the zoom-1 distance (21x15 at the usual window
 	# size, as before); zoom 2 halves it, so an 11x11 board's
 	# cells double instead of the board merely shrinking.
-	if _eagle_active:
-		return
 	var eff_zoom := float(maxi(_map_zoom, 1))
 	if _map_zoom_mode == 0 and _map_w_now > 0 and _map_w_now <= 11 \
 			and _map_h_now <= 11:
@@ -13875,9 +14182,6 @@ func _zoom_camera(factor: float) -> void:
 	# PHIA camera zoom (wheel / Shift+Q,E): a multiplier on top
 	# of the NeoPHI map zoom, preserved across map-size changes
 	# and camera reset.
-	if _eagle_active:
-		_dist_target = clampf(_dist_target / factor, 9.0, 64.0)
-		return
 	_camera_zoom_factor = clampf(_camera_zoom_factor * factor, 0.35, 2.8)
 	_apply_map_zoom_distance()
 
@@ -14239,7 +14543,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.34")
+	check.call("version", VERSION == "0.1.35")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -14632,10 +14936,73 @@ func _run_test_v012() -> void:
 	_current_exp = 0
 	_shadow_enabled = false
 	_apply_shadow()
-	check.call("shadow off", _sun == null or not _sun.shadow_enabled)
+	check.call("shadow off keeps brightness path", _sun == null \
+		or (_sun.shadow_enabled and _sun.shadow_opacity == 0.0))
 	_shadow_enabled = true
 	_apply_shadow()
-	check.call("shadow on", _sun == null or _sun.shadow_enabled or _fast_mode)
+	check.call("shadow on", _sun == null or _fast_mode \
+		or (_sun.shadow_enabled and _sun.shadow_opacity == 1.0))
+	# Eagle Eye: separate top-down window, main board untouched.
+	var eagle_cells: Array = []
+	for i in 11 * 7:
+		eagle_cells.append({"chip": 0x20, "attr": 0x58 if i == 38 else 0})
+	var map_w_before := _map_w
+	_apply_eagle({"w": 11, "h": 7, "cells": eagle_cells,
+		"self": {"x": 5, "y": 3}})
+	check.call("eagle window top-down separate", _eagle_window != null \
+		and _eagle_window.visible and _map_w == map_w_before \
+		and _eagle_window._dim == 11)
+	if _eagle_window != null:
+		_eagle_window.hide()
+	# Roof inference: a plaza/street floor pocket enclosed by
+	# house walls with many doors is outdoors, never roofed; a
+	# small room with one door is roofable (2026-12-23 report).
+	var saved_w := _map_w
+	var saved_h := _map_h
+	var saved_parts := _part_grid.duplicate()
+	var saved_opts := _chip_opts_grid.duplicate()
+	_map_w = 15
+	_map_h = 11
+	_part_grid.clear()
+	_chip_opts_grid.clear()
+	for i in 15 * 11:
+		_part_grid.append("cobble")
+		_chip_opts_grid.append({})
+	# Plaza: floor_stone 7x5 ringed by walls with 4 doors.
+	for yy in range(2, 9):
+		for xx in range(2, 11):
+			_part_grid[yy * 15 + xx] = "wall"
+	for yy in range(3, 8):
+		for xx in range(3, 10):
+			_part_grid[yy * 15 + xx] = "floor_stone"
+	_part_grid[2 * 15 + 4] = "door"
+	_part_grid[2 * 15 + 8] = "door"
+	_part_grid[8 * 15 + 4] = "door"
+	_part_grid[8 * 15 + 8] = "door"
+	# Small room east: 3x3 wood floor, one door.
+	for yy in range(3, 8):
+		for xx in range(11, 15):
+			_part_grid[yy * 15 + xx] = "wall"
+	for yy in range(4, 7):
+		for xx in range(12, 14):
+			_part_grid[yy * 15 + xx] = "wood_floor"
+	_part_grid[3 * 15 + 12] = "door"
+	_detect_buildings()
+	var plaza_roofed := false
+	var room_roofed := false
+	for b_v in _buildings:
+		var rf: Dictionary = (b_v as Dictionary).get("roofable", {})
+		if rf.has(5 * 15 + 6):
+			plaza_roofed = true
+		if rf.has(5 * 15 + 12):
+			room_roofed = true
+	check.call("roof not over plaza, room roofable",
+		not plaza_roofed and room_roofed)
+	_map_w = saved_w
+	_map_h = saved_h
+	_part_grid = saved_parts
+	_chip_opts_grid = saved_opts
+	_detect_buildings()
 	_dist_target = 24.0
 	_yaw_target = 90.0
 	_reset_camera()

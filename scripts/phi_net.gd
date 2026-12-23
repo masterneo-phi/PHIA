@@ -53,6 +53,7 @@ var _chara_clear_pending := true
 var _eagle_cells: Array = []
 var _eagle_w := 0
 var _eagle_h := 0
+var _eagle_pos := Vector2i.ZERO
 var desired_map_size := 121
 var login_override: Array[String] = []
 var _dst_tcp: StreamPeerTCP = null
@@ -409,8 +410,15 @@ func _dispatch(text: String) -> void:
 		_eagle_cells = []
 		_eagle_w = 0
 		_eagle_h = 0
+		_eagle_pos = Vector2i.ZERO
+	elif text.begins_with("#ex-eagleeye pos"):
+		# NeoPHI phi_parser._eagle_parse_pos, same shape.
+		var parts := text.split(" ", false)
+		if parts.size() >= 4:
+			_eagle_pos = Vector2i(int(parts[2]), int(parts[3]))
 	elif text == "#ex-eagleeye end":
 		_emit({"type": "eagleEye", "w": _eagle_w, "h": _eagle_h,
+			"self": {"x": _eagle_pos.x, "y": _eagle_pos.y},
 			"cells": _eagle_cells.duplicate()})
 	elif text.begins_with("#ex-pet "):
 		var pet := _parse_pet(text)
