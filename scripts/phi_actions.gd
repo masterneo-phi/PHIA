@@ -135,7 +135,7 @@ const ACTIONS := {
 	"MapAlignLeft": {"caption": "マップ配置: 左寄せ", "hint": "地図を画面の左に寄せて表示する (新スタイル)", "kind": "map-align", "align": 1},
 	"MapAlignRight": {"caption": "マップ配置: 右寄せ", "hint": "地図を画面の右に寄せて表示する (新スタイル)", "kind": "map-align", "align": 2},
 	"LogImage": {"caption": "ログに画像を表示", "hint": "ログ中の画像タグを画像そのもので表示する", "kind": "image-toggle"},
-	"PlayBGM": {"caption": "BGM を再生する", "hint": "サーバーから指定されたBGM(MIDI)を再生する", "kind": "bgm-toggle"},
+	"PlayBGM": {"caption": "BGM を再生する", "hint": "サーバーから指定されたBGM（録音済み音声）を再生する", "kind": "bgm-toggle"},
 	"PlaySE": {"caption": "効果音を再生する", "hint": "ログに合わせて効果音 (SoundRegexp.ini / SoundFile.ini) を再生する", "kind": "se-toggle"},
 	"MasterMagicAlways": {"caption": "超魔法メニューを常に出す", "hint": "マスター (EXP 99999999) でなくても超魔法メニューを表示する", "kind": "master-magic-toggle"},
 	"CameraReset": {"caption": "カメラリセット（北向き）", "hint": "カメラを北向き・俯角40度に戻す [Shift+R]", "kind": "camera-reset"},

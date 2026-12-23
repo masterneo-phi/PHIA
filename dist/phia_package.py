@@ -3,9 +3,13 @@ from pathlib import Path
 base=Path.home()/'workspace'
 dist=base/'phi3d-client/dist'
 readme=(base/'phi3d-client/README.md').read_bytes()
+# Pre-recorded BGM: substitute Ogg for every bundled .mid and
+# drop the MIDI files themselves (no realtime MIDI in PHIA).
+bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
+bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.1\.\d+','v0.1.48',text)
+    text=re.sub(r'v0\.1\.\d+','v0.1.74',text)
     text=text.replace('左上にオートマッピング、右上にCommand Pallet','右上にオートマッピング、その下にCommand Pallet')
     if 'Operation not permitted' not in text:
         text=text.replace('xattr -cr PHIA.app','xattr -cr PHIA.app\n（全ファイル Operation not permitted になる場合は、展開先がダウンロード／デスクトップ等の保護フォルダや読み取り専用ボリュームの可能性があります。PHIAフォルダごとホームフォルダ直下など書き込みできる場所へ移してから実行するか、システム設定の「プライバシーとセキュリティ」から開いてください）')
@@ -27,6 +31,17 @@ for name,(enc,repl) in jobs.items():
     with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as zout:
         seen=set()
         for info in zin.infolist():
+            if info.filename.lower().startswith('sound/bgm/') and info.filename.lower().endswith(('.mid','.midi')):
+                stem=Path(info.filename).stem
+                ogg=bgm_ogg.get(stem.lower())
+                if ogg is None:
+                    raise SystemExit('missing rendered BGM: '+info.filename)
+                ni=zipfile.ZipInfo('sound/bgm/'+stem+'.ogg', date_time=info.date_time)
+                ni.compress_type=zipfile.ZIP_STORED
+                ni.external_attr=(0o100644)<<16
+                ni.create_system=3
+                zout.writestr(ni, ogg.read_bytes())
+                continue
             if info.filename in repl:
                 data=repl[info.filename].read_bytes(); seen.add(info.filename)
             elif info.filename=='README.md':
@@ -45,6 +60,12 @@ for name,(enc,repl) in jobs.items():
                 ni.external_attr=(0o100644)<<16
             ni.create_system=3
             zout.writestr(ni,data)
+        if bgm_manifest.exists() and 'sound/bgm/manifest.json' not in zin.namelist():
+            ni=zipfile.ZipInfo('sound/bgm/manifest.json')
+            ni.compress_type=zipfile.ZIP_DEFLATED
+            ni.external_attr=(0o100644)<<16
+            ni.create_system=3
+            zout.writestr(ni, bgm_manifest.read_bytes())
         for fn,path in repl.items():
             if fn not in seen:
                 ni=zipfile.ZipInfo(fn)

@@ -41,48 +41,34 @@ static func resolve_se(entry: String, roots: Array) -> String:
 
 
 static func bgm_candidates(file_name: String, roots: Array) -> Array[String]:
-	## BGM の候補パスの並び(探す順)。user:// を先に、各 Philly
-	## ルートの `sound/bgm/` を後に。
+	## BGM候補。サーバ指定が .mid でも録音済み .ogg/.mp3/.wav
+	## だけを探す（リアルタイムMIDI再生はしない）。
 	var out: Array[String] = []
 	var name := normalize_entry(file_name)
 	if name.is_empty():
 		return out
-	out.append("user://sound/bgm/" + name)
+	var stem := name.get_file().get_basename()
+	var ext := name.get_file().get_extension().to_lower()
+	var names: Array = []
+	if ext in ["mid", "midi", ""]:
+		for audio_ext in ["ogg", "mp3", "wav"]:
+			names.append(stem + "." + audio_ext)
+	else:
+		names.append(name.get_file())
+	for want_v in names:
+		out.append("user://sound/bgm/" + String(want_v))
 	for root in roots:
 		var base := str(root).replace("\\", "/").trim_suffix("/")
 		if base.is_empty():
 			continue
-		out.append(base + "/sound/bgm/" + name)
+		for want_v in names:
+			out.append(base + "/sound/bgm/" + String(want_v))
 	return out
 
 
 static func resolve_bgm(file_name: String, roots: Array) -> String:
-	## BGM のファイルを探す。見つからなければ ""。
+	## 録音済みBGMを探す。見つからなければ ""。
 	for path in bgm_candidates(file_name, roots):
-		if FileAccess.file_exists(path):
-			return path
-	return ""
-
-
-static func soundfont_candidates(roots: Array) -> Array[String]:
-	## サウンドフォントの候補パスの並び。FluidR3 GM を優先し、
-	## 無ければ GeneralUser GS に落とす。同梱の `res://assets/` を
-	## 先に、Philly ルートの `sound/` を後に。
-	var out: Array[String] = ["res://assets/FluidR3_GM.sf2"]
-	for root in roots:
-		var base := str(root).replace("\\", "/").trim_suffix("/")
-		if base.is_empty():
-			continue
-		out.append(base + "/sound/FluidR3_GM.sf2")
-		out.append(base + "/FluidR3_GM.sf2")
-		out.append(base + "/sound/GeneralUser-GS.sf2")
-		out.append(base + "/GeneralUser-GS.sf2")
-	return out
-
-
-static func resolve_soundfont(roots: Array) -> String:
-	## サウンドフォントを探す。見つからなければ ""(MIDI は無音)。
-	for path in soundfont_candidates(roots):
 		if FileAccess.file_exists(path):
 			return path
 	return ""

@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="PHIA"
-config/version="0.1.73"
+config/version="0.1.74"
 config/icon="res://assets/icon.png"
 boot_splash/bg_color=Color(0.063, 0.102, 0.188, 1)
 boot_splash/image="res://assets/title_logo.png"
@@ -32,6 +32,14 @@ textures/vram_compression/import_etc2_astc=true
 
 file_logging/enable_file_logging=true
 file_logging/log_path="user://logs/godot.log"
+
+[audio]
+
+; PHIA: wider output buffer than the 15ms default.  Heavy 3D
+; frames while fast-moving starved the audio thread and the
+; BGM dropped out / wobbled on the live Mac (2026-12-23).
+; 50ms is inaudible as BGM/SE latency and keeps the mix fed.
+driver/output_latency=50
 
 [physics]
 

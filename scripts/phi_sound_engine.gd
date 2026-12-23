@@ -2,7 +2,7 @@ class_name PhiSoundEngine
 extends Node
 ## PHIA側の音声入口。NeoPHIと同じく効果音4ch・-12dB、
 ## SoundRegexp.ini/SoundFile.ini の最初の一致だけを鳴らす。
-## BGM本体はPHIA既存のMIDI/通常再生へ委譲し、互いに止めない。
+## BGM本体はPHIAの録音済み音声再生へ委譲し、互いに止めない。
 
 signal se_started(path: String)
 signal se_finished(path: String)
