@@ -6119,6 +6119,11 @@ func _apply_map(event: Dictionary) -> void:
 	if Vector2i(w, h) != get_meta("layout_dims", Vector2i.ZERO):
 		set_meta("layout_dims", Vector2i(w, h))
 		_layout_neophi_chrome()
+		# Board size changed (21x15 <-> 11x11 <-> 7x7): refit the
+		# camera so the smaller board fills the screen instead of
+		# leaving a wide green margin around it.
+		if _map_fit_window:
+			_dist_target = 24.0 if w >= 21 else (15.5 if w >= 11 else 11.0)
 
 
 func _update_camera_focus(w: int, h: int) -> void:
