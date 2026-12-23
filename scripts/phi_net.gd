@@ -818,6 +818,8 @@ func _parse_map_m(raw: PackedByteArray) -> void:
 			attr |= 0x60
 		if chip_idx + 51 < raw.size() and raw[chip_idx + 51] == 0x2D:
 			attr |= 0x08
+		if chip == 0x3E and chip_idx + 1 < raw.size() and raw[chip_idx + 1] == 0x3C:
+			attr = 0x3C
 		var cell := {"chip": chip, "attr": attr}
 		if chip_idx + 1 < raw.size():
 			var hh := _height_for_marker(raw[chip_idx + 1])

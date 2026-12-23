@@ -22,9 +22,9 @@ const WALL_H := 1.32
 # keep the base part, recoloured from their own chip; generic
 # feature detectors in _setup_board cover unseen sheets.
 const CHIP_VARIANTS := {
-	"astral01": {1: "explosion", 10: "coral", 13: "coral"},
-	"universe01": {1: "vortex", 10: "space_flag", 13: "coral", 14: "planet"},
-	"universe02": {1: "vortex", 10: "space_flag", 13: "coral"},
+	"astral01": {0: "sky_void", 1: "explosion", 10: "coral", 13: "coral"},
+	"universe01": {0: "sky_void", 1: "vortex", 10: "space_flag", 13: "coral", 14: "planet"},
+	"universe02": {0: "sky_void", 1: "vortex", 10: "space_flag", 13: "coral"},
 	"invadership01": {3: "panel_wall", 10: "chain_fence", 13: "potted", 14: "machine", 19: "machine", 20: "machine"},
 	"invadership02": {3: "panel_wall", 10: "chain_fence", 13: "console", 14: "machine", 19: "console", 20: "console"},
 	"spaceship01": {3: "panel_wall", 10: "chain_fence", 13: "potted", 14: "machine", 19: "machine", 20: "machine"},
@@ -70,7 +70,7 @@ const CHIP_VARIANTS := {
 	"galley": {13: "lamp_post", 14: "barrel"},
 	"prison": {14: "brick_block"},
 	"relics": {10: "statue", 14: "wood_wall"},
-	"stairs_heaven": {14: "crystal"},
+	"stairs_heaven": {10: "sky_void", 14: "crystal"},
 	"sky1": {14: "sky_void"},
 	"sky2": {10: "sky_void"},
 	"sky3": {10: "sky_void"},
@@ -2962,14 +2962,20 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			# Open sky beside a floating platform: a low cloud
 			# surface in the chip's sky colour, nothing standing.
 			var sky_col := _pal(x, y, Color(0.45, 0.65, 0.95), 10)
+			if sky_col.get_luminance() < 0.25:
+				# Black chip with round blue dots is blue sky
+				# (Astral/Universe space, 2026-12-23 report).
+				sky_col = Color(0.30, 0.58, 0.96)
 			var cloud := _box(self, p + Vector3(0, -0.42, 0),
 				Vector3(1.0, 0.24, 1.0), sky_col)
 			cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			cloud.set_meta("no_fade", true)
+			# Floating city: white cloud puffs below the platform
+			# over blue sky (2026-12-23 user note).
 			_sphere(self, p + Vector3(-0.22, -0.30, 0.10), 0.30,
-				sky_col.lightened(0.18), Vector3(1.2, 0.45, 1.0))
-			_sphere(self, p + Vector3(0.24, -0.32, -0.14), 0.26,
-				sky_col.lightened(0.10), Vector3(1.2, 0.45, 1.0))
+				Color(0.96, 0.98, 1.0), Vector3(1.2, 0.45, 1.0))
+			_sphere(self, p + Vector3(0.24, -0.34, -0.14), 0.26,
+				Color(0.88, 0.93, 1.0), Vector3(1.2, 0.45, 1.0))
 		"plate":
 			# Pressure plate (o): a square plate set flush into the
 			# ground, no seam around it (user decision 2026-12-22).
@@ -7360,12 +7366,30 @@ func _on_net_event(event: Dictionary) -> void:
 				_board_sig = ""
 			if event.has("world"):
 				_world_name = String(event["world"])
+				_status_label.text = "%s @ %s / %s" % [
+					_self_name, _world_name, _area_name]
+				_refresh_connection_chrome()
 			if event.has("area"):
 				_area_name = String(event["area"])
 				_status_label.text = "%s @ %s / %s" % [
 					_self_name, _world_name, _area_name]
 				_sync_appraisal_context()
 		"map":
+			if not _online and _connecting:
+				# World Mediation (7-cell) may send the board
+				# without a fresh #name login notice after a
+				# gate transfer.  A received board means we are
+				# in the world: go online, or keys/mouse stay
+				# dead and the chrome shows disconnected
+				# (2026-12-23 report).
+				_online = true
+				_connecting = false
+				_chrome_visible = true
+				_connect_panel.visible = false
+				_refresh_title_overlay()
+				_refresh_connection_chrome()
+				_bigmap_pending_since = Time.get_ticks_msec()
+				_bigmap_attempts = 0
 			_apply_map(event)
 		"jobSelf":
 			_self_job = String(event.get("job", ""))
@@ -7833,7 +7857,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		# Transfer gate (T_TGATE) arrives as the pair "><":
 		# chip 18, the magic circle.  Reading only the first
 		# byte made it stairs-up (2026-12-23 live report).
-		var is_gate_pair := byte == 0x3E and attr == 0x3C
+		var is_gate_pair := byte == 0x3E and (attr & 0x3F) == 0x3C
 		chip_ids.append(32 if is_gate_pair else int(_BYTE_TO_CHIP_ID.get(byte, 0)))
 		stairs_dirs.append("" if is_gate_pair else ("up" if byte == 0x3E else ("down" if byte == 0x3C else "")))
 		heights.append(int(cell.get("height", 0)))
@@ -8605,9 +8629,10 @@ func _build_eagle_preview(event: Dictionary) -> Dictionary:
 				# on top (NeoPHI PhiEagleView form).
 				persons.append(Vector2i(x, y))
 				attr = 0
-			chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 0)))
-			stairs_dirs.append("up" if byte == 0x3E \
-				else ("down" if byte == 0x3C else ""))
+			var gate_pair := byte == 0x3E and (attr & 0x3F) == 0x3C
+			chip_ids.append(32 if gate_pair else int(_BYTE_TO_CHIP_ID.get(byte, 0)))
+			stairs_dirs.append("" if gate_pair else ("up" if byte == 0x3E \
+				else ("down" if byte == 0x3C else "")))
 			heights.append(0)
 			var cell_sheet := String(_mapset_defines.get(attr & 0x03, sheet))
 			if cell_sheet == "":
@@ -15561,7 +15586,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.50")
+	check.call("version", VERSION == "0.1.51")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
