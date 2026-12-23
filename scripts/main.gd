@@ -358,6 +358,7 @@ var _users: Array = []
 var _priv_history: Array = []
 var _priv_window: PhiPrivWindow = null
 var _medit_window: PhiMEditWindow = null
+var _occl_alpha: Dictionary = {}
 var _appr_item: PhiAppraisal
 var _appr_magic: PhiAppraisal
 var _appr_bound_name := ""
@@ -2157,6 +2158,45 @@ func _update_roofs(delta: float) -> void:
 			_set_alpha((b["wall_nodes"] as Dictionary)[idx], cur)
 
 
+	# Occlusion fade: walls / trees / rocks between the camera and
+	# the player (south side at north view, whichever side the
+	# camera rotated to) go translucent so the character stays
+	# visible. Restores as the camera/player moves.
+	if _player_cell.x >= 0:
+		var pp := _cell_pos(_player_cell.x, _player_cell.y)
+		var to_cam := Vector2(_camera.position.x - pp.x,
+			_camera.position.z - pp.z)
+		to_cam = to_cam.normalized() if to_cam.length() > 0.01 else Vector2(0, 1)
+		for key in _cell_holders.keys():
+			var parts := String(key).split(",")
+			if parts.size() != 2:
+				continue
+			var cx := int(parts[0]) - _origin.x
+			var cy := int(parts[1]) - _origin.y
+			if cx < 0 or cy < 0 or cx >= _map_w or cy >= _map_h:
+				continue
+			var part := _part_at(cx, cy)
+			if not (part in WALL_PARTS or part in ["tree", "rock", "cliff", "rock_wall"]):
+				continue
+			var rel := Vector2(float(cx - _player_cell.x),
+				float(cy - _player_cell.y))
+			var dist := rel.length()
+			var target := 1.0
+			if dist > 0.01 and dist <= 5.5 \
+					and rel.normalized().dot(to_cam) > 0.35:
+				target = 0.32
+			var cur := float(_occl_alpha.get(key, 1.0))
+			if absf(cur - target) < 0.01 and target >= 0.99:
+				continue
+			cur = lerpf(cur, target, k)
+			_occl_alpha[key] = cur
+			var entry: Dictionary = _cell_holders[key]
+			var node: Variant = entry.get("wall")
+			if node == null or not is_instance_valid(node):
+				node = entry.get("holder")
+			if is_instance_valid(node):
+				_set_alpha(node, cur)
+
 func _cell_pos(x: int, y: int) -> Vector3:
 	return Vector3(float(x) - float(_map_w - 1) / 2.0, 0.0,
 		float(y) - float(_map_h - 1) / 2.0)
@@ -3457,13 +3497,13 @@ func _tree(p: Vector3, x: int, y: int) -> void:
 	var g: Color = _pal(x, y, greens[_hash2(x, y, 53) % greens.size()], -1, 0.75)
 	# Rounded canopy from overlapping spheres of varied size and
 	# squash, never a cube of leaves.
-	for i in 5:
+	for i in 9:
 		var a := rng.randf_range(0.0, TAU)
-		var r := rng.randf_range(0.0, 0.30) * s
+		var r := rng.randf_range(0.0, 0.34) * s
 		var blob := _sphere(self,
 			p + off + Vector3(cos(a) * r, (1.08 + rng.randf_range(0.0, 0.34)) * s, sin(a) * r),
-			rng.randf_range(0.34, 0.54) * s,
-			g.lightened(rng.randf_range(-0.05, 0.10)),
+			rng.randf_range(0.22, 0.42) * s,
+			g.lightened(rng.randf_range(-0.14, 0.16)),
 			Vector3(rng.randf_range(0.9, 1.1), rng.randf_range(0.78, 0.95), rng.randf_range(0.9, 1.1)))
 		blob.rotation_degrees.y = rng.randf_range(0.0, 180.0)
 
@@ -3472,16 +3512,16 @@ func _rock(p: Vector3, x: int, y: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = _hash2(x, y, 61)
 	var base_col := _vary(_pal(x, y, Color(0.55, 0.56, 0.60)), x, y, 0.05)
-	for i in 4:
+	for i in 7:
 		var a := rng.randf_range(0.0, TAU)
-		var r := rng.randf_range(0.0, 0.24) if i > 0 else 0.0
+		var r := rng.randf_range(0.0, 0.30) if i > 0 else 0.0
 		var lump := _sphere(self,
 			p + Vector3(cos(a) * r, rng.randf_range(0.10, 0.24), sin(a) * r),
 			rng.randf_range(0.20, 0.44) if i == 0 else rng.randf_range(0.14, 0.26),
-			base_col.darkened(rng.randf_range(0.0, 0.10)),
+			base_col.darkened(rng.randf_range(-0.06, 0.18)),
 			Vector3(rng.randf_range(0.85, 1.15), rng.randf_range(0.6, 0.85), rng.randf_range(0.8, 1.1)))
-		lump.rotation_degrees = Vector3(rng.randf_range(-8.0, 8.0),
-			rng.randf_range(0.0, 180.0), rng.randf_range(-8.0, 8.0))
+		lump.rotation_degrees = Vector3(rng.randf_range(-18.0, 18.0),
+			rng.randf_range(0.0, 180.0), rng.randf_range(-18.0, 18.0))
 
 
 func _wood_post(holder: Node, pos: Vector3, wood: Color) -> void:
