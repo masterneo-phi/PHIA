@@ -4034,6 +4034,7 @@ func _build_object(obj: Dictionary) -> void:
 		"gate": _obj_gate(root, col)
 		"banner": _obj_banner(root, col)
 		"signboard": _signpost_at(root)
+		"ship": _obj_ship(root, col)
 		"water_tub": _obj_water_tub(root)
 		"pot": _obj_pot(root)
 		"crystal_table": _obj_crystal_table(root)
@@ -4334,6 +4335,28 @@ func _obj_banner(r: Node3D, col: Color) -> void:
 	_box(r, Vector3(0, 1.18, 0.03), Vector3(0.52, 0.85, 0.03), col)
 	_sphere(r, Vector3(0, 1.3, 0.06), 0.13, Color(0.95, 0.85, 0.4), Vector3(1, 1, 0.3))
 	_box(r, Vector3(0, 0.78, 0.03), Vector3(0.52, 0.1, 0.035), Color(0.95, 0.85, 0.4))
+
+
+func _obj_ship(r: Node3D, col: Color) -> void:
+	# Sailing ship (t_ship / t_gship sheets viewed whole: red-brown
+	# hull, cream sails, masts). Procedural hull + sails instead of
+	# the inflated-character fallback, which read as a tall doll.
+	var hull := Color(0.48, 0.24, 0.16)
+	var trim := Color(0.78, 0.62, 0.34)
+	var sail := Color(0.93, 0.90, 0.82)
+	_box(r, Vector3(0, 0.22, 0), Vector3(0.62, 0.34, 1.5), hull)
+	_box(r, Vector3(0, 0.42, -0.55), Vector3(0.5, 0.22, 0.5), hull.darkened(0.12))
+	_box(r, Vector3(0, 0.40, 0.62), Vector3(0.34, 0.20, 0.34), hull)
+	_box(r, Vector3(0, 0.40, 0), Vector3(0.68, 0.07, 1.54), trim)
+	for mz in [-0.38, 0.28]:
+		_cylinder(r, Vector3(0, 0.95, mz), 0.035, 1.25, Color(0.40, 0.28, 0.16))
+		for sy in [0.78, 1.12]:
+			var w := 0.62 if sy < 1.0 else 0.48
+			_box(r, Vector3(0, sy, mz + 0.05), Vector3(w, 0.30, 0.03), sail)
+			_box(r, Vector3(0, sy + 0.17, mz), Vector3(w + 0.08, 0.035, 0.035),
+				Color(0.40, 0.28, 0.16))
+	_box(r, Vector3(0.10, 1.62, 0.28), Vector3(0.20, 0.10, 0.02),
+		Color(0.80, 0.22, 0.20))
 
 
 func _signpost_at(r: Node3D) -> void:
@@ -8682,9 +8705,16 @@ func _update_status() -> void:
 
 func _reset_camera() -> void:
 	# North + 40 degrees; distance (user zoom) is preserved.
+	# The character comes to screen centre: dead-zone focus offset
+	# is cleared and focus snaps to the player.
 	_auto_camera_returning = false
 	_yaw_target = 0.0
 	_pitch = BASE_PITCH
+	if _player_cell.x >= 0:
+		_camera_focus_abs = _origin + _player_cell
+		_focus_target = _cell_pos(_player_cell.x, _player_cell.y) \
+			+ Vector3(0, 0.55, 0)
+		_focus = _focus_target
 
 
 func _rotate_camera(dyaw: float, dpitch: float) -> bool:

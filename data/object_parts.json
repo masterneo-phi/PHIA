@@ -314,6 +314,15 @@
   "kb-set06:L": {
    "part": "sign_inn",
    "color": "#7a5a38"
+  },
+  "t_ship": {
+   "part": "ship"
+  },
+  "t_gship": {
+   "part": "ship"
+  },
+  "t_gship2": {
+   "part": "ship"
   }
  },
  "patterns": [
