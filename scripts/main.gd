@@ -1956,7 +1956,12 @@ func _neighbor_ground_color(x: int, y: int) -> Color:
 	var part := _part_at(x, y)
 	match part:
 		"grass", "flower_grass":
-			return _pal_ground(Color(0.26, 0.56, 0.25))
+			# No edge blend toward grass: it painted a green
+			# fringe/frame on the dirt cells around water
+			# (2026-12-23 live report, repeated).  Grass cells
+			# themselves stay green; the boundary is the sheet
+			# edge, not a green bleed into neighbouring ground.
+			return Color(0, 0, 0, 0)
 		"tree", "rock", "fence", "signpost", "crate", "stairs", \
 				"stairs_up", "stairs_down":
 			return _ordinary_ground_color(x, y)
@@ -1972,12 +1977,19 @@ func _neighbor_ground_color(x: int, y: int) -> Color:
 			return _pal(x, y, Color(0.55, 0.58, 0.62))
 		"barrier_monster", "barrier_intelligent", "barrier_astral", \
 				"antimagic", "storehouse":
-			return _pal_entry(_space_pal_entry, Color(0.26, 0.56, 0.25))
+			return _ordinary_ground_color(x, y)
 	return Color(0, 0, 0, 0)
 
 
-func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color) -> void:
+func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
+		keep_green: bool = false) -> void:
 	var color := _adapt_color(color_in)
+	if not keep_green and color.g > color.r * 1.02 \
+			and color.g > color.b * 1.02:
+		# Non-grass ground sampled green (dirt/cobble/space on
+		# green sheets) is the central-4 / water-frame green.
+		# Cap green at the red level: earth/stone tone remains.
+		color.g = color.r
 	# Subdivided ground quad with vertex colours from smooth
 	# world-space noise, so tone drifts continuously across cell
 	# boundaries and no chip lattice shows. Skirt underneath so
@@ -2062,12 +2074,17 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color) -> void:
 			corner_low = minf(corner_low,
 				_terrain_h_smooth(float(x) + cfx, float(y) + cfz))
 	var side_col := color.darkened(0.22)
-	if side_col.g > side_col.r * 1.15 and side_col.g > side_col.b * 1.15:
+	if side_col.g > side_col.r * 1.02 and side_col.g > side_col.b * 1.02:
 		# Grass-green slab sides showed as a green frame around
-		# lowered water (2026-12-23 report): earth side instead.
-		side_col = side_col.lerp(Color(0.42, 0.34, 0.24), 0.72)
+		# lowered water (2026-12-23 report, repeated): the
+		# earlier 0.72 lerp still left an olive-green rim.
+		# The cut face of the ground is earth, full stop.
+		side_col = Color(0.40, 0.32, 0.22)
+	# Slab top stays below the sheet's lowest corner: at
+	# corner_low + 0.01 it poked through slopes as a rim
+	# frame around the cell (the green frame at water edges).
 	var thick := _box(self,
-		p + Vector3(0, corner_low - 0.16, 0),
+		p + Vector3(0, corner_low - 0.19, 0),
 		Vector3(1.0, 0.34, 1.0), side_col)
 	thick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	thick.set_meta("no_fade", true)
@@ -2800,7 +2817,9 @@ func _ordinary_ground_color(x: int, y: int) -> Color:
 	if idx < _cell_palette_grid.size() and _cell_palette_grid[idx] is Dictionary:
 		pal = (_cell_palette_grid[idx] as Dictionary).get("0", pal)
 	var col := _pal_entry(pal, Color(0.62, 0.48, 0.34))
-	if col.g > col.r * 1.08:
+	if col.g > col.r * 0.95:
+		# Even mildly green-dominant samples read as the
+		# central-4-cells dark green / water green frame.
 		return Color(0.62, 0.48, 0.34)
 	return col
 
@@ -2847,11 +2866,11 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 	var p := _cell_pos(x, y)
 	match part:
 		"grass":
-			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
+			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)), true)
 			if _hash2(x, y, 11) % 3 == 0:
 				_grass_tuft(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"flower_grass":
-			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
+			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)), true)
 			_flowers(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"dirt":
 			_terrain_tile(p, x, y, _pal(x, y, Color(0.62, 0.48, 0.34)))
@@ -3403,14 +3422,19 @@ func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
 	# stay indistinguishable), hence no lattice seams. A dark wet
 	# strip along land-facing edges makes the step read as a
 	# shoreline.
+	# Deep blue, not teal: the old (0.16,0.30,0.42) side face
+	# read as a green frame around lowered water.
 	_box(self, p + Vector3(0, -0.32, 0), Vector3(1.0, 0.2, 1.0),
-		Color(0.16, 0.30, 0.42))
+		Color(0.05, 0.15, 0.34))
 	var wcol := Color(0.14, 0.42, 0.72)
 	var warr: Array = _water_pal_entry.get("base", [])
 	if warr.size() >= 3:
 		wcol = wcol.lerp(Color(float(warr[0]), float(warr[1]),
 			float(warr[2])).srgb_to_linear(), 0.85)
 	wcol = _adapt_color(wcol)
+	if wcol.g > wcol.b * 0.92:
+		# Teal/green sampled water must not frame itself green.
+		wcol.g = wcol.b * 0.92
 	var mi := MeshInstance3D.new()
 	var mesh := BoxMesh.new()
 	mesh.size = Vector3(1.0, 0.06, 1.0)
@@ -15586,7 +15610,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.51")
+	check.call("version", VERSION == "0.1.52")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
