@@ -304,6 +304,7 @@ var _show_connect := false
 var _show_register := false
 var _show_paths := false
 var _show_chip := false
+var _show_chara := false
 var _show_sizes := false
 var _log_panel: PanelContainer
 var _chat_panel: PanelContainer
@@ -553,6 +554,8 @@ func _ready() -> void:
 			_show_paths = true
 		elif arg == "--show-chip":
 			_show_chip = true
+		elif arg == "--show-chara":
+			_show_chara = true
 		elif arg == "--show-sizes":
 			_show_sizes = true
 		elif arg.begins_with("--test-ui-shot="):
@@ -594,6 +597,8 @@ func _ready() -> void:
 		_show_paths_panel()
 	if _show_chip:
 		_show_chip_viewer()
+	if _show_chara:
+		_show_chara_viewer()
 	if _show_sizes:
 		_show_display_size_setting()
 	var mapping := _load_json("res://data/chip_parts.json")
@@ -14020,9 +14025,13 @@ func _build_chara_preview(graphic: String) -> Dictionary:
 		var debu := row == 0
 		for i in 4:
 			var root := Node3D.new()
-			root.position = Vector3(-2.7 + i * 1.8, 0.0, 1.05 if debu else -1.15)
+			# Small row on a raised shelf behind, large row on the
+			# ground in front: at one level the large bodies hid
+			# the small ones almost completely.
+			root.position = Vector3(-2.4 + i * 1.6,
+				0.0 if debu else 1.55, 1.1 if debu else -0.9)
 			root.rotation_degrees.y = float(dirs[i][1])
-			root.scale = Vector3.ONE * (1.55 if debu else 1.25)
+			root.scale = Vector3.ONE * (1.30 if debu else 1.05)
 			holder.add_child(root)
 			var before := _walk_actors.size()
 			var ok := _build_voxel_actor(root, {"graphic": graphic,
@@ -14031,9 +14040,13 @@ func _build_chara_preview(graphic: String) -> Dictionary:
 				var entry: Dictionary = _walk_actors[_walk_actors.size() - 1]
 				_walk_actors.remove_at(_walk_actors.size() - 1)
 				pairs.append(entry.get("frames", []))
-			var lab := _preview_label(String(dirs[i][0]),
-				root.position + Vector3(0, -0.28, 0.35))
-			holder.add_child(lab)
+			# Direction labels only on the front (large) row: the
+			# small row's labels hid behind the large bodies and
+			# doubled the letters on screen.
+			if debu:
+				var lab := _preview_label(String(dirs[i][0]),
+					root.position + Vector3(0, -0.28, 0.35))
+				holder.add_child(lab)
 	var ground := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(8.4, 4.6)
@@ -14041,6 +14054,8 @@ func _build_chara_preview(graphic: String) -> Dictionary:
 	ground.position = Vector3(0, -0.02, 0)
 	ground.material_override = _mat(Color(0.30, 0.34, 0.30))
 	holder.add_child(ground)
+	_box(holder, Vector3(0, 1.48, -0.9), Vector3(7.4, 0.12, 1.7),
+		Color(0.36, 0.38, 0.36))
 	return {"root": holder, "frames": pairs}
 
 
@@ -14224,7 +14239,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.33")
+	check.call("version", VERSION == "0.1.34")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible

@@ -216,10 +216,16 @@ func _build() -> void:
 	sun.light_energy = 1.15
 	_viewport.add_child(sun)
 	var camera := Camera3D.new()
-	camera.position = Vector3(0, 2.6, 8.2)
-	camera.fov = 40.0
+	camera.fov = 42.0
 	_viewport.add_child(camera)
-	camera.look_at(Vector3(0, 0.75, 0), Vector3.UP)
+	# look_at() fails before the camera is inside the tree (the
+	# window is built hidden), leaving it staring horizontally:
+	# the bodies sat huge at the bottom edge with the top row out
+	# of frame (2026-12-23 live report).  look_at_from_position
+	# works outside the tree.  Distance fits B/R/F/L x small/large
+	# inside the right pane.
+	camera.look_at_from_position(Vector3(0, 3.6, 11.4),
+		Vector3(0, 1.05, 0), Vector3.UP)
 	var timer := Timer.new()
 	timer.wait_time = 0.28
 	timer.autostart = true

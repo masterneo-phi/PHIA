@@ -181,10 +181,14 @@ func _build() -> void:
 	sun.light_energy = 1.15
 	_viewport.add_child(sun)
 	var camera := Camera3D.new()
-	camera.position = Vector3(0, 8.5, 10.5)
 	camera.fov = 46.0
 	_viewport.add_child(camera)
-	camera.look_at(Vector3(0, 0.2, 0), Vector3.UP)
+	# look_at() fails before the camera is inside the tree (the
+	# window is built hidden), leaving it staring horizontally
+	# over the board: the preview area was empty (2026-12-23 live
+	# report).  look_at_from_position works outside the tree.
+	camera.look_at_from_position(Vector3(0, 6.4, 7.9),
+		Vector3(0, 0.2, 0), Vector3.UP)
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
