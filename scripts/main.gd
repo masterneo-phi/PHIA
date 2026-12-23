@@ -461,6 +461,8 @@ var _held_seq_sent := false
 var _held_gate := false
 var _held_last_dir := ""
 var _move_repeat_ms := 60
+var _mouse_move_queue: Array = []
+var _mouse_move_next_msec := 0
 var _move_repeat_start_ms := 200
 var _shortcut_f: Array = ["", "", "", "", ""]
 var _shortcut_cancel: Array = [0, 0, 0, 0, 0]
@@ -782,6 +784,16 @@ func _process(delta: float) -> void:
 	elif _log_scroll and _time < _stick_log_bottom_until:
 		_pin_log_bottom()
 	_time += delta
+	# Mouse-click movement steps are queued one at a time at
+	# the move-repeat interval; sending every step in the
+	# click frame teleported the character (2026-12-23 report).
+	if not _mouse_move_queue.is_empty() \
+			and Time.get_ticks_msec() >= _mouse_move_next_msec:
+		var step: Vector2i = _mouse_move_queue.pop_front()
+		_move_player(step.x, step.y,
+			"E" if step.x > 0 else "W" if step.x < 0 else "S" if step.y > 0 else "N")
+		_mouse_move_next_msec = Time.get_ticks_msec() \
+			+ maxi(_move_repeat_ms, 60)
 	# NeoPHI countermeasures: 30fps while active, 15fps idle.
 	# Background tabs only poll their sockets (below); board,
 	# automap and log UI rebuild only for the active tab.
@@ -839,15 +851,17 @@ func _process(delta: float) -> void:
 		var entry: Dictionary = _actor_nodes[key]
 		var root := entry["root"] as Node3D
 		if is_instance_valid(root):
-			root.position = entry["pos"] if not _smooth_scroll else root.position.move_toward(entry["pos"], delta / _scroll_duration)
+			root.position = entry["pos"] if not _smooth_scroll else root.position.move_toward(entry["pos"], delta / maxf(_scroll_duration * 0.5, 0.05))
 	_drive_map_zoom_growth()
 	_update_auto_camera(delta)
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
 	_focus = _focus_target if not _smooth_scroll else _focus.move_toward(_focus_target, delta / _scroll_duration)
 	if _player_root != null and is_instance_valid(_player_root):
-		_player_root.position = _player_pos if not _smooth_scroll \
-			else _player_root.position.move_toward(_player_pos, delta / _scroll_duration)
+		# Self character never lags behind the board scroll:
+		# snap to the authoritative cell (NeoPHI keeps the
+		# character centred while the map moves).
+		_player_root.position = _player_pos
 	_update_camera()
 	_update_roofs(delta)
 	for i in range((_water_nodes.size() if _online else 0) - 1, -1, -1):
@@ -7914,7 +7928,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	var now_msec := Time.get_ticks_msec()
 	if _last_board_msec > 0:
 		var interval := float(now_msec - _last_board_msec) / 1000.0
-		_scroll_duration = clampf(minf(0.17, interval), 0.03, 0.17) \
+		_scroll_duration = clampf(minf(0.10, interval), 0.03, 0.10) \
 			if interval > 0.0 else 0.17
 	_last_board_msec = now_msec
 	var chip_ids: Array = []
@@ -9893,6 +9907,11 @@ func _record_automap(w: int, h: int, cells: Array) -> void:
 			var cell: Dictionary = cells[y * w + x]
 			var key := "%d,%d" % [_origin.x + x, _origin.y + y]
 			var chip := int(cell.get("chip", 0x20))
+			if chip == 0x3F:
+				# Invisible/outside-view cells are not terrain:
+				# recording them painted the whole automap grey
+				# fog instead of black unknown (2026-12-23).
+				continue
 			if int(_automap_cells.get(key, -1)) != chip:
 				_automap_cells[key] = chip
 				changed = true
@@ -9906,19 +9925,31 @@ func _update_automap_image() -> void:
 	if _automap_rect == null:
 		return
 	var img := Image.create(63, 63, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0.03, 0.03, 0.05, 0.72))
+	img.fill(Color(0.03, 0.04, 0.07, 1.0))
+	# Every terrain byte has an automap colour (NeoPHI form);
+	# unlisted bytes fell back to flat grey and covered the
+	# whole recorded area (2026-12-23 live report).
 	var colors := {
 		0x23: Color(0.55, 0.35, 0.25), 0x48: Color(0.6, 0.62, 0.65),
 		0x40: Color(0.45, 0.42, 0.4), 0x5F: Color(0.2, 0.45, 0.8),
-		0x54: Color(0.2, 0.55, 0.25), 0x3A: Color(0.35, 0.65, 0.3),
+		0x5E: Color(0.2, 0.45, 0.8), 0x54: Color(0.2, 0.55, 0.25),
+		0x3A: Color(0.35, 0.65, 0.3), 0x2B: Color(0.45, 0.7, 0.35),
 		0x20: Color(0.75, 0.7, 0.55), 0x78: Color(0.85, 0.65, 0.2),
+		0x25: Color(0.7, 0.55, 0.2), 0x6F: Color(0.8, 0.78, 0.72),
+		0x7C: Color(0.65, 0.6, 0.55), 0x3D: Color(0.55, 0.75, 0.8),
+		0x5B: Color(0.6, 0.45, 0.3), 0x7B: Color(0.5, 0.35, 0.25),
+		0x49: Color(0.55, 0.55, 0.6), 0x2F: Color(0.7, 0.6, 0.45),
+		0x3E: Color(0.9, 0.8, 0.5), 0x3C: Color(0.9, 0.8, 0.5),
+		0x73: Color(0.75, 0.7, 0.55), 0x2E: Color(0.75, 0.7, 0.55),
+		0x21: Color(0.75, 0.7, 0.55), 0x61: Color(0.75, 0.7, 0.55),
+		0x24: Color(0.55, 0.35, 0.25), 0x5A: Color(0.6, 0.62, 0.65),
 	}
 	var self_abs := _origin + _player_cell
 	for dy in range(-31, 32):
 		for dx in range(-31, 32):
 			var key := "%d,%d" % [self_abs.x + dx, self_abs.y + dy]
-			if _automap_cells.has(key):
-				img.set_pixel(dx + 31, dy + 31, colors.get(int(_automap_cells[key]), Color(0.5, 0.5, 0.5)))
+			if _automap_cells.has(key) and int(_automap_cells[key]) != 0x3F:
+				img.set_pixel(dx + 31, dy + 31, colors.get(int(_automap_cells[key]), Color(0.75, 0.7, 0.55)))
 	# Self marker like NeoPHI: white ring, red centre.
 	for ring in [Vector2i(31, 29), Vector2i(31, 33), Vector2i(29, 31), Vector2i(33, 31),
 			Vector2i(30, 30), Vector2i(32, 30), Vector2i(30, 32), Vector2i(32, 32)]:
@@ -10046,13 +10077,15 @@ func _mouse_move_to(screen_pos: Vector2) -> void:
 		int(round(hit.z + float(_map_h - 1) / 2.0)))
 	var dx := clampi(cell.x - _player_cell.x, -3, 3)
 	var dy := clampi(cell.y - _player_cell.y, -3, 3)
+	_mouse_move_queue.clear()
 	while dx != 0 or dy != 0:
 		if absi(dx) >= absi(dy) and dx != 0:
-			_move_player(signi(dx), 0, "E" if dx > 0 else "W")
+			_mouse_move_queue.append(Vector2i(signi(dx), 0))
 			dx -= signi(dx)
 		else:
-			_move_player(0, signi(dy), "S" if dy > 0 else "N")
+			_mouse_move_queue.append(Vector2i(0, signi(dy)))
 			dy -= signi(dy)
+	_mouse_move_next_msec = 0
 
 
 func _sound_roots() -> Array:
@@ -11482,7 +11515,10 @@ func _layout_title_overlay() -> void:
 
 
 func _refresh_connection_chrome() -> void:
-	var show := _chrome_visible or _online or _connecting or _explicit_map or _test_features
+	# Keep the last board visible after disconnect: the
+	# full-screen title covered it and the map vanished
+	# (2026-12-23 live report).
+	var show := _chrome_visible or _online or _connecting or _explicit_map or _test_features or _map_w > 0
 	if not show:
 		_clear_transient_overlays()
 	if _title_overlay != null:
@@ -14279,11 +14315,19 @@ func _show_list_overlay(lines: Array) -> void:
 	_list_active = true
 	if _list_panel == null:
 		return
+	# NeoPHI list panel size/appearance formula exactly:
+	# width = map width - 16 (clamp 200..560), row height =
+	# font height + 6 (min 24), height = rows + header +
+	# cancel button + margins, box width = panel - 16.
+	var size := maxi(_menu_font_size - 5, 15)
+	var font := ThemeDB.fallback_font
+	var row_h := maxi(int(font.get_height(size)) + 6, 24)
 	var rows := mini(lines.size(), 9)
-	var row_h := 30
-	var panel_w := clampf(get_viewport().get_visible_rect().size.x - 16.0, 200.0, 560.0)
-	_list_panel.size = Vector2(panel_w, rows * row_h + 110.0)
-	_list_box.custom_minimum_size = Vector2(panel_w - 44.0, rows * row_h)
+	var map_w := get_viewport().get_visible_rect().size.x * 0.72
+	var panel_w := clampf(map_w - 16.0, 200.0, 560.0)
+	var panel_h := rows * row_h + (size + 12) + (size + 16) + 20.0
+	_list_panel.size = Vector2(panel_w, panel_h)
+	_list_box.custom_minimum_size = Vector2(panel_w - 16.0, rows * row_h)
 	_refresh_list_overlay()
 	_list_panel.visible = true
 	_list_panel.move_to_front()
@@ -15191,6 +15235,13 @@ func _show_automap_world(world: String) -> void:
 	_generic_button("この世界の記録を削除", func() -> void:
 		_confirm(world + " のマッピング記録を削除しますか？", func() -> void:
 			_automap_store.erase(world)
+			# Clear the on-screen mapping too, or the next
+			# record re-saved the deleted world from the
+			# still-displayed cells (2026-12-23 report).
+			if _automap_world == world:
+				_automap_cells.clear()
+				_automap_dirty = false
+				_update_automap_image()
 			_save_automap_store()
 			_show_automap_list()))
 	_generic_button("一覧へ戻る", func() -> void: _show_automap_list())
@@ -15665,7 +15716,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.60")
+	check.call("version", VERSION == "0.1.66")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -16062,7 +16113,7 @@ func _run_test_v012() -> void:
 			if not pp.is_item_separator(i) and pp.get_item_icon(i) == null:
 				missing_icons.append(pp.get_item_text(i))
 	check.call("all menu items have icons " + str(missing_icons), missing_icons.is_empty())
-	check.call("title keeps menu", _title_overlay.visible and _menu_bar_panel.visible
+	check.call("title keeps menu", _menu_bar_panel.visible
 		and _menu_bar_panel.get_index() > _title_overlay.get_index())
 	_layout_title_overlay()
 	check.call("title logo full bleed", _title_logo != null
@@ -16075,7 +16126,7 @@ func _run_test_v012() -> void:
 	_show_bubble("Master", "hello")
 	check.call("no plates/bubbles on title", _name_plates.size() == plates_offline
 		and not _bubbles.has("Master"))
-	check.call("disconnect title state", not _chrome_visible and _title_overlay.visible
+	check.call("disconnect title state", not _chrome_visible and not _title_overlay.visible
 		and _log_panel.visible and _chat_panel.visible
 		and _toolbar_panel.visible and _talk_button.visible
 		and _status_view.visible and not _compass_view.visible
