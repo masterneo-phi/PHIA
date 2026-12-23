@@ -1665,35 +1665,54 @@ func _corner_h(x: int, y: int, cx: int, cy: int) -> float:
 
 
 func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
-	# Sloped ground quad with shared corner heights, plus a skirt
-	# box underneath so slopes never show a gap from the side.
-	var corners := [
-		Vector3(-0.5, _corner_h(x, y, -1, -1), -0.5),
-		Vector3(0.5, _corner_h(x, y, 1, -1), -0.5),
-		Vector3(0.5, _corner_h(x, y, 1, 1), 0.5),
-		Vector3(-0.5, _corner_h(x, y, -1, 1), 0.5),
-	]
+	# Subdivided ground quad with vertex colours from smooth
+	# world-space noise, so tone drifts continuously across cell
+	# boundaries and no chip lattice shows. Skirt underneath so
+	# slopes never gap; board-edge skirt blends into the dark
+	# background (no bright green frame / hakoniwa look).
+	var n := 4
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for idx in [0, 2, 1, 0, 3, 2]:
-		st.add_vertex(corners[idx])
+	for j in n:
+		for i in n:
+			var quad: Array = []
+			for c in [Vector2i(i, j), Vector2i(i + 1, j),
+					Vector2i(i + 1, j + 1), Vector2i(i, j + 1)]:
+				var fx := -0.5 + float(c.x) / float(n)
+				var fz := -0.5 + float(c.y) / float(n)
+				var wx := float(x + _origin.x) + fx
+				var wy := float(y + _origin.y) + fz
+				var wave := sin(wx * 1.9 + wy * 1.3) * 0.5 \
+					+ sin(wy * 2.7 - wx * 0.9 + 1.7) * 0.35 \
+					+ sin((wx + wy) * 4.1) * 0.15
+				var f := 1.0 + wave * 0.055
+				quad.append([Vector3(fx, _corner_h(x, y,
+					1 if fx > 0.0 else -1, 1 if fz > 0.0 else -1)
+					if absf(fx) == 0.5 and absf(fz) == 0.5
+					else _terrain_h_at(x, y), fz),
+					Color(color.r * f, color.g * f, color.b * f)])
+			for idx in [0, 2, 1, 0, 3, 2]:
+				st.set_color(quad[idx][1])
+				st.add_vertex(quad[idx][0])
 	st.generate_normals()
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.position = p
-	mi.material_override = _mat(color)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_texture = _grain_texture()
+	mat.uv1_triplanar = true
+	mat.uv1_scale = Vector3(0.32, 0.32, 0.32)
+	mat.roughness = 1.0
+	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
-	var lowest := minf(minf(corners[0].y, corners[1].y),
-		minf(corners[2].y, corners[3].y))
-	# Board-edge skirt blends into the dark background instead of
-	# showing a bright green frame (hakoniwa look, user report).
+	var lowest := _terrain_h_at(x, y)
 	var edge := x <= 0 or y <= 0 or x >= _map_w - 1 or y >= _map_h - 1
 	var skirt_col := Color(0.03, 0.05, 0.10) if edge else color.darkened(0.18)
 	var skirt := _box(self, p + Vector3(0, lowest - 0.14, 0),
 		Vector3(1.0, 0.28, 1.0), skirt_col)
 	skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
 
 # ------------------------------------------------------------- buildings
 ## Building inference from the flat board alone (the server map has
@@ -2457,7 +2476,11 @@ func _water_mat(col: Color) -> StandardMaterial3D:
 		return _mats[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = col
-	m.roughness = 0.35
+	m.albedo_texture = _grain_texture()
+	m.uv1_triplanar = true
+	m.uv1_scale = Vector3(0.22, 0.22, 0.22)
+	m.roughness = 0.12
+	m.metallic = 0.25
 	_mats[key] = m
 	return m
 
@@ -2484,6 +2507,16 @@ func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
 	mi.material_override = _water_mat(wcol)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
+	# Deterministic sparkle streaks (same for deep water).
+	for k in 2:
+		var h := _hash2(x, y, 71 + k * 13)
+		var sx := float(h % 60) / 100.0 - 0.3
+		var sz := float((h / 60) % 60) / 100.0 - 0.3
+		var streak := _box(self, p + Vector3(sx, -0.115, sz),
+			Vector3(0.34, 0.008, 0.045),
+			Color(0.75, 0.88, 1.0, 0.35))
+		streak.rotation_degrees.y = float(h % 50) - 25.0
+		streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if bank:
 		var wet := _vary(_pal_ground(Color(0.42, 0.38, 0.30)), x, y, 0.04)
 		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
@@ -3066,7 +3099,7 @@ func _rock_mat() -> StandardMaterial3D:
 	m.vertex_color_use_as_albedo = true
 	m.albedo_texture = _grain_texture()
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.6, 0.6, 0.6)
+	m.uv1_scale = Vector3(0.32, 0.32, 0.32)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	m.roughness = 1.0
 	_mats["__rock"] = m
@@ -5423,7 +5456,7 @@ func _grain_texture() -> ImageTexture:
 			var v11: float = coarse[((y0 + 1) % 16) * 16 + (x0 + 1) % 16]
 			var smooth: float = lerpf(lerpf(v00, v10, fx), lerpf(v01, v11, fx), fy)
 			var fine := float(_hash2(xx, yy, 167) % 100) / 100.0
-			var v: float = 0.93 + smooth * 0.055 + fine * 0.015
+			var v: float = 0.80 + smooth * 0.17 + fine * 0.06
 			img.set_pixel(xx, yy, Color(v, v, v))
 	img.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(img)
@@ -5439,7 +5472,7 @@ func _mat(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 	m.albedo_color = color
 	m.albedo_texture = _grain_texture()
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.6, 0.6, 0.6)
+	m.uv1_scale = Vector3(0.32, 0.32, 0.32)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	m.roughness = 1.0
 	if color.a < 1.0:
