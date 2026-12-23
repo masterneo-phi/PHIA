@@ -79,8 +79,19 @@ var _tab_dragging := false
 var _menu_font_size := 20
 var _tab_font_size := 20
 var _palette_icon_size := 0
-var _map_fit_window := true
-var _map_fixed_scale := 100
+# NeoPHI map zoom (map_view.gd): integer zoom 1..8.  Mode 0 fits
+# the window (largest integer zoom that fits; growth is one step
+# per external size/map change, shrink is immediate), mode 1 is a
+# fixed zoom regardless of board size.  In 3D the zoom sets the
+# camera distance inversely (dist = 24 / zoom), so switching
+# 21x15 -> 11x11 raises the zoom a step and the cells grow
+# instead of the whole board simply shrinking.
+var _map_zoom := 4
+var _map_zoom_mode := 0
+var _map_zoom_fixed := 3
+var _map_zoom_grow := false
+var _map_zoom_grow_until := 0
+var _camera_zoom_factor := 1.0
 var _rock_depth: Array = []  # distance into a rock mass per cell
 
 # --- server session (PHIA online mode) ---
@@ -676,6 +687,7 @@ func _process(delta: float) -> void:
 		var root := entry["root"] as Node3D
 		if is_instance_valid(root):
 			root.position = root.position.lerp(entry["pos"], minf(1.0, delta * 8.0))
+	_drive_map_zoom_growth()
 	_update_auto_camera(delta)
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
@@ -713,9 +725,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			_dist_target = clampf(_dist_target - 1.6, 9.0, 64.0)
+			_zoom_camera(1.08)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			_dist_target = clampf(_dist_target + 1.6, 9.0, 64.0)
+			_zoom_camera(1.0 / 1.08)
 		elif mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
 			_dragging = mb.pressed
 			if mb.pressed:
@@ -6084,7 +6096,7 @@ func _apply_map(event: Dictionary) -> void:
 		_reset_pet_trails()
 		_clear_board_holders()
 		_board_sig = ""
-		_dist_target = 17.0
+		_apply_map_zoom_distance()
 		_pitch = BASE_PITCH
 	var w := int(event.get("w", 0))
 	var h := int(event.get("h", 0))
@@ -6136,11 +6148,13 @@ func _apply_map(event: Dictionary) -> void:
 	if Vector2i(w, h) != get_meta("layout_dims", Vector2i.ZERO):
 		set_meta("layout_dims", Vector2i(w, h))
 		_layout_neophi_chrome()
-		# Board size changed (21x15 <-> 11x11 <-> 7x7): refit the
-		# camera so the smaller board fills the screen instead of
-		# leaving a wide green margin around it.
-		if _map_fit_window:
-			_dist_target = 24.0 if w >= 21 else (15.5 if w >= 11 else 11.0)
+		# Board size changed (21x15 <-> 11x11 <-> 7x7): NeoPHI
+		# treats this as an external size change and allows the
+		# integer zoom to grow one step if the smaller board now
+		# fits at a larger zoom; a larger board shrinks the zoom
+		# immediately to the fitting step.
+		_request_map_zoom_growth()
+		_update_map_zoom(Vector2i(w, h))
 
 
 func _update_camera_focus(w: int, h: int) -> void:
@@ -7374,6 +7388,8 @@ func _load_neophi_ini_common() -> void:
 		_config["host"] = String(cfg.get_value("Connection", "Host", ""))
 		_config["port"] = str(int(cfg.get_value("Connection", "Port", 20017)))
 		_view_size = 121 if int(cfg.get_value("Map", "MapSize", 315)) == 121 else 315
+		_map_zoom_mode = 1 if int(cfg.get_value("Map", "ZoomMode", 0)) == 1 else 0
+		_map_zoom_fixed = clampi(int(cfg.get_value("Map", "ZoomFixed", 3)), 1, 8)
 		_automap_enabled = bool(cfg.get_value("Map", "AutoMap", true))
 		_disp_magic_enabled = bool(cfg.get_value("Map", "DispMagicClientSide", true))
 		_log_scroll = not bool(cfg.get_value("Log", "ScrollStop", false))
@@ -7468,8 +7484,14 @@ func _load_config(path: String = "") -> bool:
 	_log_delete_tag = bool(cfg.get_value("phia", "log_delete_tag", false))
 	_log_save_time = bool(cfg.get_value("phia", "log_save_time", true))
 	_talk_pos_cfg = Vector2(float(cfg.get_value("phia", "talk_x", -1)), float(cfg.get_value("phia", "talk_y", -1)))
-	_map_fit_window = bool(cfg.get_value("phia", "map_fit_window", true))
-	_map_fixed_scale = clampi(int(cfg.get_value("phia", "map_fixed_scale", 100)), 40, 250)
+	if cfg.has_section_key("phia", "map_zoom_mode"):
+		_map_zoom_mode = 1 if int(cfg.get_value("phia", "map_zoom_mode", 0)) == 1 else 0
+		_map_zoom_fixed = clampi(int(cfg.get_value("phia", "map_zoom_fixed", 3)), 1, 8)
+	elif cfg.has_section_key("phia", "map_fit_window"):
+		# Migrate the old PHIA percent form: fit stays fit, a fixed
+		# percent becomes the nearest NeoPHI integer zoom.
+		_map_zoom_mode = 0 if bool(cfg.get_value("phia", "map_fit_window", true)) else 1
+		_map_zoom_fixed = clampi(int(round(3.0 * float(clampi(int(cfg.get_value("phia", "map_fixed_scale", 100)), 40, 250)) / 100.0)), 1, 8)
 	_alt_g_word = String(cfg.get_value("phia", "alt_g_word", "hi"))
 	_party_ctrl = bool(cfg.get_value("phia", "party_ctrl", true))
 	_loud_asterisk = clampi(int(cfg.get_value("phia", "loud_asterisk", 0)), 0, 2)
@@ -7557,8 +7579,8 @@ func _save_config() -> void:
 		cfg.set_value("phia", "talk_x", _talk_button.position.x)
 		cfg.set_value("phia", "talk_y", _talk_button.position.y)
 	cfg.set_value("phia", "palette_icon", _palette_icon_size)
-	cfg.set_value("phia", "map_fit_window", _map_fit_window)
-	cfg.set_value("phia", "map_fixed_scale", _map_fixed_scale)
+	cfg.set_value("phia", "map_zoom_mode", _map_zoom_mode)
+	cfg.set_value("phia", "map_zoom_fixed", _map_zoom_fixed)
 	cfg.set_value("phia", "alt_g_word", _alt_g_word)
 	cfg.set_value("phia", "party_ctrl", _party_ctrl)
 	cfg.set_value("phia", "loud_asterisk", _loud_asterisk)
@@ -7587,6 +7609,8 @@ func _save_config() -> void:
 	cfg.set_value("Connection", "Port", int(_port_edit.text) if _port_edit != null and _port_edit.text.is_valid_int() else 20017)
 	cfg.set_value("Skin", "SkinName", "Mine")
 	cfg.set_value("Map", "MapSize", _view_size)
+	cfg.set_value("Map", "ZoomMode", _map_zoom_mode)
+	cfg.set_value("Map", "ZoomFixed", _map_zoom_fixed)
 	cfg.set_value("Map", "AutoMap", _automap_enabled)
 	cfg.set_value("Map", "DispMagicClientSide", _disp_magic_enabled)
 	cfg.set_value("Disp", "MoveRepeatMs", _move_repeat_ms)
@@ -9511,9 +9535,19 @@ func _build_status_compass() -> void:
 			_ui_layer.move_child(node_v, 0)
 	if _compass_label != null:
 		_compass_label.visible = false
-	get_viewport().size_changed.connect(_layout_neophi_chrome)
+	get_viewport().size_changed.connect(_on_viewport_resized)
 	_layout_neophi_chrome()
 	_update_status_bars()
+
+
+func _on_viewport_resized() -> void:
+	# NeoPHI: a window resize is an external size change, so the
+	# integer map zoom may grow (one step, then driven for 1s);
+	# shrinking to fit is immediate.
+	_request_map_zoom_growth()
+	if _map_w_now > 0 and _map_h_now > 0:
+		_update_map_zoom(Vector2i(_map_w_now, _map_h_now))
+	_layout_neophi_chrome()
 
 
 func _layout_neophi_chrome() -> void:
@@ -9528,7 +9562,7 @@ func _layout_neophi_chrome() -> void:
 		_status_view.size = Vector2(vp.x - 12.0, sh)
 		area = _map_area_rect()
 	if _compass_view != null:
-		var px := float(32 * clampi(int(minf(vp.x / (maxi(_map_w, 11) * 32.0), vp.y / (maxi(_map_h, 11) * 32.0 + 16.0))), 1, 8))
+		var px := float(32 * _map_zoom)  # NeoPHI: one chip at current zoom
 		_compass_view.size = Vector2(px, px + clampf(px * 0.17, 8.0, 26.0) + 8.0)
 		_compass_view.position = Vector2(area.position.x + area.size.x - px - 8.0, area.position.y + area.size.y - _compass_view.size.y - 8.0)
 		_compass_view.visible = (_online or _connecting or _explicit_map) and _map_w_now > 0
@@ -11423,9 +11457,9 @@ func _camera_key(code: String, shift: bool, ctrl: bool, alt: bool, meta: bool) -
 			"ArrowDown":
 				_rotate_camera(0.0, -5.0)
 			"Equal", "NumpadAdd", "PageUp":
-				_dist_target = clampf(_dist_target - 2.0, 9.0, 64.0)
+				_zoom_camera(1.12)
 			"Minus", "NumpadSubtract", "PageDown":
-				_dist_target = clampf(_dist_target + 2.0, 9.0, 64.0)
+				_zoom_camera(1.0 / 1.12)
 			"KeyR", "Home":
 				_reset_camera()
 			"KeyC":
@@ -11445,9 +11479,9 @@ func _camera_key(code: String, shift: bool, ctrl: bool, alt: bool, meta: bool) -
 		"KeyS":
 			_rotate_camera(0.0, -5.0)
 		"KeyE", "PageUp", "NumpadAdd":
-			_dist_target = clampf(_dist_target - 2.0, 9.0, 64.0)
+			_zoom_camera(1.12)
 		"KeyQ", "PageDown", "NumpadSubtract":
-			_dist_target = clampf(_dist_target + 2.0, 9.0, 64.0)
+			_zoom_camera(1.0 / 1.12)
 		"KeyR", "Home", "Numpad0":
 			_reset_camera()
 		"KeyC":
@@ -12750,41 +12784,111 @@ func _show_display_size_setting() -> void:
 	_generic_close_button()
 
 
-func _apply_map_size_setting() -> void:
-	# NeoPHI MapSizeSetting, in 3D terms: fit the board to the
-	# window, or a fixed scale percent (camera distance inverse).
-	var base := 24.0 if _map_w >= 21 else 15.5
-	if _map_fit_window:
-		_dist_target = base
+func _request_map_zoom_growth() -> void:
+	# NeoPHI MapView.request_zoom_growth: allow one growth step,
+	# and keep driving for 1s so layout settling cannot eat it.
+	_map_zoom_grow = true
+	_map_zoom_grow_until = Time.get_ticks_msec() + 1000
+
+
+static func _map_zoom_fit(dims: Vector2i, area: Vector2) -> int:
+	# NeoPHI MapView._update_zoom fit: largest integer zoom whose
+	# board (32px chips, +16px headroom) fits the map area.
+	if dims.x <= 0 or dims.y <= 0 or area.x < 1.0 or area.y < 1.0:
+		return 1
+	var zw := int(area.x / float(dims.x * 32))
+	var zh := int(area.y / float(dims.y * 32 + 16))
+	return clampi(mini(zw, zh), 1, 8)
+
+
+func _apply_map_zoom_distance() -> void:
+	# 3D form of the integer zoom: cell apparent size is
+	# proportional to zoom, so camera distance is inverse.
+	# 24.0 is the zoom-1 distance (21x15 at the usual window
+	# size, as before); zoom 2 halves it, so an 11x11 board's
+	# cells double instead of the board merely shrinking.
+	if _eagle_active:
+		return
+	_dist_target = clampf(24.0 / float(maxi(_map_zoom, 1)) \
+			/ _camera_zoom_factor, 3.0, 64.0)
+
+
+func _zoom_camera(factor: float) -> void:
+	# PHIA camera zoom (wheel / Shift+Q,E): a multiplier on top
+	# of the NeoPHI map zoom, preserved across map-size changes
+	# and camera reset.
+	if _eagle_active:
+		_dist_target = clampf(_dist_target / factor, 9.0, 64.0)
+		return
+	_camera_zoom_factor = clampf(_camera_zoom_factor * factor, 0.35, 2.8)
+	_apply_map_zoom_distance()
+
+
+func _update_map_zoom(dims: Vector2i, area: Vector2 = Vector2.ZERO) -> void:
+	# NeoPHI MapView._update_zoom, verbatim rules: fixed mode
+	# pins the zoom whatever the board size; fit mode grows one
+	# step only when growth was requested (window resize, map
+	# size change, setting change) and shrinks immediately to
+	# the fitting step when the board no longer fits.
+	if dims.x <= 0 or dims.y <= 0:
+		return
+	var avail := area if area.x >= 1.0 and area.y >= 1.0 \
+		else _map_area_rect().size
+	if avail.x < 1.0 or avail.y < 1.0:
+		return
+	var before := _map_zoom
+	if _map_zoom_mode == 1:
+		_map_zoom = clampi(_map_zoom_fixed, 1, 8)
 	else:
-		_dist_target = clampf(base * 100.0 / float(maxi(_map_fixed_scale, 1)),
-			6.0, 45.0)
-	_log("マップサイズ: " + ("窓に合わせる" if _map_fit_window
-		else "固定 %d%%" % _map_fixed_scale))
+		var fit := _map_zoom_fit(dims, avail)
+		if fit > _map_zoom:
+			if _map_zoom_grow:
+				_map_zoom_grow = false
+				_map_zoom += 1
+		elif fit < _map_zoom:
+			_map_zoom_grow = false
+			_map_zoom = fit
+	_apply_map_zoom_distance()
+	if _map_zoom != before:
+		_layout_neophi_chrome()
+
+
+func _drive_map_zoom_growth() -> void:
+	# NeoPHI MapView._process growth drive: for 1s after a
+	# request, re-issue it while there is still room to grow.
+	if _map_zoom_mode == 1 or _map_w_now <= 0 or _map_h_now <= 0:
+		return
+	if Time.get_ticks_msec() > _map_zoom_grow_until:
+		return
+	var dims := Vector2i(_map_w_now, _map_h_now)
+	if _map_zoom_fit(dims, _map_area_rect().size) > _map_zoom:
+		_map_zoom_grow = true
+		_update_map_zoom(dims)
+
+
+func _apply_map_size_setting() -> void:
+	# NeoPHI apply_map_zoom: reflect mode/fixed and request growth.
+	_request_map_zoom_growth()
+	if _map_w_now > 0 and _map_h_now > 0:
+		_update_map_zoom(Vector2i(_map_w_now, _map_h_now))
+	else:
+		_map_zoom = clampi(_map_zoom_fixed, 1, 8) \
+			if _map_zoom_mode == 1 else _map_zoom
+		_apply_map_zoom_distance()
 
 
 func _show_map_size_setting() -> void:
+	# NeoPHI MapSizeSetting dialog: mode + fixed zoom 1..8 only.
 	_show_generic("マップサイズ設定")
-	var lab := Label.new()
-	lab.text = "地図の倍率を窓に合わせるか、固定倍率にするかを設定します。\n表示は11×11と新マップ21×15（7マス世界は7×7表示）です。"
-	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_generic_box.add_child(lab)
-	var fit := CheckBox.new()
-	fit.text = "窓に合わせる"
-	fit.button_pressed = _map_fit_window
-	_generic_box.add_child(fit)
-	var scale_spin := _spin_row("固定倍率 %", _map_fixed_scale, 40, 250)
-	var view_option := OptionButton.new()
-	view_option.add_item("新マップ 21×15", 315)
-	view_option.add_item("11x11", 121)
-	view_option.selected = 0 if _view_size == 315 else 1
-	_generic_box.add_child(view_option)
-	_generic_button("適用して保存", func() -> void:
-		_map_fit_window = fit.button_pressed
-		_map_fixed_scale = int(scale_spin.value)
-		var wanted := view_option.get_selected_id()
-		if wanted != _view_size:
-			_cycle_view_size()
+	var mode_option := OptionButton.new()
+	mode_option.add_item("窓に合わせる", 0)
+	mode_option.add_item("固定倍率", 1)
+	mode_option.selected = _map_zoom_mode
+	_generic_box.add_child(mode_option)
+	var zoom_spin := _spin_row("倍率", _map_zoom_fixed, 1, 8)
+	_generic_button("設定", func() -> void:
+		_map_zoom_mode = mode_option.selected
+		_map_zoom_fixed = int(zoom_spin.value)
 		_apply_map_size_setting()
 		_save_config()
 		_generic_panel.visible = false)
@@ -13067,7 +13171,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.23")
+	check.call("version", VERSION == "0.1.24")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -13274,9 +13378,9 @@ func _run_test_v012() -> void:
 		and PhiVersion.about_text().contains("Godot "))
 	check.call("update check tag fallback",
 		PhiaFeatures.parse_latest_tag(
-			'[{"name":"v0.1.9"},{"name":"v0.1.23"},{"name":"test"}]')
-			== "v0.1.23"
-		and PhiaFeatures.version_is_newer("v0.1.24", VERSION)
+			'[{"name":"v0.1.9"},{"name":"v0.1.25"},{"name":"test"}]')
+			== "v0.1.25"
+		and PhiaFeatures.version_is_newer("v0.1.25", VERSION)
 		and not PhiaFeatures.version_is_newer("v" + VERSION, VERSION))
 	check.call("shortcut dialog NeoPHI contents",
 		sc_joined.contains("Alt+G") and sc_joined.contains("リスト")
@@ -13392,6 +13496,29 @@ func _run_test_v012() -> void:
 	_yaw_target = 90.0
 	_reset_camera()
 	check.call("camera reset keeps zoom", _dist_target == 24.0 and _yaw_target == 0.0)
+	# NeoPHI map zoom: 21x15 -> 11x11 grows a step (cells double,
+	# board does not merely shrink); back to 21x15 shrinks at once.
+	var zoom_area := Vector2(1268, 850)
+	_map_zoom_mode = 0
+	_camera_zoom_factor = 1.0
+	_map_zoom = 4
+	_update_map_zoom(Vector2i(21, 15), zoom_area)
+	check.call("map zoom 21x15 fit", _map_zoom == 1 and absf(_dist_target - 24.0) < 0.01)
+	_request_map_zoom_growth()
+	_update_map_zoom(Vector2i(11, 11), zoom_area)
+	check.call("map zoom 11x11 grows", _map_zoom == 2 and absf(_dist_target - 12.0) < 0.01)
+	_request_map_zoom_growth()
+	_update_map_zoom(Vector2i(7, 7), zoom_area)
+	check.call("map zoom 7x7 grows", _map_zoom == 3 and absf(_dist_target - 8.0) < 0.01)
+	_update_map_zoom(Vector2i(21, 15), zoom_area)
+	check.call("map zoom back shrinks", _map_zoom == 1 and absf(_dist_target - 24.0) < 0.01)
+	_map_zoom_mode = 1
+	_map_zoom_fixed = 3
+	_update_map_zoom(Vector2i(21, 15), zoom_area)
+	check.call("map zoom fixed", _map_zoom == 3 and absf(_dist_target - 8.0) < 0.01)
+	_map_zoom_mode = 0
+	_map_zoom = 1
+	_apply_map_zoom_distance()
 	# Dead zone: focus stays inside central 7x7.
 	_origin = Vector2i(100, 100)
 	_player_cell = Vector2i(10, 7)
