@@ -391,6 +391,9 @@ var _detect_list_window: PhiAppraisalWindow
 var _analyze_list_window: PhiAppraisalWindow
 var _bubbles: Dictionary = {}
 var _name_plates: Array = []
+var _search_hint_name := true  # NeoPHI [Map] SearchHintName
+var _hover_hint: PanelContainer
+var _hover_hint_label: Label
 var _door_metal_cache: Dictionary = {}  # abs cell -> bool, stable door material
 var _midi_player: MidiPlayer = null
 var _bgm_speed := 100
@@ -4934,11 +4937,8 @@ func _actor_label(root: Node3D, actor: Dictionary) -> void:
 	if nm == "":
 		return
 	if nm == _self_name or root == _player_root:
-		# Own name only while the cursor is on the character.
-		var label := nm
-		if _world_name != "":
-			label += "@" + _world_name
-		_add_name_plate(root, label, true)
+		# NeoPHI: no constant plate for self.  The hover hint
+		# (_update_hover_hint) shows it only under the cursor.
 		return
 	_add_name_plate(root, nm)
 
@@ -4999,6 +4999,112 @@ func _update_name_plates() -> void:
 		panel.size = sz
 		panel.position = Vector2(sp.x - sz.x * 0.5, sp.y + 4.0)
 	_name_plates = kept
+
+
+const PET_TYPE_NAMES := {"fairy": "妖精", "cat": "猫", "dog": "犬", "bird": "鳥"}
+
+
+func _hover_text_for(cname: String) -> String:
+	# NeoPHI map_view.hover_text_for, same lines and order:
+	# name / pet name (type) / job sex.  No world suffix.
+	var lines: Array[String] = [cname]
+	if _pets.has(cname):
+		var pet: Dictionary = _pets[cname]
+		var tname: String = PET_TYPE_NAMES.get(str(pet.get("type", "")), "")
+		if not tname.is_empty():
+			lines.append("%s (%s)" % [str(pet.get("name", "")), tname])
+	var job := ""
+	var sex := ""
+	if cname == _self_name:
+		job = _self_job
+		sex = _self_sex
+	elif _jobs_by_chr.has(cname):
+		var ji: Dictionary = _jobs_by_chr[cname]
+		job = str(ji.get("job", ""))
+		sex = str(ji.get("sex", ""))
+	var parts: Array[String] = []
+	if not job.is_empty():
+		parts.append(job)
+	if not sex.is_empty():
+		parts.append(sex)
+	if not parts.is_empty():
+		lines.append(" ".join(parts))
+	return "\n".join(lines)
+
+
+func _hide_hover_hint() -> void:
+	if _hover_hint != null and is_instance_valid(_hover_hint):
+		_hover_hint.visible = false
+
+
+func _update_hover_hint() -> void:
+	# NeoPHI show_hover_hint: any character under the cursor
+	# (self included), hint beside the mouse (+14,+14), black
+	# 55% rounded plate, white text at menu font size.  Gated by
+	# [Map] SearchHintName (default on).  Constant plates stay
+	# as before: others/objects always, self never.
+	if not _online or not _search_hint_name or _camera == null \
+			or not _map_overlays_allowed():
+		_hide_hover_hint()
+		return
+	var hovered := get_viewport().gui_get_hovered_control()
+	if hovered != null and hovered != _hover_hint \
+			and hovered != _hover_hint_label:
+		_hide_hover_hint()
+		return
+	var mouse := get_viewport().get_mouse_position()
+	var best_name := ""
+	var best_dist := INF
+	for key in _actor_nodes:
+		var entry: Dictionary = _actor_nodes[key]
+		var root := entry.get("root") as Node3D
+		var cname := String(entry.get("name", ""))
+		if root == null or not is_instance_valid(root) or cname == "" \
+				or not root.is_inside_tree() \
+				or _camera.is_position_behind(root.global_position):
+			continue
+		var sp := _camera.unproject_position(root.global_position)
+		var cell_px := maxf(
+			sp.distance_to(_camera.unproject_position(
+				root.global_position + Vector3(1, 0, 0))),
+			sp.distance_to(_camera.unproject_position(
+				root.global_position + Vector3(0, 0, 1))))
+		var big := bool(entry.get("big", false))
+		var center := sp + Vector2(0, -cell_px * (0.65 if big else 0.45))
+		var dist := mouse.distance_to(center)
+		if dist < maxf(28.0, cell_px * (0.85 if big else 0.55)) \
+				and dist < best_dist:
+			best_dist = dist
+			best_name = cname
+	if best_name == "":
+		_hide_hover_hint()
+		return
+	if _hover_hint == null or not is_instance_valid(_hover_hint):
+		_hover_hint = PanelContainer.new()
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color(0, 0, 0, 0.55)
+		style.set_corner_radius_all(4)
+		style.content_margin_left = 6
+		style.content_margin_right = 6
+		style.content_margin_top = 2
+		style.content_margin_bottom = 2
+		_hover_hint.add_theme_stylebox_override("panel", style)
+		_hover_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_hover_hint_label = Label.new()
+		_hover_hint_label.add_theme_color_override("font_color", Color.WHITE)
+		_hover_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_hover_hint.add_child(_hover_hint_label)
+		_ui_layer.add_child(_hover_hint)
+	_hover_hint_label.add_theme_font_size_override("font_size", _menu_font_size)
+	_hover_hint_label.text = _hover_text_for(best_name)
+	_hover_hint.visible = true
+	var sz := _hover_hint.get_combined_minimum_size()
+	_hover_hint.size = sz
+	var vp := get_viewport().get_visible_rect().size
+	var pos := mouse + Vector2(14, 14)
+	pos.x = minf(pos.x, maxf(0.0, vp.x - sz.x - 2.0))
+	pos.y = minf(pos.y, maxf(0.0, vp.y - sz.y - 2.0))
+	_hover_hint.position = pos
 
 
 # ------------------------------------------------------- voxel characters
@@ -6076,6 +6182,7 @@ func _clear_transient_overlays() -> void:
 		if panel != null and is_instance_valid(panel):
 			(panel as Node).queue_free()
 	_name_plates.clear()
+	_hide_hover_hint()
 	for pair_v in _zzz_frames:
 		for node_v in (pair_v as Array):
 			if node_v != null and is_instance_valid(node_v):
@@ -6961,6 +7068,8 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 				(_actor_nodes[key] as Dictionary)["root"]):
 			var entry: Dictionary = _actor_nodes[key]
 			entry["pos"] = pos
+			entry["name"] = name
+			entry["big"] = big
 			(entry["root"] as Node3D).rotation_degrees.y = \
 				{"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(dir, 0.0)
 		else:
@@ -6972,7 +7081,7 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 					or _is_corpse_name(name),
 				"color": "#d64541" if is_self else "#4a7ab5"}
 			_build_actor(actor, is_self)
-			_actor_nodes[key] = {"root": _last_actor_root, "pos": pos}
+			_actor_nodes[key] = {"root": _last_actor_root, "pos": pos, "name": name, "big": big}
 		_actor_markers(_actor_nodes[key], int(ch.get("cn", 0)),
 			int(ch.get("status", 0)))
 		if is_self:
@@ -7841,6 +7950,7 @@ func _load_neophi_ini_common() -> void:
 		_map_zoom_mode = 1 if int(cfg.get_value("Map", "ZoomMode", 0)) == 1 else 0
 		_map_zoom_fixed = clampi(int(cfg.get_value("Map", "ZoomFixed", 3)), 1, 8)
 		_automap_enabled = bool(cfg.get_value("Map", "AutoMap", true))
+		_search_hint_name = bool(cfg.get_value("Map", "SearchHintName", true))
 		_disp_magic_enabled = bool(cfg.get_value("Map", "DispMagicClientSide", true))
 		_log_scroll = not bool(cfg.get_value("Log", "ScrollStop", false))
 		_log_autosave = bool(cfg.get_value("Log", "LogAutoSave", false))
@@ -7897,6 +8007,8 @@ func _load_config(path: String = "") -> bool:
 	_bgm_enabled = bool(cfg.get_value("phia", "bgm", true))
 	_se_enabled = bool(cfg.get_value("phia", "se", true))
 	_automap_enabled = bool(cfg.get_value("phia", "automap", true))
+	if cfg.has_section_key("phia", "search_hint_name"):
+		_search_hint_name = bool(cfg.get_value("phia", "search_hint_name", true))
 	_log_image_enabled = bool(cfg.get_value("phia", "log_image", true))
 	_disp_magic_enabled = bool(cfg.get_value("phia", "disp_magic", true))
 	_log_time = bool(cfg.get_value("phia", "log_time", true))
@@ -7995,6 +8107,7 @@ func _save_config() -> void:
 	cfg.set_value("phia", "bgm", _bgm_enabled)
 	cfg.set_value("phia", "se", _se_enabled)
 	cfg.set_value("phia", "automap", _automap_enabled)
+	cfg.set_value("phia", "search_hint_name", _search_hint_name)
 	cfg.set_value("phia", "log_image", _log_image_enabled)
 	cfg.set_value("phia", "disp_magic", _disp_magic_enabled)
 	cfg.set_value("phia", "log_time", _log_time)
@@ -8062,6 +8175,7 @@ func _save_config() -> void:
 	cfg.set_value("Map", "ZoomMode", _map_zoom_mode)
 	cfg.set_value("Map", "ZoomFixed", _map_zoom_fixed)
 	cfg.set_value("Map", "AutoMap", _automap_enabled)
+	cfg.set_value("Map", "SearchHintName", _search_hint_name)
 	cfg.set_value("Map", "DispMagicClientSide", _disp_magic_enabled)
 	cfg.set_value("Disp", "MoveRepeatMs", _move_repeat_ms)
 	cfg.set_value("Disp", "MoveRepeatStartMs", _move_repeat_start_ms)
@@ -9590,6 +9704,7 @@ func _v012_process(_delta: float) -> void:
 	_repeat_ticks()
 	_update_bubbles()
 	_update_name_plates()
+	_update_hover_hint()
 	if _automap_dirty and Time.get_ticks_msec() - _automap_save_msec > 3000:
 		_automap_save_msec = Time.get_ticks_msec()
 		_save_automap_store()
@@ -13723,7 +13838,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.26")
+	check.call("version", VERSION == "0.1.27")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -13871,9 +13986,17 @@ func _run_test_v012() -> void:
 	check.call("end edit closes sign window", not _medit_window.visible)
 	var plates_before := _name_plates.size()
 	_actor_label(Node3D.new(), {"name": _self_name})
-	check.call("self name plate hover only", _name_plates.size() == plates_before + 1 and bool(_name_plates[-1].get("hover", false)))
+	check.call("self no constant name plate", _name_plates.size() == plates_before)
 	_actor_label(Node3D.new(), {"name": "Other"})
-	check.call("other name plate shown", _name_plates.size() == plates_before + 2)
+	check.call("other name plate shown", _name_plates.size() == plates_before + 1)
+	_pets["Other"] = {"type": "bird", "name": "Piyo", "active": true}
+	_jobs_by_chr["Other"] = {"job": "魔法使い", "sex": "女性"}
+	check.call("hover text NeoPHI lines", _hover_text_for("Other") == "Other\nPiyo (鳥)\n魔法使い 女性")
+	_self_job = "剣士"
+	_self_sex = "男性"
+	check.call("hover text self no world", _hover_text_for(_self_name) == _self_name + "\n剣士 男性")
+	_pets.erase("Other")
+	_jobs_by_chr.erase("Other")
 	_door_metal_cache.clear()
 	check.call("iron door material stable", _resolve_door_metal(3, 3, 8, 0)
 		and _resolve_door_metal(3, 3, 0, 8)
