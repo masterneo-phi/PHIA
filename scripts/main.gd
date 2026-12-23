@@ -383,6 +383,8 @@ var _login_notice_count := 0
 var _debug_log_path := ""
 var _bigmap_pending_since := 0
 var _bigmap_attempts := 0
+var _bigmap_watch_since := 0
+var _bigmap_fell_back := false
 var _newmap_fell_back := false
 var _map_w_now := 0
 var _map_h_now := 0
@@ -1100,7 +1102,8 @@ func _build_environment(style: String = "") -> void:
 	far.mesh = plane
 	far.position = Vector3(0, -0.42, 0)
 	var fm := StandardMaterial3D.new()
-	fm.albedo_color = Color(0.04, 0.06, 0.11)
+	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fm.albedo_color = Color.BLACK
 	fm.roughness = 1.0
 	far.material_override = fm
 	far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -3340,7 +3343,8 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			"rock", "fence", "signpost", "crate", "stairs",
 			"stairs_up", "stairs_down", "storehouse",
 			"barrier_monster", "barrier_intelligent",
-			"barrier_astral", "antimagic", "water", "deep_water"]):
+			"barrier_astral", "antimagic", "water", "deep_water",
+			"invisible"]):
 		# Floor height follows terrain undulation: ground-tile
 		# floors/walls/plates/circles were built at y=0 while
 		# the terrain sheet undulated around them
@@ -3604,21 +3608,22 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			if bool(get_meta("chip_preview", false)):
 				_preview_marker(p, Color(0.55, 0.75, 1.0, 0.40))
 		"invisible":
-			# Unknown / '?' cells are outside the visible area:
-			# draw the dark surroundings seamlessly (2026-12-23
-			# live report: beige checker slabs filled both sides
-			# of the view).  No terrain, no checker, no green.
+			# Unknown / '?' cells are outside the visible area and
+			# are black in NeoPHI.  Tinting them from neighbouring
+			# ground made a huge olive-green plane beside the map
+			# (2026-12-23 live report: the invisible range is not
+			# black).  Use a flush, unshaded pure-black slab so
+			# lighting, fog colour and ground colour cannot lift
+			# or tint it; no terrain, checker, AO or green.
 			if bool(get_meta("chip_preview", false)):
 				_space_ground_cell(p, x, y)
 			else:
-				# Not a flush black checker tile: sink below the
-				# floor and tint from the neighbouring ground, so
-				# unknown cells inside a plaza/pond read as shadowed
-				# surroundings, not holes (2026-12-23 screenshot).
-				var void_col := _underlay_color(x, y).darkened(0.35)
-				void_col = void_col.lerp(Color(0.03, 0.04, 0.07), 0.25)
-				var void_slab := _box(self, p + Vector3(0, -0.42, 0),
-					Vector3(1.02, 0.52, 1.02), void_col)
+				var void_slab := _box(self, p + Vector3(0, -0.26, 0),
+					Vector3(1.02, 0.52, 1.02), Color.BLACK)
+				var void_mat := StandardMaterial3D.new()
+				void_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				void_mat.albedo_color = Color.BLACK
+				void_slab.material_override = void_mat
 				void_slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				void_slab.set_meta("no_fade", true)
 			if bool(get_meta("chip_preview", false)):
@@ -3691,7 +3696,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_terrain_tile(p, x, y, _underlay_color(x, y))
 	# Cheap AO: a soft dark strip where open ground meets a wall,
 	# so buildings sit on the ground instead of floating on it.
-	if not (part in WALL_PARTS) and not (part in ["water", "deep_water"]):
+	if not (part in WALL_PARTS) and not (part in ["water", "deep_water", "invisible"]):
 		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 			var d: Vector2i = d_v
 			if _part_at(x + d.x, y + d.y) in WALL_PARTS:
@@ -8459,8 +8464,13 @@ func _on_net_closed(force: bool = false) -> void:
 
 func _check_bigmap_watchdog() -> void:
 	# NeoPHI shape: enter at 57, wait 800ms, request desired
-	# 121/315 once, watch 1500ms, retry/fall back. No request is
-	# driven by repeated #name or map-size replies.
+	# 121/315, watch 1500ms, resend, then fall back a step
+	# (315 -> 121 -> 57) for this connection only.  The old
+	# PHIA watchdog treated a 7x7 board as "reached" after one
+	# attempt and its retry branch could never fire (pending
+	# was cleared on request), so a server silent to 315 --
+	# World Mediation / Gateway -- stayed 7x7 forever instead
+	# of falling back to 11x11 (2026-12-23 live report).
 	if not _online or _net == null or not _net.is_open():
 		return
 	var now := Time.get_ticks_msec()
@@ -8468,40 +8478,48 @@ func _check_bigmap_watchdog() -> void:
 		if now - _bigmap_pending_since >= 800:
 			_bigmap_pending_since = 0
 			var target := 121 if _newmap_fell_back else _view_size
+			if _bigmap_fell_back:
+				target = 57
 			if target > _net.map_size:
 				_bigmap_attempts = 1
+				_bigmap_watch_since = now
 				_upgrade_requested = target == 315
 				_net.send_line("#ex-map style=solid")
 				_net.send_line("#ex-map size=%d" % target)
 		return
 	if _net.map_size not in [121, 315]:
+		_bigmap_watch_since = 0
+		_bigmap_attempts = 0
 		return
 	var reached := (_map_w_now == 21 and _map_h_now == 15) if _net.map_size == 315 else (_map_w_now == 11 and _map_h_now == 11)
-	if _map_w_now == 7 and _map_h_now == 7 and _bigmap_attempts >= 1:
-		# 7-cell world (World Mediation): the board stays 7x7
-		# however often 121/315 is requested.  Without this the
-		# watchdog re-sent #ex-map size forever and the repeated
-		# map renegotiation ate movement steps -- facing turned
-		# but the character never moved (2026-12-23 report).
-		reached = true
 	if reached:
 		_bigmap_attempts = 0
+		_bigmap_watch_since = 0
 		return
 	if _bigmap_attempts == 0:
 		_bigmap_attempts = 1
-		_bigmap_pending_since = now - 800 + 1500
-	elif now - _bigmap_pending_since >= 1500 and _bigmap_pending_since != 0:
-		_bigmap_pending_since = 0
-		if _net.map_size == 315 and _bigmap_attempts >= 2:
-			_newmap_fell_back = true
-			_net.send_line("#ex-map size=121")
-		elif _bigmap_attempts < 3:
-			_bigmap_attempts += 1
-			_net.send_line("#ex-map size=%d" % _net.map_size)
-			_bigmap_pending_since = now - 800 + 1500
-		else:
-			_bigmap_attempts = 0
-			_bigmap_pending_since = 0
+	if _bigmap_watch_since == 0:
+		_bigmap_watch_since = now
+		return
+	if now - _bigmap_watch_since < 1500:
+		return
+	_bigmap_watch_since = now
+	if _net.map_size == 315 and _bigmap_attempts >= 2:
+		_newmap_fell_back = true
+		_bigmap_attempts = 1
+		_net.send_line("#ex-map size=121")
+	elif _bigmap_attempts < 3:
+		_bigmap_attempts += 1
+		_net.send_line("#ex-map size=%d" % _net.map_size)
+	elif _net.map_size == 315:
+		_newmap_fell_back = true
+		_bigmap_attempts = 1
+		_net.send_line("#ex-map size=121")
+	else:
+		_bigmap_fell_back = true
+		_bigmap_attempts = 0
+		_bigmap_watch_since = 0
+		_net.send_line("#ex-map size=57")
 
 func _on_net_event(event: Dictionary) -> void:
 	_net_events_this_frame += 1
@@ -8541,6 +8559,7 @@ func _on_net_event(event: Dictionary) -> void:
 					_bigmap_pending_since = Time.get_ticks_msec()
 					_bigmap_attempts = 0
 					_newmap_fell_back = false
+					_bigmap_fell_back = false
 					print("PHIA online: login ", _self_name)
 			if event.has("mapset"):
 				_mapset = String(event["mapset"])
@@ -8651,6 +8670,7 @@ func _on_net_event(event: Dictionary) -> void:
 			_bigmap_attempts = 0
 			_bigmap_pending_since = 0
 			_newmap_fell_back = false
+			_bigmap_fell_back = false
 			_held_moves.clear()
 			if _chat_edit != null and _chat_edit.has_focus():
 				_chat_edit.release_focus()
@@ -8702,6 +8722,30 @@ func _on_net_event(event: Dictionary) -> void:
 			_debug_log("map size reply %d count=%d login_notices=%d m315_frames=%d" % [reply, _map_reply_count, _login_notice_count, _m315_frame_count])
 			# No user notice for map size (NeoPHI shows none; the
 			# 7x7 follow / 11x11 fallback is internal state).
+			# NeoPHI reply handling: 315 answered 121 = new map
+			# unsupported here, fall back at once; 315 answered
+			# 57 = ask 121; 121 answered 57 = 11x11 unsupported.
+			if _net != null:
+				if reply == _net.map_size:
+					_bigmap_watch_since = 0
+				elif _net.map_size == 315 and reply == 121:
+					_newmap_fell_back = true
+					_net.map_size = 121
+					_bigmap_attempts = 0
+					_bigmap_watch_since = 0
+				elif _net.map_size == 315 and reply == 57:
+					_newmap_fell_back = true
+					_bigmap_attempts = 1
+					_bigmap_watch_since = Time.get_ticks_msec()
+					_net.send_line("#ex-map size=121")
+				elif _net.map_size == 121 and reply == 57:
+					_bigmap_fell_back = true
+					_net.map_size = 57
+					_bigmap_attempts = 0
+					_bigmap_watch_since = 0
+				elif reply in [57, 121, 315]:
+					_net.map_size = reply
+					_bigmap_watch_since = 0
 
 
 func _mapset_style(sheet: String) -> Dictionary:
@@ -9484,7 +9528,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_slab_nodes.clear()
 		_slab_dims = Vector2i(w, h)
 		_slab_nodes.append(_no_fade(_box(self, Vector3(0, -0.62, 0),
-			Vector3(w - 0.04, 0.55, h - 0.04), Color(0.03, 0.04, 0.07))))
+			Vector3(w - 0.04, 0.55, h - 0.04), Color.BLACK)))
 	# Cells diff.
 	var seen_cells := {}
 	_water_nodes.clear()
@@ -14604,8 +14648,9 @@ func _set_view_size(wanted: int) -> void:
 		_net.desired_map_size = _view_size
 		_upgrade_requested = _view_size == 315
 		_newmap_fell_back = false
+		_bigmap_fell_back = false
 		_bigmap_attempts = 1
-		_bigmap_pending_since = Time.get_ticks_msec() - 800 + 1500
+		_bigmap_watch_since = Time.get_ticks_msec()
 		_net.send_line("#ex-map style=solid")
 		_net.send_line("#ex-map size=%d" % _view_size)
 	_save_config()
@@ -16346,7 +16391,7 @@ func _play_bgm_path(path: String, label: String = "") -> bool:
 			_midi_player.max_polyphony = 128
 			_midi_player.volume_db = -10.0
 			_midi_player.loop = true
-			_midi_player.schedule_ahead_second = 0.55
+			_midi_player.schedule_ahead_second = 0.72
 			_midi_player.process_priority = -100
 			add_child(_midi_player)
 			_midi_player.soundfont = sf
@@ -17234,7 +17279,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.71")
+	check.call("version", VERSION == "0.1.72")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -17491,9 +17536,10 @@ func _run_test_v012() -> void:
 	var t0 := Time.get_ticks_msec()
 	var phys0 := Engine.get_physics_frames()
 	for i in 20:
-		# ~20ms of main-thread work per frame, like a fast
-		# walking step rebuild at 30fps.
-		var busy_until := Time.get_ticks_usec() + 20000
+		# ~45ms of main-thread work per frame: high-speed
+		# movement rebuild bursts (2026-12-23 instruction to
+		# test BGM while fast-moving).
+		var busy_until := Time.get_ticks_usec() + 45000
 		while Time.get_ticks_usec() < busy_until:
 			pass
 		await get_tree().process_frame
@@ -17501,6 +17547,12 @@ func _run_test_v012() -> void:
 	var phys := Engine.get_physics_frames() - phys0
 	print("PHIA bgm load test: wall=", wall, " physics_frames=", phys)
 	check.call("bgm tick runs under load", phys >= 60)
+	var stuck := 0
+	if _midi_player != null:
+		for asp in _midi_player.audio_stream_players:
+			if asp.playing and not asp.releasing and asp.using_timer > 1.2 and asp.channel_number >= 0 and asp.channel_number < _midi_player.channel_status.size() and not _midi_player.channel_status[asp.channel_number].note_on.has(asp.key_number):
+				stuck += 1
+	check.call("bgm no stuck voice under load", stuck == 0)
 	# NeoPHI BGM gate: suspended while connecting / settling.
 	var saved_online := _online
 	var saved_connecting := _connecting

@@ -714,7 +714,7 @@ func _tick( delta:float ) -> void:
 	var now_usec:int = Time.get_ticks_usec( )
 	var wall_delta:float = delta
 	if self._last_process_usec > 0:
-		wall_delta = clampf( float( now_usec - self._last_process_usec ) / 1000000.0, 0.0, 0.25 )
+		wall_delta = clampf( float( now_usec - self._last_process_usec ) / 1000000.0, 0.0, 0.75 )
 	self._last_process_usec = now_usec
 	if self.smf_data != null:
 		if self.playing:
@@ -891,6 +891,40 @@ func _execute_pending_events( ) -> int:
 		var item:Dictionary = self._pending_events[i]
 		var tick:float = float( item["tick"] )
 		if self._seconds_until_tick( tick ) > float( item["lead"] ):
+			i += 1
+			continue
+		# PHIA: a note-off has the full schedule-ahead lead while
+		# its note-on may only lead by the head-silence the pitch
+		# supports, so the off used to overtake a short note's on:
+		# it released nothing (or the previous voice), erased the
+		# note-on record, and the note then started with no off
+		# left -- a long tone that even the watchdog could not
+		# see, because the late note-on re-added the record
+		# (2026-12-23 live report, worse while fast-moving when
+		# dispatch bunches).  Never let an off / all-off / reset
+		# pass an earlier still-pending note-on it would kill.
+		var ev0:SMF.MIDIEvent = item["event"]
+		var blocked:bool = false
+		if ev0.type == SMF.MIDIEventType.note_off or ev0.type == SMF.MIDIEventType.control_change or ev0.type == SMF.MIDIEventType.system_event:
+			for other in self._pending_events:
+				if other == item or float( other["tick"] ) >= tick:
+					continue
+				var oev:SMF.MIDIEvent = other["event"]
+				if oev.type != SMF.MIDIEventType.note_on:
+					continue
+				if ev0.type == SMF.MIDIEventType.note_off:
+					if int( other["channel"] ) == int( item["channel"] ) and ( oev as SMF.MIDIEventNoteOn ).note == ( ev0 as SMF.MIDIEventNoteOff ).note:
+						blocked = true
+						break
+				elif ev0.type == SMF.MIDIEventType.system_event:
+					blocked = true
+					break
+				else:
+					var cc0:SMF.MIDIEventControlChange = ev0 as SMF.MIDIEventControlChange
+					if ( cc0.number == SMF.control_number_all_note_off or cc0.number == SMF.control_number_all_sound_off ) and int( other["channel"] ) == int( item["channel"] ):
+						blocked = true
+						break
+		if blocked:
 			i += 1
 			continue
 		self._pending_events.remove_at( i )

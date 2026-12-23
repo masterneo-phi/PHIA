@@ -27,6 +27,8 @@ var releasing:bool = false
 var request_release:bool = false
 ## リリース開始ズラし
 var request_release_second:float = 0.0
+## PHIA: absolute release deadline (usec), 0 = none
+var request_release_deadline_usec:int = 0
 ## 楽器情報
 var instrument:Bank.Instrument = null
 
@@ -115,6 +117,7 @@ func set_instrument( _instrument:Bank.Instrument ) -> void:
 func note_play( from_position:float = 0.0, start_delay:float = 0.0 ) -> void:
 	self.releasing = false
 	self.request_release = false
+	self.request_release_deadline_usec = 0
 	# PHIA: notes are dispatched ahead of their musical time and
 	# start inside the sample's head silence, so a heavy 3D frame
 	# cannot push the audible onset late.  The envelope clock
@@ -150,6 +153,8 @@ func note_play( from_position:float = 0.0, start_delay:float = 0.0 ) -> void:
 
 ## 停止
 func note_stop( ) -> void:
+	self.request_release = false
+	self.request_release_deadline_usec = 0
 	super.stop( )
 	if self.linked != null:
 		self.linked.stop( )
@@ -158,6 +163,11 @@ func note_stop( ) -> void:
 ## リリース開始
 func start_release( delay:float = 0.0 ) -> void:
 	self.request_release_second = delay + self.gap_second - maxf( AudioServer.get_time_to_next_mix( ), 0.0 )
+	# PHIA: absolute deadline, not a countdown decremented by
+	# tick delta.  While fast-moving, heavy frames stall the
+	# tick and then burst with near-zero deltas, so a countdown
+	# stretched the release far past the note-off (long tone).
+	self.request_release_deadline_usec = Time.get_ticks_usec( ) + int( maxf( self.request_release_second, 0.0 ) * 1000000.0 )
 	self.request_release = true
 
 ## ADSR制御
@@ -208,8 +218,8 @@ func _update_adsr( delta:float ) -> void:
 		# the whole remaining delay after pedal-up (stuck note,
 		# 2026-12-23 video: one pitch sustained ~2.7s).
 		self.request_release_second -= delta
-		if self.request_release_second <= 0.0 and self.timer >= 0.0 \
-				and not self.hold:
+		var due:bool = self.request_release_second <= 0.0 or ( self.request_release_deadline_usec > 0 and Time.get_ticks_usec( ) >= self.request_release_deadline_usec )
+		if due and self.timer >= 0.0 and not self.hold:
 			self.releasing = true
 			self.current_volume_db = self.release_state[0].volume_db
 			self.timer = 0.0
