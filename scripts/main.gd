@@ -314,6 +314,8 @@ var _net_events_this_frame := 0
 var _se_enabled := true
 var _automap_enabled := true
 var _smooth_scroll := true
+var _scroll_duration := 0.17
+var _last_board_msec := 0
 var _map_align := 0
 var _log_image_enabled := true
 var _disp_magic_enabled := true
@@ -837,15 +839,15 @@ func _process(delta: float) -> void:
 		var entry: Dictionary = _actor_nodes[key]
 		var root := entry["root"] as Node3D
 		if is_instance_valid(root):
-			root.position = root.position.lerp(entry["pos"], 1.0 if not _smooth_scroll else minf(1.0, delta * 10.0))
+			root.position = entry["pos"] if not _smooth_scroll else root.position.move_toward(entry["pos"], delta / _scroll_duration)
 	_drive_map_zoom_growth()
 	_update_auto_camera(delta)
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
-	_focus = _focus.lerp(_focus_target, 1.0 if not _smooth_scroll else minf(1.0, delta * 10.0))
+	_focus = _focus_target if not _smooth_scroll else _focus.move_toward(_focus_target, delta / _scroll_duration)
 	if _player_root != null and is_instance_valid(_player_root):
-		_player_root.position = _player_root.position.lerp(
-			_player_pos, 1.0 if not _smooth_scroll else minf(1.0, delta * 10.0))
+		_player_root.position = _player_pos if not _smooth_scroll \
+			else _player_root.position.move_toward(_player_pos, delta / _scroll_duration)
 	_update_camera()
 	_update_roofs(delta)
 	for i in range((_water_nodes.size() if _online else 0) - 1, -1, -1):
@@ -7809,6 +7811,12 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 				if aroot != null and is_instance_valid(aroot):
 					aroot.position += shift
 		_origin = new_origin
+	var now_msec := Time.get_ticks_msec()
+	if _last_board_msec > 0:
+		var interval := float(now_msec - _last_board_msec) / 1000.0
+		_scroll_duration = clampf(minf(0.17, interval), 0.03, 0.17) \
+			if interval > 0.0 else 0.17
+	_last_board_msec = now_msec
 	var chip_ids: Array = []
 	var cell_mapsets: Array = []
 	var cell_palettes: Array = []
@@ -15553,7 +15561,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.49")
+	check.call("version", VERSION == "0.1.50")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
