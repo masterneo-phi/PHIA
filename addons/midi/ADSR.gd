@@ -110,11 +110,15 @@ func set_instrument( _instrument:Bank.Instrument ) -> void:
 
 ## 再生
 ## @param	from_position	再生位置
-func note_play( from_position:float = 0.0 ) -> void:
+func note_play( from_position:float = 0.0, start_delay:float = 0.0 ) -> void:
 	self.releasing = false
 	self.request_release = false
-	self.timer = 0.0
-	self.using_timer = 0.0
+	# PHIA: notes are dispatched ahead of their musical time and
+	# start inside the sample's head silence, so a heavy 3D frame
+	# cannot push the audible onset late.  The envelope clock
+	# starts negative by the same delay.
+	self.timer = -start_delay
+	self.using_timer = -start_delay
 	self.pitch_scale = 1.0
 	self.linked.pitch_scale = 1.0
 
@@ -130,10 +134,10 @@ func note_play( from_position:float = 0.0 ) -> void:
 
 	var from_position_skip_silence:float = from_position + Bank.head_silent_second
 	var mix_delay:float = clampf( self.gap_second - AudioServer.get_time_to_next_mix( ), 0.0, self.gap_second )
-	var own_from_position:float = from_position_skip_silence - mix_delay * pow( 2.0, self.base_pitch )
+	var own_from_position:float = from_position_skip_silence - ( start_delay + mix_delay ) * pow( 2.0, self.base_pitch )
 	super.play( maxf( 0.0, own_from_position ) )
 	if self.is_check_using_linked:
-		var linked_from_position:float = from_position_skip_silence - mix_delay * pow( 2.0, self.linked_base_pitch )
+		var linked_from_position:float = from_position_skip_silence - ( start_delay + mix_delay ) * pow( 2.0, self.linked_base_pitch )
 		self.linked.play( maxf( 0.0, linked_from_position ) )
 
 	self.force_update = true
@@ -148,8 +152,8 @@ func note_stop( ) -> void:
 	self.hold = false
 
 ## リリース開始
-func start_release( ) -> void:
-	self.request_release_second = self.gap_second - maxf( AudioServer.get_time_to_next_mix( ), 0.0 )
+func start_release( delay:float = 0.0 ) -> void:
+	self.request_release_second = delay + self.gap_second - maxf( AudioServer.get_time_to_next_mix( ), 0.0 )
 	self.request_release = true
 
 ## ADSR制御
@@ -204,6 +208,12 @@ func _update_adsr( delta:float ) -> void:
 
 ## 音量を更新
 func _update_volume( ) -> void:
+	if self.timer < 0.0:
+		# Still inside the scheduled head silence.
+		self.volume_db = -80.0
+		if self.linked != null:
+			self.linked.volume_db = -80.0
+		return
 	var v:float = self.current_volume_db + linear_to_db( float( self.velocity ) / 127.0 )# + self.instrument.volume_db
 
 	if self.is_check_using_linked:

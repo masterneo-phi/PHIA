@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.21"
+const VERSION := PhiVersion.VERSION
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -194,6 +194,9 @@ var _map_w_now := 0
 var _map_h_now := 0
 var _tod_enabled := true
 var _bgm_enabled := true
+var _bgm_deactivate := false
+var _bgm_focus_paused := false
+var _bgm_paused_position := 0.0
 var _se_enabled := true
 var _automap_enabled := true
 var _log_image_enabled := true
@@ -353,8 +356,13 @@ var _log_filter_res: Array = []
 var _image_refs: Array = []
 var _users: Array = []
 var _priv_history: Array = []
-var _appr_item: PhiaFeatures
-var _appr_magic: PhiaFeatures
+var _priv_window: PhiPrivWindow = null
+var _medit_window: PhiMEditWindow = null
+var _appr_item: PhiAppraisal
+var _appr_magic: PhiAppraisal
+var _appr_bound_name := ""
+var _detect_list_window: PhiAppraisalWindow
+var _analyze_list_window: PhiAppraisalWindow
 var _bubbles: Dictionary = {}
 var _name_plates: Array = []
 var _midi_player: MidiPlayer = null
@@ -362,6 +370,10 @@ var _bgm_speed := 100
 var _bgm_path := ""
 var _http: HTTPRequest
 var _http_kind := ""
+var _update_http: HTTPRequest
+var _update_busy := false
+var _update_manual := false
+var _update_retried := false
 var _unew_items: Array = []
 var _unew_pending: Dictionary = {}
 var _generic_panel: PanelContainer
@@ -581,6 +593,29 @@ func _ready() -> void:
 		img.save_png(_shot_path)
 		print("PHIA screenshot saved: ", _shot_path, " ", img.get_size())
 		get_tree().quit()
+
+
+func _notification(what: int) -> void:
+	# NeoPHI/Philly PlayBgmDeactivate: pause BGM while the app is
+	# inactive unless the setting says to keep playing.  This also
+	# keeps tempo steady when the OS throttles a background window.
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_held_moves.clear()
+		if _bgm_enabled and not _bgm_deactivate and _bgm_current != "":
+			if _midi_player != null and _midi_player.playing:
+				_bgm_paused_position = _midi_player.position
+				_midi_player.stop()
+				_bgm_focus_paused = true
+			elif _bgm_player != null and _bgm_player.playing:
+				_bgm_player.stream_paused = true
+				_bgm_focus_paused = true
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		if _bgm_focus_paused:
+			_bgm_focus_paused = false
+			if _midi_player != null and _bgm_current != "":
+				_midi_player.play(_bgm_paused_position)
+			elif _bgm_player != null:
+				_bgm_player.stream_paused = false
 
 
 func _process(delta: float) -> void:
@@ -874,13 +909,39 @@ func _dialog_row(parent: Container, caption: String) -> HBoxContainer:
 	return row
 
 
-func _dialog_title(parent: Container, text: String) -> void:
+func _dialog_title(parent: Container, text: String,
+		panel: Control = null) -> void:
 	var lab := Label.new()
 	lab.text = text
 	lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lab.add_theme_font_size_override("font_size", 20)
 	lab.add_theme_color_override("font_color", Color(0.95, 0.9, 0.75))
 	parent.add_child(lab)
+	if panel != null:
+		_make_title_draggable(lab, panel)
+
+
+func _make_title_draggable(handle: Control, panel: Control) -> void:
+	# NeoPHI dialogs move by their title band.  PHIA connect /
+	# register / generic dialogs are panels, so drag the panel
+	# itself, clamped inside the window.
+	handle.mouse_filter = Control.MOUSE_FILTER_STOP
+	var state := {"dragging": false, "offset": Vector2.ZERO}
+	handle.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				state["dragging"] = mb.pressed
+				if mb.pressed:
+					state["offset"] = panel.position - mb.global_position
+					panel.move_to_front()
+		elif event is InputEventMouseMotion and bool(state["dragging"]):
+			var mm := event as InputEventMouseMotion
+			var want: Vector2 = mm.global_position + (state["offset"] as Vector2)
+			var view := get_viewport().get_visible_rect().size
+			want.x = clampf(want.x, -panel.size.x + 80.0, view.x - 80.0)
+			want.y = clampf(want.y, 0.0, view.y - 40.0)
+			panel.position = want)
 
 
 func _build_connect_panel() -> void:
@@ -902,7 +963,7 @@ func _build_connect_panel() -> void:
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 6)
 	_connect_panel.add_child(vb)
-	_dialog_title(vb, "接続")
+	_dialog_title(vb, "接続", _connect_panel)
 	var chara_row := _dialog_row(vb, "登録済み")
 	_char_option = OptionButton.new()
 	_char_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1020,7 +1081,7 @@ func _build_register_panel() -> void:
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 5)
 	_register_panel.add_child(vb)
-	_dialog_title(vb, "PHIキャラクターの新規作成")
+	_dialog_title(vb, "PHIキャラクターの新規作成", _register_panel)
 	var world_row := _dialog_row(vb, "世界")
 	_register_world_select = OptionButton.new()
 	_register_world_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1087,56 +1148,13 @@ func _build_register_panel() -> void:
 
 
 func _register_world_list() -> Array:
-	var worlds: Array = []
+	# NeoPHI component (phi_resist.gd): resist.ini worlds, with the
+	# address-input world last (default 127.0.0.1:20017).
 	var roots: Array = [_app_dir(), _graphics_dir,
 		OS.get_executable_path().get_base_dir(),
 		ProjectSettings.globalize_path("user://")]
-	for root_v in roots:
-		var root := String(root_v)
-		if root == "":
-			continue
-		for rel in ["resist.ini", "Config/resist.ini"]:
-			var path := _global_path(root.path_join(rel))
-			if not FileAccess.file_exists(path):
-				continue
-			var current: Dictionary = {}
-			var values: Dictionary = {}
-			for raw_v in Cp932.decode(FileAccess.get_file_as_bytes(path)).replace("\r\n", "\n").split("\n"):
-				var line := String(raw_v).strip_edges()
-				if line.begins_with("[") and line.contains("]"):
-					if not current.is_empty():
-						worlds.append(_register_world_from(current, values))
-					current = {"name": line.substr(1, line.find("]") - 1).strip_edges()}
-					values = {}
-				elif not current.is_empty() and line.contains("="):
-					values[line.substr(0, line.find("=")).strip_edges().to_lower()] = line.substr(line.find("=") + 1).strip_edges().trim_prefix("\"").trim_suffix("\"")
-			if not current.is_empty():
-				worlds.append(_register_world_from(current, values))
-			break
-		if not worlds.is_empty():
-			break
-	worlds.append({
-		"name": "指定したアドレスの世界に登録",
-		"address": _host_edit.text if _host_edit != null and _host_edit.text != "" else "127.0.0.1",
-		"port": int(_port_edit.text) if _port_edit != null and _port_edit.text.is_valid_int() else 20017,
-		"url": "",
-		"comment": "指定したアドレスの世界に登録します。\nアドレス欄に「アドレス:ポート番号」という形式で登録世界を指定します。アドレスにはドメイン名も使えます。",
-		"address_input": true})
-	return worlds
-
-
-func _register_world_from(current: Dictionary, values: Dictionary) -> Dictionary:
-	var comments: Array = []
-	var j := 1
-	while values.has("line%d" % j):
-		comments.append(String(values["line%d" % j]))
-		j += 1
-	return {"name": String(current.get("name", "")),
-		"address": String(values.get("address", "")),
-		"port": int(values.get("port", 20017)) if String(values.get("port", "")).is_valid_int() else 20017,
-		"url": String(values.get("url", "")),
-		"comment": "\n".join(comments),
-		"address_input": false}
+	roots.append_array(_asset_bases())
+	return PhiResist.load_worlds(roots)
 
 
 func _show_register_dialog() -> void:
@@ -1668,8 +1686,12 @@ func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 	add_child(mi)
 	var lowest := minf(minf(corners[0].y, corners[1].y),
 		minf(corners[2].y, corners[3].y))
+	# Board-edge skirt blends into the dark background instead of
+	# showing a bright green frame (hakoniwa look, user report).
+	var edge := x <= 0 or y <= 0 or x >= _map_w - 1 or y >= _map_h - 1
+	var skirt_col := Color(0.03, 0.05, 0.10) if edge else color.darkened(0.18)
 	var skirt := _box(self, p + Vector3(0, lowest - 0.14, 0),
-		Vector3(1.0, 0.28, 1.0), color.darkened(0.18))
+		Vector3(1.0, 0.28, 1.0), skirt_col)
 	skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
@@ -2760,6 +2782,20 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# decision 2026-12-22); the secret metal door (Z) uses the
 	# exact same greys so it cannot be told apart.
 	var is_metal := part in ["metal_wall", "secret_door_metal"]
+	if part in ["door", "door_open", "locked_door", "window_wall"]:
+		# A door/window cell takes the material of the wall it sits
+		# in: iron-wall doors are iron, brick-wall doors are brick.
+		# Building every door cell as brick put a brown brick cell
+		# in iron walls (and read as brick/iron swapped).
+		var metal_n := 0
+		var brick_n := 0
+		for dv in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var np := _part_at(x + dv.x, y + dv.y)
+			if np in ["metal_wall", "secret_door_metal"]:
+				metal_n += 1
+			elif np in ["wall", "secret_door_brick"]:
+				brick_n += 1
+		is_metal = metal_n > brick_n
 	# Non-metal walls are brick (user decision 2026-12-22): the
 	# body is pale mortar and individual bricks with staggered
 	# joints and colour variation sit on the exposed faces. The
@@ -5660,7 +5696,6 @@ func _check_bigmap_watchdog() -> void:
 		_bigmap_pending_since = 0
 		if _net.map_size == 315 and _bigmap_attempts >= 2:
 			_newmap_fell_back = true
-			_log_message("system", "この世界は新マップ21x15に未対応のため、11x11で表示します")
 			_net.send_line("#ex-map size=121")
 		elif _bigmap_attempts < 3:
 			_bigmap_attempts += 1
@@ -5767,6 +5802,7 @@ func _on_net_event(event: Dictionary) -> void:
 			dlg.canceled.connect(func() -> void:
 				if _net != null:
 					_net.answer_transfer(false))
+			_apply_tool_window_theme(dlg)
 			_ui_layer.add_child(dlg)
 			dlg.popup_centered()
 		"transferDone":
@@ -5780,7 +5816,6 @@ func _on_net_event(event: Dictionary) -> void:
 			_host_edit.text = String(event.get("host", _host_edit.text))
 			_port_edit.text = str(int(event.get("port", 0)))
 			_automap_cells.clear()
-			_log_message("system", "世界移動しました")
 		"registered":
 			_on_registered(String(event.get("id", "")))
 		"bgm":
@@ -5819,14 +5854,8 @@ func _on_net_event(event: Dictionary) -> void:
 				return
 			_last_map_reply = reply
 			_debug_log("map size reply %d count=%d login_notices=%d m315_frames=%d" % [reply, _map_reply_count, _login_notice_count, _m315_frame_count])
-			if _view_size == 315 and reply == 121 and _upgrade_requested:
-				_log_message("system", "この世界は新マップ21x15に未対応のため、11x11で表示します")
-			elif reply == 57:
-				# 7-cell world: not a selectable mode, display follows
-				# the world spec only (2026-12-22).
-				_log_message("system", "この世界は7x7のため、7x7で表示します")
-			else:
-				_log_message("system", "マップ: %s" % str(reply))
+			# No user notice for map size (NeoPHI shows none; the
+			# 7x7 follow / 11x11 fallback is internal state).
 
 
 func _mapset_style(sheet: String) -> Dictionary:
@@ -6757,7 +6786,6 @@ func _apply_eagle(event: Dictionary) -> void:
 	_focus_target = Vector3(0, 0.4, 0)
 	_dist_target = clampf(float(maxi(w, h)) * 1.25, 18.0, 64.0)
 	_pitch = 68.0
-	_log("Eagle eye: %dx%d（移動すると通常表示に戻ります）" % [w, h])
 	print("PHIA eagle: ", w, "x", h)
 
 
@@ -7261,6 +7289,7 @@ func _load_neophi_ini_common() -> void:
 		_log_delete_tag = bool(cfg.get_value("Log", "LogSaveDeleteTag", false))
 		_log_save_time = bool(cfg.get_value("Log", "LogSaveTextWithTime", true))
 		_bgm_enabled = bool(cfg.get_value("Sound", "PlayBgm", true))
+		_bgm_deactivate = bool(cfg.get_value("Sound", "PlayBgmDeactivate", false))
 		_se_enabled = bool(cfg.get_value("Sound", "PlaySe", true))
 		_master_always = bool(cfg.get_value("MasterMagic", "MasterMagicMenu", false))
 		return
@@ -7454,6 +7483,7 @@ func _save_config() -> void:
 	cfg.set_value("Log", "LogSaveHtml", _log_html)
 	cfg.set_value("Log", "LogDeleteFilter", _log_filter_on)
 	cfg.set_value("Sound", "PlayBgm", _bgm_enabled)
+	cfg.set_value("Sound", "PlayBgmDeactivate", _bgm_deactivate)
 	cfg.set_value("MasterMagic", "MasterMagicMenu", _master_always)
 	var save_dir := _config_file_path.get_base_dir()
 	if save_dir != "":
@@ -7804,7 +7834,7 @@ func _apply_fx(event: Dictionary) -> void:
 					_bgm_override += ".mid"
 			_refresh_bgm()
 		"scene":
-			_log("幻影ビュー: " + args)
+			pass  # phantom view: board only, no log notice
 		"img":
 			if parts.size() >= 4:
 				_fx_request_image(parts[0], parts[1], parts[2],
@@ -8140,12 +8170,67 @@ func _ensure_assets_sound() -> void:
 		_sound_engine.bgm_current_callback = func() -> String: return _bgm_path
 
 
+func _tool_window_theme() -> Theme:
+	# NeoPHI dialog theme: the embedded Window frame is the same
+	# plate as the contents, the embedded title band is removed
+	# (title_height 0, empty close icon), and closing/moving are
+	# handled by the inner title row.  Without this every tool
+	# window showed a grey outer frame and a second close box.
+	var theme := Theme.new()
+	theme.default_font = ThemeDB.fallback_font
+	theme.default_font_size = _menu_font_size
+	for type_name in ["Label", "LineEdit", "Button", "CheckBox"]:
+		theme.set_font("font", type_name, ThemeDB.fallback_font)
+		theme.set_font_size("font_size", type_name, _menu_font_size)
+	theme.set_font("font", "RichTextLabel", ThemeDB.fallback_font)
+	theme.set_font_size("normal_font_size", "RichTextLabel", _menu_font_size)
+	var frame := UiStyle.window_plate_stylebox()
+	frame.content_margin_left = 10
+	frame.content_margin_top = 6
+	frame.content_margin_right = 10
+	frame.content_margin_bottom = 8
+	theme.set_stylebox("embedded_border", "Window", frame)
+	var frame_dim := UiStyle.window_plate_stylebox()
+	frame_dim.bg_color.a = 0.78
+	frame_dim.content_margin_left = 10
+	frame_dim.content_margin_top = 6
+	frame_dim.content_margin_right = 10
+	frame_dim.content_margin_bottom = 8
+	theme.set_stylebox("embedded_unfocused_border", "Window", frame_dim)
+	var icon_img := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+	icon_img.fill(Color(0, 0, 0, 0))
+	var empty_icon := ImageTexture.create_from_image(icon_img)
+	theme.set_icon("close", "Window", empty_icon)
+	theme.set_icon("close_pressed", "Window", empty_icon)
+	theme.set_constant("title_height", "Window", 0)
+	var panel := UiStyle.window_plate_stylebox()
+	panel.content_margin_left = 8
+	panel.content_margin_top = 8
+	panel.content_margin_right = 8
+	panel.content_margin_bottom = 8
+	theme.set_stylebox("panel", "AcceptDialog", panel)
+	for state_name in ["normal", "hover", "pressed", "disabled", "focus"]:
+		theme.set_stylebox(state_name, "Button", UiStyle.metal_button_stylebox(state_name))
+	theme.set_color("font_color", "Button", UiStyle.metal_button_font_color("normal"))
+	theme.set_color("font_hover_color", "Button", UiStyle.metal_button_font_color("hover"))
+	theme.set_color("font_pressed_color", "Button", UiStyle.metal_button_font_color("pressed"))
+	theme.set_color("font_disabled_color", "Button", UiStyle.metal_button_font_color("disabled"))
+	theme.set_color("font_focus_color", "Button", UiStyle.metal_button_font_color("normal"))
+	return theme
+
+
+func _apply_tool_window_theme(window: Window) -> void:
+	if window != null:
+		window.theme = _tool_window_theme()
+
+
 func _show_sound_test() -> void:
 	_ensure_assets_sound()
 	if _sound_window == null:
 		_sound_window = PhiSoundTestWindow.new()
 		_sound_window.transparent = true
 		_sound_window.title_font = ThemeDB.fallback_font
+		_apply_tool_window_theme(_sound_window)
 		add_child(_sound_window)
 	_sound_window.title_size = _menu_font_size
 	var found := _scan_sound_files()
@@ -8729,6 +8814,9 @@ func _character_entries() -> Array:
 
 func _save_character_data(display_name: String, issued_id: String,
 		host: String, port: int, root: String = "") -> String:
+	# NeoPHI component (phi_characters.gd): .phirc line2 is always
+	# the resolved IP, a domain goes to .phidomain paired with it,
+	# and an existing 3rd line (return address) is preserved.
 	if root == "":
 		root = _character_dir_path
 	DirAccess.make_dir_recursive_absolute(_global_path(root))
@@ -8740,15 +8828,11 @@ func _save_character_data(display_name: String, issued_id: String,
 		no += 1
 	var safe := display_name.replace("/", "-").replace("\\", "-") \
 		.replace(":", "-").replace(" ", "-")
-	var folder_name := "%02d_%s.chara" % [no, safe]
-	var folder := root.path_join(folder_name)
-	DirAccess.make_dir_recursive_absolute(folder)
-	var f := FileAccess.open(folder.path_join(".phirc"), FileAccess.WRITE)
-	if f == null:
+	var folder_display := "%02d_%s" % [no, safe]
+	if not PhiCharacters.write_phirc(_global_path(root), folder_display,
+			issued_id, host, port):
 		return ""
-	f.store_buffer(Cp932.encode("%s\r\n%s:%d\r\n" % [issued_id, host, port]))
-	f.close()
-	return folder_name.trim_suffix(".chara")
+	return folder_display
 
 
 func _open_character(entry: Dictionary, connect_now: bool) -> void:
@@ -8834,8 +8918,10 @@ func _disconnect_active() -> void:
 
 
 func _v012_init() -> void:
-	_appr_item = PhiaFeatures.new("item", _app_dir().path_join("Appraisal"))
-	_appr_magic = PhiaFeatures.new("magic", _app_dir().path_join("Appraisal"))
+	_appr_item = PhiAppraisal.new(PhiAppraisal.KIND_ITEM,
+		_app_dir().path_join("Appraisal"))
+	_appr_magic = PhiAppraisal.new(PhiAppraisal.KIND_MAGIC,
+		_app_dir().path_join("Appraisal"))
 	_load_log_filter()
 	_load_automap_store()
 	_ensure_assets_sound()
@@ -10143,12 +10229,14 @@ func _build_generic_panel() -> void:
 	_generic_title.add_theme_font_size_override("font_size", 20)
 	_generic_title.add_theme_color_override("font_color", Color.WHITE)
 	_generic_box.add_child(_generic_title)
+	_make_title_draggable(_generic_title, _generic_panel)
 
 
 func _show_generic(title: String) -> void:
 	for child in _generic_box.get_children():
 		if child != _generic_title:
-			child.queue_free()
+			_generic_box.remove_child(child)
+			child.free()
 	_generic_title.text = title
 	_generic_panel.visible = true
 	_generic_panel.move_to_front()
@@ -10164,8 +10252,8 @@ func _generic_button(text: String, fn: Callable) -> Button:
 	return btn
 
 
-func _generic_close_button() -> void:
-	_generic_button("閉じる", func() -> void: _generic_panel.visible = false)
+func _generic_close_button(label: String = "閉じる") -> void:
+	_generic_button(label, func() -> void: _generic_panel.visible = false)
 
 
 func _generic_scroll() -> VBoxContainer:
@@ -10487,60 +10575,176 @@ func _set_loud(on: bool) -> void:
 	_refresh_toolbar_states()
 
 
+var _about_dialog: Window = null
+
+
 func _show_about() -> void:
-	_show_generic("PHIAについて")
-	var lab := Label.new()
-	lab.text = "PHIA v%s（PHI Advance）\n3D表示専用クライアント。新スタイルのみ。\nマップは11x11と新マップ21x15のみ（7マス世界は7x7追随）。\nMIDI: Godot MIDI Player G4 (MIT) + FluidR3 GM (MIT) 同梱。" % VERSION
-	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_generic_box.add_child(lab)
-	_generic_close_button()
+	# NeoPHI version-info window, same form: title band
+	# "バージョン情報" with a single x, app icon at left, and
+	# name / subtitle / version / author / Godot version text.
+	# No bottom close button (NeoPHI decision).
+	if _about_dialog != null and not _about_dialog.is_inside_tree():
+		_about_dialog.queue_free()
+		_about_dialog = null
+	if _about_dialog == null:
+		_about_dialog = Window.new()
+		_about_dialog.visible = false
+		_about_dialog.transparent = true
+		_about_dialog.title = ""
+		_about_dialog.transient = true
+		_about_dialog.min_size = Vector2i(400, 220)
+		_apply_tool_window_theme(_about_dialog)
+		_about_dialog.close_requested.connect(
+			func() -> void: _about_dialog.hide())
+		var about_frame := UiStyle.window_frame()
+		about_frame.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_about_dialog.add_child(about_frame)
+		var about_box := VBoxContainer.new()
+		about_box.add_theme_constant_override("separation", 8)
+		about_frame.add_child(about_box)
+		var head := HBoxContainer.new()
+		head.add_theme_constant_override("separation", 6)
+		about_box.add_child(UiStyle.title_band(head))
+		var title_label := Label.new()
+		title_label.text = "バージョン情報"
+		title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		head.add_child(title_label)
+		var head_close := Button.new()
+		head_close.text = "×"
+		head_close.focus_mode = Control.FOCUS_NONE
+		UiStyle.apply_metal_button(head_close)
+		head_close.pressed.connect(func() -> void: _about_dialog.hide())
+		head.add_child(head_close)
+		PhiWindowDrag.attach(head, _about_dialog)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 14)
+		about_box.add_child(row)
+		var icon := _about_icon_texture()
+		if icon != null:
+			var icon_view := TextureRect.new()
+			icon_view.texture = icon
+			icon_view.custom_minimum_size = Vector2(96, 96)
+			icon_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			icon_view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			row.add_child(icon_view)
+		var label := Label.new()
+		label.text = PhiVersion.about_text()
+		row.add_child(label)
+		add_child(_about_dialog)
+	var frame_min := (_about_dialog.get_child(0) as Control).get_combined_minimum_size()
+	var need := Vector2i(frame_min) + Vector2i(30, 24)
+	if need.x < 200 or need.y < 120:
+		need = Vector2i(440, 260)
+	var root_size := get_window().size
+	need.x = mini(need.x, maxi(root_size.x - 16, 320))
+	need.y = mini(need.y, maxi(root_size.y - 16, 240))
+	_about_dialog.min_size = need
+	_about_dialog.size = need
+	_about_dialog.position = Vector2i(
+		maxi(0, (root_size.x - need.x) / 2),
+		maxi(0, (root_size.y - need.y) / 2))
+	_about_dialog.show()
+
+
+func _about_icon_texture() -> Texture2D:
+	for path in ["res://assets/icon.png", "res://assets/logo.png"]:
+		if ResourceLoader.exists(path):
+			var tex := load(path) as Texture2D
+			if tex != null:
+				return tex
+	return null
 
 
 func _show_shortcut_config() -> void:
+	# NeoPHI shortcut dialog, same contents and order: F1-F7 magic
+	# names + "send by name" check + note, F8-F12 free strings with
+	# list-mode strings, Alt+G word.  Move-repeat timing is NOT
+	# here; NeoPHI keeps it in the font/icon size dialog, and so
+	# does PHIA (_show_display_size_setting).
 	_show_generic("ショートカット設定")
-	var lab := Label.new()
-	lab.text = "F8〜F12 の自由文字列（空欄は無効）。F1〜F7 は魔法番号、固定魔法名を使う場合は下で設定。"
-	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_generic_box.add_child(lab)
-	var edits: Array = []
-	for i in 5:
-		var e := LineEdit.new()
-		e.placeholder_text = "F%d" % (i + 8)
-		e.text = String(_shortcut_f[i])
-		_generic_box.add_child(e)
-		edits.append(e)
-	var lab2 := Label.new()
-	lab2.text = "F1〜F7 固定魔法名（空欄は番号）"
-	_generic_box.add_child(lab2)
+	var vb := _generic_scroll()
+	var magic_title := Label.new()
+	magic_title.text = "F1〜F7 の呪文(魔法名、31文字まで)"
+	vb.add_child(magic_title)
 	var medits: Array = []
 	for i in 7:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		vb.add_child(row)
+		var key_label := Label.new()
+		key_label.text = "F%d" % (i + 1)
+		key_label.custom_minimum_size = Vector2(32, 0)
+		row.add_child(key_label)
+		var e := LineEdit.new()
+		e.max_length = 31
+		e.text = String(_magic_f[i])
+		e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(e)
+		medits.append(e)
+	var fix_check := CheckBox.new()
+	fix_check.text = "魔法名で送る(上の名前を使う)"
+	fix_check.button_pressed = _func_magic_fix
+	vb.add_child(fix_check)
+	var magic_note := Label.new()
+	magic_note.text = "F1〜F7を押すと、その番号の魔法を唱えます(入力欄にフォーカスがある間は効きません)。通常は番号で送ります。「魔法名で送る」を有効にすると、上の魔法名で送ります。魔法メニューの各魔法にも Alt+W などのキーが割り当てられています(メニューに表示されます。こちらはフォーカスに関わらず効きます)。"
+	magic_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	magic_note.modulate = Color(0.75, 0.75, 0.75)
+	vb.add_child(magic_note)
+	var free_title := Label.new()
+	free_title.text = "F8〜F12 の自由ショートカット(\\n で改行)"
+	vb.add_child(free_title)
+	var free_note := Label.new()
+	free_note.text = "押すと、入力した文字列をそのまま送ります。リスト表示中に押した場合は「リスト」の文字列を送ります。"
+	free_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	free_note.modulate = Color(0.75, 0.75, 0.75)
+	vb.add_child(free_note)
+	var edits: Array = []
+	var list_edits: Array = []
+	for i in 5:
+		var row2 := HBoxContainer.new()
+		row2.add_theme_constant_override("separation", 6)
+		vb.add_child(row2)
+		var key_label2 := Label.new()
+		key_label2.text = "F%d" % (i + 8)
+		key_label2.custom_minimum_size = Vector2(32, 0)
+		row2.add_child(key_label2)
 		var e2 := LineEdit.new()
-		e2.placeholder_text = "F%d 魔法名" % (i + 1)
-		e2.text = String(_magic_f[i])
-		_generic_box.add_child(e2)
-		medits.append(e2)
-	var repeat_lab := Label.new()
-	repeat_lab.text = "移動リピート間隔ms / 開始待ちms（NeoPHI既定 60 / 200、実効開始約300）"
-	_generic_box.add_child(repeat_lab)
-	var rep := LineEdit.new()
-	rep.text = str(_move_repeat_ms)
-	_generic_box.add_child(rep)
-	var rep_start := LineEdit.new()
-	rep_start.text = str(_move_repeat_start_ms)
-	_generic_box.add_child(rep_start)
+		e2.text = String(_shortcut_f[i])
+		e2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row2.add_child(e2)
+		edits.append(e2)
+		var list_label := Label.new()
+		list_label.text = "リスト"
+		row2.add_child(list_label)
+		var list_edit := LineEdit.new()
+		list_edit.text = String(_list_shortcut_f[i])
+		list_edit.custom_minimum_size = Vector2(64, 0)
+		row2.add_child(list_edit)
+		list_edits.append(list_edit)
+	var alt_row := HBoxContainer.new()
+	alt_row.add_theme_constant_override("separation", 6)
+	vb.add_child(alt_row)
+	var alt_label := Label.new()
+	alt_label.text = "Alt+G"
+	alt_label.custom_minimum_size = Vector2(48, 0)
+	alt_row.add_child(alt_label)
+	var alt_edit := LineEdit.new()
+	alt_edit.text = _alt_g_word
+	alt_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	alt_row.add_child(alt_edit)
 	_generic_button("保存", func() -> void:
-		for i in 5:
-			_shortcut_f[i] = (edits[i] as LineEdit).text
 		for i in 7:
 			_magic_f[i] = (medits[i] as LineEdit).text
-			if String(_magic_f[i]) != "":
-				_func_magic_fix = true
-		_move_repeat_ms = clampi(int(rep.text), 0, 500)
-		_move_repeat_start_ms = clampi(int(rep_start.text), 0, 1000)
+		_func_magic_fix = fix_check.button_pressed
+		for i in 5:
+			_shortcut_f[i] = (edits[i] as LineEdit).text
+			_list_shortcut_f[i] = (list_edits[i] as LineEdit).text
+		_alt_g_word = alt_edit.text
 		_save_config()
 		_generic_panel.visible = false
 		_log("ショートカット設定を保存しました"))
-	_generic_close_button()
+	_generic_close_button("やめる")
 
 
 # ------------------------------------------------------------ chat / log
@@ -11638,41 +11842,63 @@ func _list_digit(code: String) -> int:
 
 # ------------------------------------------------------------ priv / master / sign
 func _show_priv_window() -> void:
-	_show_generic("プリブウィンドウ")
-	var lab := Label.new()
-	lab.text = "宛先を選んで送信（priv <番号> <本文>）。受信は [名前] > 本文。"
-	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_generic_box.add_child(lab)
-	var option := OptionButton.new()
-	option.add_item("宛先を選択")
+	# NeoPHI priv window as-is (phi_priv_window.gd): recipient
+	# checkboxes (self excluded), history, send field, tag menu,
+	# title-band drag, single x, toggle from menu / Shift+F6.
+	if _priv_window != null and _priv_window.visible:
+		_priv_window.hide()
+		return
+	if _priv_window == null:
+		_priv_window = PhiPrivWindow.new()
+		_priv_window.transparent = true
+		_priv_window.title_font = ThemeDB.fallback_font
+		_priv_window.title_size = _menu_font_size
+		_apply_tool_window_theme(_priv_window)
+		_priv_window.send_requested.connect(_send_priv)
+		_priv_window.refresh_requested.connect(func() -> void:
+			if _online:
+				_send_command("#ulist"))
+		add_child(_priv_window)
+		_priv_window.apply_font_size(maxi(_menu_font_size - 5, 15))
+	_priv_window.title_size = _menu_font_size
+	var users: Array = []
 	for user_v in _users:
 		var user: Dictionary = user_v
-		option.add_item("%s (%d)" % [String(user["name"]), int(user["no"])])
-		option.set_item_metadata(option.item_count - 1, int(user["no"]))
-	_generic_box.add_child(option)
-	var no_edit := LineEdit.new()
-	no_edit.placeholder_text = "またはユーザ番号を直接入力"
-	_generic_box.add_child(no_edit)
-	var edit := LineEdit.new()
-	edit.placeholder_text = "priv の言葉"
-	_generic_box.add_child(edit)
-	var hist := Label.new()
-	hist.text = "\n".join(_priv_history.slice(maxi(0, _priv_history.size() - 8)))
-	hist.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_generic_box.add_child(hist)
-	_generic_button("送信", func() -> void:
-		var no := int(no_edit.text) if no_edit.text.strip_edges().is_valid_int() else 0
-		if no == 0 and option.selected > 0:
-			no = int(option.get_item_metadata(option.selected))
-		if no <= 0 or edit.text.strip_edges().is_empty():
-			_log("priv: 宛先と本文を入れてください")
-			return
-		_send_command("priv %d %s" % [no, edit.text])
-		_priv_history.append("> priv %d %s" % [no, edit.text])
-		edit.clear())
-	_generic_button("宛先一覧を更新 (wizeye)", func() -> void:
-		_send_command("wizeye"))
-	_generic_close_button()
+		users.append({"name": String(user.get("name", "")),
+			"key": str(int(user.get("no", 0)))})
+	_priv_window.rebuild_recipients(users, _self_name)
+	var hist: Array[String] = []
+	for line_v in _priv_history:
+		hist.append(String(line_v))
+	_priv_window.set_history(hist)
+	_priv_window.show_window()
+	if _online:
+		_send_command("#ulist")
+
+
+func _send_priv() -> void:
+	var text := _priv_window.send_text().strip_edges()
+	if text.is_empty():
+		return
+	_priv_window.clear_send_text()
+	var recipients := _priv_window.checked_entries()
+	if recipients.is_empty():
+		_priv_window.log_line("宛先がありません", true)
+		return
+	var sent_names: Array[String] = []
+	for recipient in recipients:
+		var no := int(String(recipient["key"]))
+		if no <= 0:
+			_priv_window.log_line("宛先が見つかりません: " + String(recipient["name"]), true)
+			(recipient["box"] as CheckBox).button_pressed = false
+			continue
+		_send_command("priv %d %s" % [no, text])
+		sent_names.append(String(recipient["name"]))
+	if not sent_names.is_empty():
+		var line := "[送信 → " + ", ".join(sent_names) + "] " + text
+		_priv_history.append(line)
+		_priv_window.append_history(line)
+	_priv_window.update_title()
 
 
 func _show_master_magic() -> void:
@@ -11704,105 +11930,39 @@ func _run_master_steps(steps: Array, index: int, int_value: String, string_value
 
 
 func _on_edit_event(mode: String) -> void:
-	# NeoPHI: #m-edit (multi) is signboard writing and opens the
-	# editor; #s-edit (single) is a one-line answer prompt (gate
-	# questions etc.) and opens NO window, only a log line.
-	if mode == "end":
-		if _generic_panel != null:
-			_generic_panel.visible = false
-		return
-	if mode == "single":
+	# NeoPHI exactly: #m-edit (multi) alone opens the signboard
+	# editor (phi_medit_window.gd). #s-edit (single) is the list /
+	# gate / magic one-line answer: log line only, no window, no
+	# focus move. End closes only the signboard editor, never any
+	# other window. Unknown modes open nothing.
+	if mode == "multi":
+		_log_message("system", "看板を書いています。")
+		if _medit_window == null:
+			_medit_window = PhiMEditWindow.new()
+			_medit_window.transparent = true
+			_medit_window.title_font = ThemeDB.fallback_font
+			_medit_window.body_font = ThemeDB.fallback_font
+			_medit_window.bold_font = ThemeDB.fallback_font
+			_medit_window.italics_font = ThemeDB.fallback_font
+			_medit_window.bold_italics_font = ThemeDB.fallback_font
+			_medit_window.title_size = _menu_font_size
+			_apply_tool_window_theme(_medit_window)
+			_medit_window.send_requested.connect(func(lines: Array) -> void:
+				for line_v in lines:
+					_send_command(String(line_v))
+				_send_command("."))
+			_medit_window.cancel_requested.connect(func() -> void:
+				_send_command(".!"))
+			add_child(_medit_window)
+		_medit_window.theme = _tool_window_theme()
+		_medit_window.title_size = _menu_font_size
+		_medit_window.show_editor(_self_name)
+	elif mode == "single":
 		_log_message("system", "1行の答えを打ってください。")
-		return
-	_log_message("system", "看板を書いています。")
-	_show_sign_editor(false)
-
-
-func _show_sign_editor(single: bool = false) -> void:
-	_show_generic("看板を書く" + (" — " + _self_name if _self_name != "" else ""))
-	var tag_row := HBoxContainer.new()
-	tag_row.add_theme_constant_override("separation", 3)
-	_generic_box.add_child(tag_row)
-	for color_name in ["red", "blue", "cyan", "magenta", "navy", "lime",
-			"purple", "yellow", "silver", "olive", "teal", "maroon",
-			"white", "green", "gray", "black"]:
-		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(22, 22)
-		btn.tooltip_text = color_name
-		var style := StyleBoxFlat.new()
-		style.bg_color = Color.html(String({"red": "#ff0000", "blue": "#0000ff",
-			"cyan": "#00ffff", "magenta": "#ff00ff", "navy": "#000080",
-			"lime": "#00ff00", "purple": "#800080", "yellow": "#ffff00",
-			"silver": "#c0c0c0", "olive": "#808000", "teal": "#008080",
-			"maroon": "#800000", "white": "#ffffff", "green": "#008000",
-			"gray": "#808080", "black": "#000000"}.get(color_name, "#ffffff")))
-		style.set_border_width_all(1)
-		style.border_color = Color(0.1, 0.1, 0.12)
-		style.set_corner_radius_all(3)
-		btn.add_theme_stylebox_override("normal", style)
-		btn.add_theme_stylebox_override("hover", style)
-		btn.pressed.connect(_insert_sign_tag.bind("/*color=%s*/" % color_name, "/*.*/"))
-		tag_row.add_child(btn)
-	for spec in [["A↑", "/*size=large*/"], ["A↓", "/*size=small*/"],
-			["B", "/*style=bold*/"], ["I", "/*style=italic*/"],
-			["S", "/*style=strike*/"], ["U", "/*style=under*/"]]:
-		var btn2 := Button.new()
-		btn2.text = String(spec[0])
-		btn2.pressed.connect(_insert_sign_tag.bind(String(spec[1]), "/*.*/"))
-		tag_row.add_child(btn2)
-	_sign_edit = TextEdit.new()
-	_sign_edit.custom_minimum_size = Vector2(600, 180)
-	_sign_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
-	_sign_edit.text_changed.connect(_refresh_sign_preview)
-	_generic_box.add_child(_sign_edit)
-	var paper := PanelContainer.new()
-	var paper_style := StyleBoxFlat.new()
-	paper_style.bg_color = Color(0.97, 0.97, 0.95)
-	paper_style.set_corner_radius_all(4)
-	paper_style.set_content_margin_all(8)
-	paper.add_theme_stylebox_override("panel", paper_style)
-	_sign_preview = RichTextLabel.new()
-	_sign_preview.bbcode_enabled = true
-	_sign_preview.custom_minimum_size = Vector2(600, 150)
-	_sign_preview.add_theme_color_override("default_color", Color(0.08, 0.08, 0.10))
-	paper.add_child(_sign_preview)
-	_generic_box.add_child(paper)
-	var hint := Label.new()
-	hint.text = "送信すると本文と '.' が送られます。やめる時は '.!' が送られます。"
-	_generic_box.add_child(hint)
-	_generic_button("送信", func() -> void:
-		for line in _sign_edit.text.split("\n"):
-			_send_command(line)
-		_send_command(".")
-		_generic_panel.visible = false)
-	_generic_button("キャンセル", func() -> void:
-		_send_command(".!")
-		_generic_panel.visible = false)
-	_refresh_sign_preview()
-	_sign_edit.grab_focus()
-
-
-func _insert_sign_tag(tag: String, closetag: String) -> void:
-	if _sign_edit == null:
-		return
-	_sign_edit.grab_focus()
-	var selected := _sign_edit.get_selected_text()
-	if selected != "":
-		_sign_edit.insert_text_at_caret(tag + selected + closetag)
-	else:
-		_sign_edit.insert_text_at_caret(tag + closetag)
-		_sign_edit.set_caret_column(maxi(0, _sign_edit.get_caret_column() - closetag.length()))
-	_refresh_sign_preview()
-
-
-func _refresh_sign_preview() -> void:
-	if _sign_preview == null or _sign_edit == null:
-		return
-	var dt := Time.get_datetime_dict_from_system()
-	var head := "%s (%04d/%02d/%02d %02d:%02d:%02d)\n%s\n" % [
-		_self_name, int(dt.year), int(dt.month), int(dt.day),
-		int(dt.hour), int(dt.minute), int(dt.second), "-".repeat(46)]
-	_sign_preview.text = head.replace("[", "[lb]") + _log_bbcode(_sign_edit.text)
+	elif mode == "end":
+		if _medit_window != null:
+			_medit_window.close_silent()
+			_log_message("system", "エディタを閉じました。")
 
 
 # ------------------------------------------------------------ appraisal / bubbles
@@ -11810,21 +11970,18 @@ func _sync_appraisal_context() -> void:
 	if _appr_item == null:
 		return
 	for store in [_appr_item, _appr_magic]:
-		store.appr_world = _world_name
-		store.appr_area = _area_name
-		if _self_name != "":
-			store.appraisal_bind(_self_name)
+		store.set_context(_world_name, _area_name)
+	if _self_name != "" and _appr_bound_name != _self_name:
+		_appr_bound_name = _self_name
+		_appr_item.bind(_self_name)
+		_appr_magic.bind(_self_name)
 
 
 func _feed_v012_server_line(raw: String, plain: String) -> void:
 	if _appr_item != null:
 		_sync_appraisal_context()
-		var got_item := _appr_item.appraisal_feed(plain)
-		if not got_item.is_empty():
-			_log("鑑定リストへ記録: " + String(got_item.get("name", "")))
-		var got_magic := _appr_magic.appraisal_feed(plain)
-		if not got_magic.is_empty():
-			_log("魔法鑑定リストへ記録: " + String(got_magic.get("name", "")))
+		_appr_item.feed_line(plain)
+		_appr_magic.feed_line(plain)
 	if plain.begins_with("[") and plain.contains("] > "):
 		_priv_history.append(plain)
 	_maybe_bubble(plain)
@@ -11836,56 +11993,45 @@ func _feed_v012_server_line(raw: String, plain: String) -> void:
 			_image_refs.append(url)
 
 
+func _appraisal_store(kind: String) -> PhiAppraisal:
+	return _appr_magic if kind == PhiAppraisal.KIND_MAGIC else _appr_item
+
+
 func _show_appraisal(kind: String) -> void:
-	var store := _appr_item if kind == "item" else _appr_magic
-	_show_generic("アイテム鑑定リスト" if kind == "item" else "魔法鑑定リスト")
-	var search := LineEdit.new()
-	search.placeholder_text = "検索（名前・本文・メモ）"
-	_generic_box.add_child(search)
-	var vb := _generic_scroll()
-	var refresh := func() -> void:
-		for child in vb.get_children():
-			child.queue_free()
-		var q := search.text.strip_edges().to_lower()
-		var entries := store.appraisal_entries()
-		if entries.is_empty():
-			var lab := Label.new()
-			lab.text = "まだ記録がありません。Detect / Analyze の結果が自動で入ります。"
-			vb.add_child(lab)
-		for entry_v in entries:
-			var entry: Dictionary = entry_v
-			var hay := (String(entry.get("name", "")) + "\n" + String(entry.get("text", "")) + "\n" + String(entry.get("note", ""))).to_lower()
-			if q != "" and not hay.contains(q):
-				continue
-			_scroll_button(vb, "%s  %s  %s" % [String(entry.get("name", "")),
-				String(entry.get("date", "")), String(entry.get("note", ""))],
-				_show_appraisal_entry.bind(kind, entry))
-	search.text_changed.connect(func(_t: String) -> void: refresh.call())
-	refresh.call()
-	_generic_close_button()
-
-
-func _show_appraisal_entry(kind: String, entry: Dictionary) -> void:
-	var store := _appr_item if kind == "item" else _appr_magic
-	_show_generic(String(entry.get("name", "")))
-	var lab := Label.new()
-	lab.text = "%s\n%s / %s\n\n%s" % [String(entry.get("date", "")),
-		String(entry.get("world", "")), String(entry.get("area", "")),
-		String(entry.get("text", ""))]
-	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_generic_box.add_child(lab)
-	var note := LineEdit.new()
-	note.placeholder_text = "メモ"
-	note.text = String(entry.get("note", ""))
-	_generic_box.add_child(note)
-	_generic_button("メモを保存", func() -> void:
-		store.appraisal_set_note(String(entry.get("id", "")), note.text)
-		_log("鑑定メモを保存しました"))
-	_generic_button("削除", func() -> void:
-		store.appraisal_remove(String(entry.get("id", "")))
-		_show_appraisal(kind))
-	_generic_button("一覧へ戻る", func() -> void: _show_appraisal(kind))
-	_generic_close_button()
+	# NeoPHI appraisal window as-is (phi_appraisal_window.gd):
+	# character line, search, list + detail, memo, count, merge
+	# policy, import/export, Philly-format export.
+	var window := _detect_list_window if kind == PhiAppraisal.KIND_ITEM \
+		else _analyze_list_window
+	if window == null:
+		window = PhiAppraisalWindow.new()
+		window.transparent = true
+		window.title_font = ThemeDB.fallback_font
+		window.title_size = _menu_font_size
+		_apply_tool_window_theme(window)
+		window.setup_kind(kind)
+		add_child(window)
+		if kind == PhiAppraisal.KIND_ITEM:
+			_detect_list_window = window
+		else:
+			_analyze_list_window = window
+	window.title_size = _menu_font_size
+	_sync_appraisal_context()
+	_appr_item.flush()
+	_appr_magic.flush()
+	window.bind(_self_name,
+		func(k: String) -> Array: return _appraisal_store(k).entries_sorted(),
+		func(k: String, entry_name: String) -> void:
+			_appraisal_store(k).remove(entry_name),
+		func(k: String, entry_name: String, note: String) -> bool:
+			return _appraisal_store(k).set_note(entry_name, note),
+		func(k: String, path: String, policy: String) -> Dictionary:
+			return _appraisal_store(k).import_from_file(path, policy),
+		func(k: String, path: String) -> Dictionary:
+			return _appraisal_store(k).export_to_file(path),
+		func(k: String, dir: String) -> Dictionary:
+			return _appraisal_store(k).export_philly_to_dir(dir))
+	window.show_viewer()
 
 
 func _maybe_bubble(plain: String) -> void:
@@ -12028,6 +12174,7 @@ func _soundfont_path() -> String:
 
 
 func _stop_bgm() -> void:
+	_bgm_focus_paused = false
 	if _midi_player != null:
 		_midi_player.stop()
 	if _bgm_player != null:
@@ -12063,6 +12210,8 @@ func _play_bgm_path(path: String, label: String = "") -> bool:
 			_midi_player.max_polyphony = 64
 			_midi_player.volume_db = -10.0
 			_midi_player.loop = true
+			_midi_player.schedule_ahead_second = 0.35
+			_midi_player.process_priority = -100
 			add_child(_midi_player)
 			_midi_player.soundfont = sf
 		_midi_player.play_speed = clampf(float(_bgm_speed) / 100.0, 0.1, 4.0)
@@ -12146,6 +12295,7 @@ func _show_unew() -> void:
 		_unew_window = PhiUnewPanel.new(_asset_bases())
 		_unew_window.transparent = true
 		_unew_window.title_font = ThemeDB.fallback_font
+		_apply_tool_window_theme(_unew_window)
 		add_child(_unew_window)
 	else:
 		_unew_window.set_roots(_asset_bases())
@@ -12173,41 +12323,121 @@ func _download_unew_item(item: Dictionary) -> void:
 
 
 func _check_update(manual: bool) -> void:
-	if _http == null:
+	# NeoPHI form: a dedicated HTTPRequest (never shared with unew,
+	# so a busy unew fetch cannot swallow the check), a busy guard,
+	# manual checks always report, automatic checks retry once.
+	# PHIA has no GitHub Release yet, so releases/latest is 404;
+	# that must not end in silence (user report 2026-12-23): fall
+	# back to the tags list and report the newest tag / no release.
+	if _update_busy:
+		if manual:
+			_log("更新を確認中です")
 		return
-	_http_kind = "update_manual" if manual else "update_auto"
+	if _update_http == null:
+		_update_http = HTTPRequest.new()
+		_update_http.timeout = 15.0
+		_update_http.request_completed.connect(_on_update_completed)
+		add_child(_update_http)
+	_update_busy = true
+	_update_manual = manual
+	if manual:
+		_log("更新を確認しています...")
 	var headers := PackedStringArray(["Accept: application/vnd.github+json",
 		"User-Agent: PHIA/" + VERSION])
-	var err := _http.request(PhiaFeatures.UPDATE_API_URL, headers)
-	if err != OK and manual:
-		_log("更新確認を開始できませんでした")
+	var err := _update_http.request(PhiaFeatures.UPDATE_API_URL, headers)
+	if err != OK:
+		_update_busy = false
+		_update_failed("開始できませんでした")
+
+
+func _update_failed(reason: String) -> void:
+	if _update_manual:
+		_log("更新を確認できませんでした（%s）。現在 v%s" % [reason, VERSION])
+	else:
+		_schedule_update_retry()
+
+
+func _schedule_update_retry() -> void:
+	if _update_retried:
+		return
+	_update_retried = true
+	var timer := Timer.new()
+	timer.one_shot = true
+	timer.wait_time = 30.0
+	timer.timeout.connect(func() -> void: _check_update(false))
+	add_child(timer)
+	timer.start()
+
+
+func _on_update_completed(result: int, code: int,
+		_headers: PackedStringArray, body: PackedByteArray) -> void:
+	var manual := _update_manual
+	if result == HTTPRequest.RESULT_SUCCESS and code == 404:
+		# No release published yet: ask the tags list instead.
+		var headers := PackedStringArray(
+			["Accept: application/vnd.github+json",
+			"User-Agent: PHIA/" + VERSION])
+		var err := _update_http.request(PhiaFeatures.UPDATE_TAGS_URL, headers)
+		if err == OK:
+			_update_http.request_completed.disconnect(_on_update_completed)
+			_update_http.request_completed.connect(_on_update_tags_completed)
+			return
+		_update_busy = false
+		_update_failed("リリース未公開")
+		return
+	_update_busy = false
+	if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300:
+		_update_failed("HTTP %d" % code if code > 0 else "接続失敗")
+		return
+	var rel := PhiaFeatures.parse_latest_release(body.get_string_from_utf8())
+	if rel.is_empty():
+		_update_failed("最新リリース情報がありません")
+		return
+	_update_retried = false
+	if PhiaFeatures.version_is_newer(String(rel["tag"]), VERSION):
+		_show_update_dialog(String(rel["tag"]),
+			String(rel.get("url", PhiaFeatures.UPDATE_RELEASES_URL)), true)
+	elif manual:
+		_log("PHIA v%s は最新です（最新リリース %s）" % [VERSION, String(rel["tag"])])
+
+
+func _on_update_tags_completed(result: int, code: int,
+		_headers: PackedStringArray, body: PackedByteArray) -> void:
+	_update_http.request_completed.disconnect(_on_update_tags_completed)
+	_update_http.request_completed.connect(_on_update_completed)
+	_update_busy = false
+	var manual := _update_manual
+	if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300:
+		_update_failed("リリース未公開・タグ確認も失敗 HTTP %d" % code)
+		return
+	var tag := PhiaFeatures.parse_latest_tag(body.get_string_from_utf8())
+	_update_retried = false
+	if tag != "" and PhiaFeatures.version_is_newer(tag, VERSION):
+		_show_update_dialog(tag, PhiaFeatures.UPDATE_RELEASES_URL, false)
+	elif manual:
+		if tag == "":
+			_log("GitHubにリリースもバージョンタグもまだありません。現在 v%s が最新です" % VERSION)
+		else:
+			_log("PHIA v%s は最新です（GitHubの最新タグ %s、リリース未公開）" % [VERSION, tag])
+
+
+func _show_update_dialog(tag: String, url: String, has_release: bool) -> void:
+	_show_generic("更新があります")
+	var lab := Label.new()
+	lab.text = "PHIA %s が公開されています（現在 v%s）。%s" % [tag, VERSION,
+		"" if has_release else "\nリリース資産はまだ公開されていないため、配布zipはリリースページで確認してください。"]
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_generic_box.add_child(lab)
+	_generic_button("リリースページを開く", func() -> void:
+		OS.shell_open(url if url != "" else PhiaFeatures.UPDATE_RELEASES_URL))
+	_generic_close_button()
+	_log("更新があります: PHIA %s（現在 v%s）" % [tag, VERSION])
 
 
 func _on_http_completed(result: int, code: int, _headers: PackedStringArray,
 		body: PackedByteArray) -> void:
 	var kind := _http_kind
 	_http_kind = ""
-	if kind.begins_with("update"):
-		if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300:
-			if kind == "update_manual":
-				_log("更新確認できませんでした（リリース未公開の可能性）")
-			return
-		var rel := PhiaFeatures.parse_latest_release(body.get_string_from_utf8())
-		if rel.is_empty():
-			if kind == "update_manual":
-				_log("最新リリース情報がありません")
-			return
-		if PhiaFeatures.version_is_newer(String(rel["tag"]), VERSION):
-			_show_generic("更新があります")
-			var lab := Label.new()
-			lab.text = "PHIA %s が公開されています（現在 v%s）。" % [String(rel["tag"]), VERSION]
-			_generic_box.add_child(lab)
-			_generic_button("リリースページを開く", func() -> void:
-				OS.shell_open(String(rel.get("url", PhiaFeatures.UPDATE_RELEASES_URL))))
-			_generic_close_button()
-		elif kind == "update_manual":
-			_log("PHIAは最新です (v%s)" % VERSION)
-		return
 	if kind == "unew_ini":
 		if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300 \
 				or not PhiaFeatures.unew_valid_ini(body):
@@ -12381,8 +12611,8 @@ func _show_display_size_setting() -> void:
 	_show_generic("フォント・アイコンのサイズ")
 	var menu_spin := _spin_row("メニュー・タブのフォントサイズ", _menu_font_size, 10, 48)
 	var icon_spin := _spin_row("コマンドパレットのアイコンサイズ px (0 = 自動)", _palette_icon_size, 0, 64)
-	var repeat_spin := _spin_row("移動の繰り返し間隔 ms", _move_repeat_ms, 0, 500)
-	var start_spin := _spin_row("移動リピート開始待ち ms", _move_repeat_start_ms, 0, 1000)
+	var repeat_spin := _spin_row("移動キーの繰り返し間隔 (0〜500ms、0 はサーバの応答ペース)", _move_repeat_ms, 0, 500)
+	var start_spin := _spin_row("長押しリピート開始までの待ち (0〜1000ms、0 は待ちなし、キーは実効+約100ms)", _move_repeat_start_ms, 0, 1000)
 	_generic_button("適用して保存", func() -> void:
 		_menu_font_size = int(menu_spin.value)
 		_tab_font_size = _menu_font_size
@@ -12411,7 +12641,7 @@ func _apply_map_size_setting() -> void:
 func _show_map_size_setting() -> void:
 	_show_generic("マップサイズ設定")
 	var lab := Label.new()
-	lab.text = "地図の倍率を窓に合わせるか、固定倍率にするかを設定します。\n表示は11x11と新マップ21x15（7マス世界は7x7表示）です。"
+	lab.text = "地図の倍率を窓に合わせるか、固定倍率にするかを設定します。\n表示は11×11と新マップ21×15（7マス世界は7×7表示）です。"
 	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_generic_box.add_child(lab)
 	var fit := CheckBox.new()
@@ -12420,7 +12650,7 @@ func _show_map_size_setting() -> void:
 	_generic_box.add_child(fit)
 	var scale_spin := _spin_row("固定倍率 %", _map_fixed_scale, 40, 250)
 	var view_option := OptionButton.new()
-	view_option.add_item("新マップ 21x15", 315)
+	view_option.add_item("新マップ 21×15", 315)
 	view_option.add_item("11x11", 121)
 	view_option.selected = 0 if _view_size == 315 else 1
 	_generic_box.add_child(view_option)
@@ -12465,8 +12695,10 @@ func _show_chip_viewer() -> void:
 		_chip_window.transparent = true
 		_chip_window.title_font = ThemeDB.fallback_font
 		_chip_window.body_font = ThemeDB.fallback_font
+		_apply_tool_window_theme(_chip_window)
 		add_child(_chip_window)
 	_chip_window.title_size = _menu_font_size
+	_chip_window.builder = _build_chip_preview
 	var names: Array = []
 	for entry_v in _scan_chip_sheets():
 		names.append(String((entry_v as Array)[0]))
@@ -12474,6 +12706,158 @@ func _show_chip_viewer() -> void:
 		names.insert(0, _mapset)
 	_chip_window.setup(_assets, names, _mapset)
 	_chip_window.show_viewer()
+
+
+# ------------------------------------------- 3D tool-window previews
+## Character / map-chip confirmation windows show the 3D form, not
+## the BMP sheet (user request 2026-12-23): the character is the
+## front+back inflated solid in B/R/F/L, small and large, and each
+## chip is its corresponding 3D part with its number and server
+## character labelled.  The builders return a Node3D the viewer
+## puts in its own SubViewport world.
+
+func _preview_label(text: String, pos: Vector3, size: int = 64) -> Label3D:
+	var lab := Label3D.new()
+	lab.text = text
+	lab.font_size = size
+	lab.pixel_size = 0.006
+	lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lab.no_depth_test = true
+	lab.modulate = Color(1, 1, 0.75)
+	lab.outline_size = 10
+	lab.outline_modulate = Color(0.05, 0.05, 0.08)
+	lab.position = pos
+	return lab
+
+
+func _build_chara_preview(graphic: String) -> Dictionary:
+	var holder := Node3D.new()
+	var pairs: Array = []
+	var dirs := [["B", 180.0], ["R", 90.0], ["F", 0.0], ["L", -90.0]]
+	for row in 2:
+		var debu := row == 0
+		for i in 4:
+			var root := Node3D.new()
+			root.position = Vector3(-2.7 + i * 1.8, 0.0, 1.05 if debu else -1.15)
+			root.rotation_degrees.y = float(dirs[i][1])
+			root.scale = Vector3.ONE * (1.55 if debu else 1.25)
+			holder.add_child(root)
+			var before := _walk_actors.size()
+			var ok := _build_voxel_actor(root, {"graphic": graphic,
+				"name": graphic, "dir": "S", "debu": debu})
+			if ok and _walk_actors.size() > before:
+				var entry: Dictionary = _walk_actors[_walk_actors.size() - 1]
+				_walk_actors.remove_at(_walk_actors.size() - 1)
+				pairs.append(entry.get("frames", []))
+			var lab := _preview_label(String(dirs[i][0]),
+				root.position + Vector3(0, -0.28, 0.35))
+			holder.add_child(lab)
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(8.4, 4.6)
+	ground.mesh = plane
+	ground.position = Vector3(0, -0.02, 0)
+	ground.material_override = _mat(Color(0.30, 0.34, 0.30))
+	holder.add_child(ground)
+	return {"root": holder, "frames": pairs}
+
+
+func _build_chip_preview(sheet: String) -> Dictionary:
+	# Build the 32 chips (16x2) as their 3D parts on a synthetic
+	# board, reusing the real cell builder and the sheet palette,
+	# then restore the live board state untouched.
+	var holder := Node3D.new()
+	var cls := _mapset_style(sheet)
+	var cells: Array = []
+	for i in 32:
+		# Sheet index -> server byte -> 3D category id, the same
+		# chain the live board uses.  Sheet-only decorative chips
+		# (no server byte) show the blank-ground part.
+		var cid := 0
+		for byte_value in MapView.CHIP_BYTE_TO_INDEX:
+			if i in MapView.CHIP_BYTE_TO_INDEX[byte_value]:
+				cid = int(_BYTE_TO_CHIP_ID.get(byte_value, 0))
+				break
+		cells.append(cid)
+	var sample := {"width": 16, "height": 2, "cells": cells,
+		"mapset": String(cls.get("mapset", "RealTown")),
+		"style": String(cls.get("style", "town")),
+		"chip_sheet": sheet, "palette": _sample_palette(sheet)}
+	var saved := {
+		"map_w": _map_w, "map_h": _map_h, "part_grid": _part_grid.duplicate(),
+		"ground_h": _ground_h.duplicate(), "chip_opts": _chip_opts_grid.duplicate(),
+		"chip_id": _chip_id_grid.duplicate(), "cell_palette": _cell_palette_grid.duplicate(),
+		"cell_space": _cell_space_part_grid.duplicate(), "cell_sheet": _cell_sheet_grid.duplicate(),
+		"stairs": _stairs_dir_grid.duplicate(), "palette": _palette.duplicate(),
+		"wall_pal": _wall_pal_entry.duplicate(), "metal_pal": _metal_pal_entry.duplicate(),
+		"space_pal": _space_pal_entry.duplicate(), "water_pal": _water_pal_entry.duplicate(),
+		"space_part": _space_part, "style": _map_style,
+		"chip_sheet": _chip_sheet, "overlays": _sample_overlays.duplicate(),
+		"circle": _circle_items.duplicate(), "terrain_h": _terrain_h.duplicate(),
+		"buildings": _buildings.duplicate(), "cell_building": _cell_building.duplicate(),
+		"cell_pocket": _cell_pocket.duplicate(), "pocket_serial": _pocket_serial,
+		"focus": _focus, "focus_target": _focus_target,
+		"lava": _lava_nodes.duplicate(),
+	}
+	var mapping := _load_json("res://data/chip_parts.json")
+	_setup_board(sample, mapping)
+	var before_children := get_child_count()
+	for y in 2:
+		for x in 16:
+			_build_cell(x, y, _chip_opts_grid[y * 16 + x])
+	var built: Array = []
+	for i in range(before_children, get_child_count()):
+		built.append(get_child(i))
+	for node_v in built:
+		var node: Node = node_v
+		remove_child(node)
+		holder.add_child(node)
+	# Number + server character over each part.
+	var labels: Array = []
+	labels.resize(MapView.CHIP_COUNT)
+	for i in labels.size():
+		labels[i] = ""
+	for byte_value in MapView.CHIP_BYTE_TO_INDEX:
+		for idx in MapView.CHIP_BYTE_TO_INDEX[byte_value]:
+			if int(idx) < labels.size():
+				labels[int(idx)] = (str(labels[int(idx)]) + " " + char(byte_value)).strip_edges()
+	for i in 32:
+		var x := i % 16
+		var y := i / 16
+		var text := str(i)
+		if String(labels[i]) != "":
+			text += " " + String(labels[i])
+		holder.add_child(_preview_label(text,
+			_cell_pos(x, y) + Vector3(-0.32, 1.62, 0.30), 56))
+	_map_w = int(saved["map_w"])
+	_map_h = int(saved["map_h"])
+	_part_grid = saved["part_grid"]
+	_ground_h = saved["ground_h"]
+	_chip_opts_grid = saved["chip_opts"]
+	_chip_id_grid = saved["chip_id"]
+	_cell_palette_grid = saved["cell_palette"]
+	_cell_space_part_grid = saved["cell_space"]
+	_cell_sheet_grid = saved["cell_sheet"]
+	_stairs_dir_grid = saved["stairs"]
+	_palette = saved["palette"]
+	_wall_pal_entry = saved["wall_pal"]
+	_metal_pal_entry = saved["metal_pal"]
+	_space_pal_entry = saved["space_pal"]
+	_water_pal_entry = saved["water_pal"]
+	_space_part = String(saved["space_part"])
+	_map_style = String(saved["style"])
+	_chip_sheet = String(saved["chip_sheet"])
+	_sample_overlays = saved["overlays"]
+	_circle_items = saved["circle"]
+	_terrain_h = saved["terrain_h"]
+	_buildings = saved["buildings"]
+	_cell_building = saved["cell_building"]
+	_cell_pocket = saved["cell_pocket"]
+	_pocket_serial = int(saved["pocket_serial"])
+	_focus = saved["focus"]
+	_focus_target = saved["focus_target"]
+	_lava_nodes = saved["lava"]
+	return {"root": holder, "frames": []}
 
 
 func _scan_chara_graphics() -> Array:
@@ -12504,8 +12888,10 @@ func _show_chara_viewer() -> void:
 		_chara_window.transparent = true
 		_chara_window.title_font = ThemeDB.fallback_font
 		_chara_window.body_font = ThemeDB.fallback_font
+		_apply_tool_window_theme(_chara_window)
 		add_child(_chara_window)
 	_chara_window.title_size = _menu_font_size
+	_chara_window.builder = _build_chara_preview
 	var names: Array = []
 	for entry_v in _scan_chara_graphics():
 		names.append(String((entry_v as Array)[0]))
@@ -12556,7 +12942,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.21")
+	check.call("version", VERSION == "0.1.23")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -12685,7 +13071,7 @@ func _run_test_v012() -> void:
 	_feed_v012_server_line("  Type  : sword", "  Type  : sword")
 	_feed_v012_server_line(" Effect : none", " Effect : none")
 	_feed_v012_server_line("done", "done")
-	check.call("appraisal capture", _appr_item.appraisal_entries().size() >= 1)
+	check.call("appraisal capture", _appr_item.entries_sorted().size() >= 1)
 	_feed_v012_server_line("Guest > hello", "Guest > hello")
 	var rb := {"walls": {5: true, 6: true}, "min_x": 5, "min_y": 0}
 	var rc1 := _roof_color_index(rb)
@@ -12695,10 +13081,11 @@ func _run_test_v012() -> void:
 	_origin -= Vector2i(1, 0)
 	_generic_panel.visible = false
 	_on_edit_event("single")
-	check.call("single edit no sign window", not _generic_panel.visible)
+	check.call("single edit no sign window", _medit_window == null or not _medit_window.visible)
 	_on_edit_event("multi")
-	check.call("multi edit opens sign window", _generic_panel.visible)
-	_generic_panel.visible = false
+	check.call("multi edit opens sign window", _medit_window != null and _medit_window.visible)
+	_on_edit_event("end")
+	check.call("end edit closes sign window", not _medit_window.visible)
 	var plates_before := _name_plates.size()
 	_actor_label(Node3D.new(), {"name": _self_name})
 	check.call("self name plate hover only", _name_plates.size() == plates_before + 1 and bool(_name_plates[-1].get("hover", false)))
@@ -12733,11 +13120,66 @@ func _run_test_v012() -> void:
 	await get_tree().create_timer(0.5).timeout
 	check.call("midi bgm plays", midi_ok and _midi_player != null
 		and _midi_player.playing)
+	check.call("midi schedule ahead", _midi_player != null
+		and _midi_player.schedule_ahead_second >= 0.09
+		and _midi_player.process_priority < 0)
+	check.call("midi head silence", Bank.head_silent_second >= 0.25)
+	check.call("bgm deactivate default", not _bgm_deactivate)
+	var tw_theme := _tool_window_theme()
+	check.call("tool window single frame", tw_theme.get_constant("title_height", "Window") == 0
+		and tw_theme.get_stylebox("embedded_border", "Window") != null)
+	# Shortcut dialog matches NeoPHI (F1-F7 + fix check, F8-F12 +
+	# list strings, Alt+G) and carries no move-repeat setting;
+	# that lives in the font/icon size dialog only.
+	_show_shortcut_config()
+	var sc_texts: Array = []
+	var stack: Array = [_generic_box]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if node is Label:
+			sc_texts.append((node as Label).text)
+		if node is CheckBox:
+			sc_texts.append((node as CheckBox).text)
+		for child in node.get_children():
+			stack.append(child)
+	var sc_joined := "\n".join(sc_texts)
+	check.call("about text NeoPHI form",
+		PhiVersion.about_text().contains("バージョン " + VERSION)
+		and PhiVersion.about_text().contains("作者 Master NEO")
+		and PhiVersion.about_text().contains("Godot "))
+	check.call("update check tag fallback",
+		PhiaFeatures.parse_latest_tag(
+			'[{"name":"v0.1.9"},{"name":"v0.1.23"},{"name":"test"}]')
+			== "v0.1.23"
+		and PhiaFeatures.version_is_newer("v0.1.24", VERSION)
+		and not PhiaFeatures.version_is_newer("v" + VERSION, VERSION))
+	check.call("shortcut dialog NeoPHI contents",
+		sc_joined.contains("Alt+G") and sc_joined.contains("リスト")
+		and sc_joined.contains("魔法名で送る")
+		and not sc_joined.contains("リピート"))
+	_generic_panel.visible = false
+	# 3D confirmation previews build real parts.
+	var chip_preview := _build_chip_preview("Base")
+	var chip_root: Node3D = chip_preview.get("root")
+	check.call("chip viewer 3D parts", chip_root != null
+		and chip_root.get_child_count() > 32)
+	if chip_root != null:
+		chip_root.free()
+	var chara_names := _scan_chara_graphics()
+	if not chara_names.is_empty():
+		var chara_preview := _build_chara_preview(
+			String((chara_names[0] as Array)[0]))
+		var chara_root: Node3D = chara_preview.get("root")
+		check.call("chara viewer 3D inflated", chara_root != null
+			and (chara_preview.get("frames", []) as Array).size() == 8)
+		if chara_root != null:
+			chara_root.free()
 	_stop_bgm()
 	# Window-opening smoke (offline-safe).
 	_show_priv_window()
 	_show_master_magic()
-	_show_sign_editor()
+	_on_edit_event("multi")
+	_on_edit_event("end")
 	_show_appraisal("item")
 	_show_automap_list()
 	_show_image_list()
@@ -12844,7 +13286,7 @@ func _run_test_v012() -> void:
 	check.call("status panel", _status_view != null)
 	check.call("sound engine", _sound_engine != null)
 	_show_connect_dialog(-1)
-	_log_message("system", "PHIA v0.1.21 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	_log_message("system", "PHIA v" + VERSION + " テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
 	if _shot_path != "":
 		await RenderingServer.frame_post_draw
@@ -12880,6 +13322,7 @@ func _show_file_dialog(title: String, mode: FileDialog.FileMode,
 		_file_dialog.dir_selected.connect(func(path: String) -> void:
 			if _file_dialog_callback.is_valid():
 				_file_dialog_callback.call(path))
+		_apply_tool_window_theme(_file_dialog)
 		_ui_layer.add_child(_file_dialog)
 	_file_dialog_callback = callback
 	_file_dialog.title = title

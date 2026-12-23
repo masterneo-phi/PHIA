@@ -151,9 +151,9 @@ class TempSoundFontInstrumentBagADSR:
 ## 音色テーブル
 @export var presets:Dictionary = Dictionary( )
 ## 先頭の無音サンプル数
-const head_silent_samples:int = 44100 / 8
+const head_silent_samples:int = 44100 / 4
 ## 先頭の無音時間
-const head_silent_second:float = 1.0 / 8.0
+const head_silent_second:float = 1.0 / 4.0
 ## 無音データ
 var head_silent:PackedByteArray = PackedByteArray([])
 

@@ -224,6 +224,10 @@ class GodotMIDIPlayerChannelStatusRPN:
 @export var loop:bool = false
 ## ループ開始位置
 @export var loop_start:float = 0.0
+## PHIA: 先行スケジュール秒数。イベントをこの秒数だけ早めに
+## 発行し、サンプル先頭の無音の中で発音時刻を待たせる。
+## 3D描画の重いフレームが発音を遅らせるのを防ぐ。
+@export_range (0.0, 0.5) var schedule_ahead_second:float = 0.35
 ## 全ての音をサウンドフォントから読むか？
 @export var load_all_voices_from_soundfont:bool = true
 ## サウンドフォント
@@ -293,6 +297,11 @@ var prepared_to_play:bool = false
 var is_audio_server_inited:bool = false
 # 
 var _previous_time:float
+## PHIA: 先行発行中のイベントの発音までの遅延秒数
+var _dispatch_delay_second:float = 0.0
+var _dispatch_tick:float = 0.0
+## PHIA: 先行発行で見つけた将来のテンポ変更 {tick, bpm}
+var _pending_tempos:Array[Dictionary] = []
 
 # -----------------------------------------------------------------------------
 # シグナル
@@ -328,6 +337,9 @@ signal finished
 
 ## 準備
 func _ready( ):
+	# PHIA: dispatch notes before the main scene's heavy 3D
+	# _process work in the same frame.
+	self.process_priority = -100
 	if AudioServer.get_bus_index( self.midi_master_bus_name ) == -1:
 		AudioServer.add_bus( -1 )
 		var midi_master_bus_idx:int = AudioServer.get_bus_count( ) - 1
@@ -528,6 +540,7 @@ func _init_channel( ) -> void:
 ## @param	from_position	再生位置
 func play( from_position:float = 0.0 ) -> void:
 	self._previous_time = 0.0
+	self._pending_tempos.clear( )
 	if not self._prepare_to_play( ):
 		self.playing = false
 		return
@@ -542,6 +555,7 @@ func play( from_position:float = 0.0 ) -> void:
 ## @param	from_position	再生位置
 func seek( to_position:float ) -> void:
 	self._previous_time = 0.0
+	self._pending_tempos.clear( )
 	self._stop_all_notes( )
 	self.position = to_position
 
@@ -574,6 +588,7 @@ func seek( to_position:float ) -> void:
 ## 停止
 func stop( ) -> void:
 	self._previous_time = 0.0
+	self._pending_tempos.clear( )
 	self._stop_all_notes( )
 	self.playing = false
 
@@ -662,11 +677,44 @@ func _stop_all_notes( ) -> void:
 func _process( delta:float ) -> void:
 	if self.smf_data != null:
 		if self.playing:
+			self._apply_due_tempos( )
 			self.position += float( self.smf_data.timebase ) * delta * self.seconds_to_timebase * self.play_speed
 			self._process_track( )
 
 	for asp in self.audio_stream_players:
 		asp._update_adsr( delta )
+
+## PHIA: 予約したテンポ変更のうち、現在位置に達したものを適用する
+func _apply_due_tempos( ) -> void:
+	var i:int = 0
+	while i < self._pending_tempos.size( ):
+		var pending:Dictionary = self._pending_tempos[i]
+		if float( pending["tick"] ) <= self.position:
+			self.tempo = float( pending["bpm"] )
+			self._pending_tempos.remove_at( i )
+		else:
+			i += 1
+
+## PHIA: 現在位置から指定tickまでの秒数（将来のテンポ変更込み）
+func _seconds_until_tick( target_tick:float ) -> float:
+	if target_tick <= self.position or self.smf_data == null:
+		return 0.0
+	var cursor:float = self.position
+	var bpm:float = self.tempo
+	var seconds:float = 0.0
+	var timebase:float = float( self.smf_data.timebase )
+	for pending in self._pending_tempos:
+		var tick:float = float( pending["tick"] )
+		if tick <= cursor:
+			bpm = float( pending["bpm"] )
+			continue
+		if tick >= target_tick:
+			break
+		seconds += ( tick - cursor ) / ( timebase * ( bpm / 60.0 ) * self.play_speed )
+		cursor = tick
+		bpm = float( pending["bpm"] )
+	seconds += ( target_tick - cursor ) / ( timebase * ( bpm / 60.0 ) * self.play_speed )
+	return seconds
 
 ## トラック処理
 ## @return	実行イベント数
@@ -678,6 +726,12 @@ func _process_track( ) -> int:
 	var length:int = len( track.events )
 
 	if length <= track.event_pointer:
+		# PHIA: with look-ahead dispatch the pointer can reach the
+		# end before the musical position does; wait for the
+		# position so loop/finish do not fire early and scheduled
+		# notes are not cut off.
+		if self.position < float( track.events[length - 1].time ):
+			return 0
 		if self.loop:
 			var diff:float = self.position - track.events[len( track.events ) - 1].time
 			self.seek( self.loop_start )
@@ -689,12 +743,17 @@ func _process_track( ) -> int:
 			return 0
 
 	var execute_event_count:int = 0
-	var current_position:int = int( ceil( self.position ) )
+	# PHIA: dispatch up to schedule_ahead_second into the future;
+	# each event carries its delay so notes sound on time even
+	# when the next rendered frame is late.
+	var horizon:float = self.position + float( self.smf_data.timebase ) * self.seconds_to_timebase * self.play_speed * self.schedule_ahead_second
 
 	while track.event_pointer < length:
 		var event_chunk:SMF.MIDIEventChunk = track.events[track.event_pointer]
-		if current_position <= event_chunk.time:
+		if horizon < float( event_chunk.time ):
 			break
+		self._dispatch_tick = float( event_chunk.time )
+		self._dispatch_delay_second = clampf( self._seconds_until_tick( self._dispatch_tick ), 0.0, self.schedule_ahead_second )
 		track.event_pointer += 1
 		execute_event_count += 1
 
@@ -722,6 +781,7 @@ func _process_track( ) -> int:
 				# 無視
 				pass
 
+	self._dispatch_delay_second = 0.0
 	return execute_event_count
 
 ## 生MIDIメッセージ処理
@@ -779,7 +839,7 @@ func _process_track_event_note_off( channel:GodotMIDIPlayerChannelStatus, note:i
 	for asp in self.audio_stream_players:
 		if asp.channel_number == channel.number and asp.key_number == key_number:
 			if force_disable_hold: asp.hold = false
-			asp.start_release( )
+			asp.start_release( self._dispatch_delay_second )
 
 ## トラックイベント：ノートオン処理
 ## @param	channel				チャンネルステータス
@@ -802,7 +862,10 @@ func _process_track_event_note_on( channel:GodotMIDIPlayerChannelStatus, note:in
 			assign_group = self.drum_assign_groups[key_number]
 
 	if channel.note_on.has( assign_group ):
+		var saved_delay:float = self._dispatch_delay_second
+		self._dispatch_delay_second = 0.0
 		self._process_track_event_note_off( channel, note, true )
+		self._dispatch_delay_second = saved_delay
 
 	var polyphony_count:int = 0
 	# まずカウントを先にする
@@ -828,7 +891,7 @@ func _process_track_event_note_on( channel:GodotMIDIPlayerChannelStatus, note:in
 				note_player.note_stop( )
 				note_player.set_instrument( instrument )
 				note_player.hold = channel.hold
-				note_player.note_play( 0.0 )
+				note_player.note_play( 0.0, self._dispatch_delay_second )
 
 	channel.note_on[ assign_group ] = true
 
@@ -1007,7 +1070,15 @@ func _process_track_event_control_change_rpn_data_entry_lsb( channel:GodotMIDIPl
 func _process_track_system_event( channel:GodotMIDIPlayerChannelStatus, event:SMF.MIDIEventSystemEvent ) -> void:
 	match event.args.type:
 		SMF.MIDISystemEventType.set_tempo:
-			self.tempo = 60000000.0 / float( event.args.bpm )
+			var new_bpm:float = 60000000.0 / float( event.args.bpm )
+			if self._dispatch_delay_second > 0.001:
+				# PHIA: dispatched ahead of time; apply the tempo
+				# only when the musical position reaches it, so
+				# the clock itself does not jump early.
+				self._pending_tempos.append( { "tick": self._dispatch_tick, "bpm": new_bpm } )
+				self._pending_tempos.sort_custom( func(a:Dictionary, b:Dictionary) -> bool: return float( a["tick"] ) < float( b["tick"] ) )
+			else:
+				self.tempo = new_bpm
 		SMF.MIDISystemEventType.text_event:
 			self.emit_signal( "appeared_text_event", event.args.text )
 		SMF.MIDISystemEventType.copyright:

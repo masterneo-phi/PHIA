@@ -13,6 +13,12 @@ var _title_label: Label = null
 var _filter_edit: LineEdit = null
 var _list: ItemList = null
 var _view: SheetView = null
+var builder: Callable = Callable()
+var _viewport: SubViewport = null
+var _preview_root: Node3D = null
+var _frame_pairs: Array = []
+var _frame := 0
+var _info: Label = null
 var _assets: GameAssets = null
 var _names: Array[String] = []
 var _shown: Array[String] = []
@@ -102,7 +108,6 @@ func show_viewer() -> void:
 	if title_font != null and _title_label != null:
 		_title_label.add_theme_font_override("font", title_font)
 		_title_label.add_theme_font_size_override("font_size", title_size)
-	_view.font = body_font
 	if visible:
 		grab_focus()
 		return
@@ -122,14 +127,24 @@ func _apply_filter(text: String) -> void:
 		_list.select(0)
 		_show_chara(_shown[0])
 	else:
-		_view.set_texture(null)
+		_show_chara("")
 
 
 func _show_chara(chara_name: String) -> void:
-	if _assets == null:
-		return
-	var tex: Variant = _assets.chara(chara_name, chara_name, 0x40)
-	_view.set_texture(tex)
+	# 3D form (front+back inflated solid), B/R/F/L, large row in
+	# front and small row behind; name and direction labels stay.
+	if _info != null:
+		_info.text = "%s　上段: 小　下段: 大　B / R / F / L" % chara_name
+	if _preview_root != null and is_instance_valid(_preview_root):
+		_preview_root.queue_free()
+		_preview_root = null
+	_frame_pairs = []
+	if builder.is_valid() and _viewport != null:
+		var built: Dictionary = builder.call(chara_name)
+		_preview_root = built.get("root")
+		_frame_pairs = built.get("frames", [])
+		if _preview_root != null:
+			_viewport.add_child(_preview_root)
 
 
 func _build() -> void:
@@ -171,17 +186,51 @@ func _build() -> void:
 		if index >= 0 and index < _shown.size():
 			_show_chara(_shown[index]))
 	left.add_child(_list)
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	split.add_child(scroll)
-	_view = SheetView.new()
-	scroll.add_child(_view)
+	var right := VBoxContainer.new()
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	split.add_child(right)
+	_info = Label.new()
+	_info.text = "3D表示"
+	right.add_child(_info)
+	var container := SubViewportContainer.new()
+	container.stretch = true
+	container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	container.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right.add_child(container)
+	_viewport = SubViewport.new()
+	_viewport.own_world_3d = true
+	_viewport.transparent_bg = false
+	container.add_child(_viewport)
+	var env_node := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.10, 0.12, 0.20)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.75, 0.78, 0.85)
+	env.ambient_light_energy = 0.85
+	env_node.environment = env
+	_viewport.add_child(env_node)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50, -35, 0)
+	sun.light_energy = 1.15
+	_viewport.add_child(sun)
+	var camera := Camera3D.new()
+	camera.position = Vector3(0, 2.6, 8.2)
+	camera.fov = 40.0
+	_viewport.add_child(camera)
+	camera.look_at(Vector3(0, 0.75, 0), Vector3.UP)
 	var timer := Timer.new()
 	timer.wait_time = 0.28
 	timer.autostart = true
 	timer.timeout.connect(func() -> void:
 		if visible:
-			_view.tick())
+			_frame = (_frame + 1) & 1
+			for pair_v in _frame_pairs:
+				var pair: Array = pair_v
+				for i in pair.size():
+					var mi: MeshInstance3D = pair[i]
+					if mi != null and is_instance_valid(mi):
+						mi.visible = i == _frame)
 	add_child(timer)
 	close_requested.connect(func() -> void: hide())

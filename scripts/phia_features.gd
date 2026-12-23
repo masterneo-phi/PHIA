@@ -9,6 +9,7 @@ const UNEW_MAX_BYTES := 30 * 1024 * 1024
 const UNEW_INI_MAX_BYTES := 1024 * 1024
 const UPDATE_API_URL := "https://api.github.com/repos/masterneo-phi/PHIA/releases/latest"
 const UPDATE_RELEASES_URL := "https://github.com/masterneo-phi/PHIA/releases"
+const UPDATE_TAGS_URL := "https://api.github.com/repos/masterneo-phi/PHIA/tags"
 
 const LOG_FILTER_DEFAULTS := [
 	"DM.*?> .*?へメッセージを送りました",
@@ -431,6 +432,25 @@ static func parse_latest_release(body_text: String) -> Dictionary:
 	return {"tag": tag,
 		"name": String((data as Dictionary).get("name", "")),
 		"url": String((data as Dictionary).get("html_url", ""))}
+
+
+static func parse_latest_tag(body_text: String) -> String:
+	# Fallback when no GitHub Release exists yet (releases/latest
+	# is 404): the newest version tag still tells whether a newer
+	# PHIA exists, so the check never ends in silence.
+	var data: Variant = JSON.parse_string(body_text)
+	if not (data is Array):
+		return ""
+	var best := ""
+	for entry_v in data:
+		if not (entry_v is Dictionary):
+			continue
+		var name := String((entry_v as Dictionary).get("name", ""))
+		if parse_version(name).is_empty() or parse_version(name) == [0]:
+			continue
+		if best.is_empty() or version_is_newer(name, best):
+			best = name
+	return best
 
 
 # ------------------------------------------------------- log filter / HTML

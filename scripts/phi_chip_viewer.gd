@@ -14,6 +14,12 @@ var _picker: OptionButton = null
 var _view: SheetView = null
 var _assets: GameAssets = null
 var _mapsets: Array[String] = []
+var builder: Callable = Callable()
+var _viewport: SubViewport = null
+var _container: SubViewportContainer = null
+var _scroll: ScrollContainer = null
+var _preview_root: Node3D = null
+var _info: Label = null
 
 
 class SheetView:
@@ -94,28 +100,34 @@ func show_viewer() -> void:
 	if visible:
 		grab_focus()
 		return
-	popup_centered(UiStyle.fit_popup_size(Vector2i(880, 420), get_tree().root.size))
+	popup_centered(UiStyle.fit_popup_size(Vector2i(980, 560), get_tree().root.size))
 
 
 func _apply_selection(index: int) -> void:
 	if _assets == null:
 		return
 	if index >= _mapsets.size():
-		# アイテムシート (32x32 の並び、番号のみ)。
+		# アイテムシート (32x32 の並び、番号のみ)。アイテムは
+		# マップチップではないのでシート表示のまま。
+		_container.visible = false
+		_scroll.visible = true
+		_info.text = "Items（アイテム）　番号のみ"
 		var tex: Variant = _assets.items()
 		_view.set_sheet(tex, Vector2i(32, 32), 16, [])
 		return
-	var tex: Variant = _assets.chip(_mapsets[index])
-	# 番号 → 対応する文字 (サーバが送るチップ文字) を逆引きする。
-	var labels: Array = []
-	labels.resize(MapView.CHIP_COUNT)
-	for i in range(labels.size()):
-		labels[i] = ""
-	for byte_value in MapView.CHIP_BYTE_TO_INDEX:
-		for idx in MapView.CHIP_BYTE_TO_INDEX[byte_value]:
-			if int(idx) < labels.size():
-				labels[int(idx)] = (str(labels[int(idx)]) + " " + char(byte_value)).strip_edges()
-	_view.set_sheet(tex, Vector2i(MapView.CHIP_SIZE, MapView.CHIP_HEIGHT), MapView.CHIPS_PER_ROW, labels)
+	# 3D parts in sheet order (16x2); each part carries its chip
+	# number and server character as a label.
+	_container.visible = true
+	_scroll.visible = false
+	_info.text = "%s　3Dパーツ表示（各パーツ上に番号と対応文字）" % _mapsets[index]
+	if _preview_root != null and is_instance_valid(_preview_root):
+		_preview_root.queue_free()
+		_preview_root = null
+	if builder.is_valid() and _viewport != null:
+		var built: Dictionary = builder.call(_mapsets[index])
+		_preview_root = built.get("root")
+		if _preview_root != null:
+			_viewport.add_child(_preview_root)
 
 
 func _build() -> void:
@@ -144,10 +156,40 @@ func _build() -> void:
 	_picker.focus_mode = Control.FOCUS_NONE
 	_picker.item_selected.connect(_apply_selection)
 	box.add_child(_picker)
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	box.add_child(scroll)
+	_info = Label.new()
+	_info.text = "3Dパーツ表示"
+	box.add_child(_info)
+	_container = SubViewportContainer.new()
+	_container.stretch = true
+	_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_child(_container)
+	_viewport = SubViewport.new()
+	_viewport.own_world_3d = true
+	_container.add_child(_viewport)
+	var env_node := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.10, 0.12, 0.20)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.75, 0.78, 0.85)
+	env.ambient_light_energy = 0.85
+	env_node.environment = env
+	_viewport.add_child(env_node)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50, -35, 0)
+	sun.light_energy = 1.15
+	_viewport.add_child(sun)
+	var camera := Camera3D.new()
+	camera.position = Vector3(0, 8.5, 10.5)
+	camera.fov = 46.0
+	_viewport.add_child(camera)
+	camera.look_at(Vector3(0, 0.2, 0), Vector3.UP)
+	_scroll = ScrollContainer.new()
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.visible = false
+	box.add_child(_scroll)
 	_view = SheetView.new()
-	scroll.add_child(_view)
+	_scroll.add_child(_view)
 	close_requested.connect(func() -> void: hide())
