@@ -7488,6 +7488,17 @@ func _on_net_event(event: Dictionary) -> void:
 					found_user = true
 			if not found_user:
 				_users.append({"name": String(event.get("name", "")), "no": int(event.get("no", 0))})
+			# priv first-open: recipients were rebuilt before the
+			# #ulist reply arrived, so the list stayed empty
+			# (same bug NeoPHI had).  Refresh the open window
+			# as each user entry lands.
+			if _priv_window != null and _priv_window.visible:
+				var pusers: Array = []
+				for pu_v in _users:
+					var pu: Dictionary = pu_v
+					pusers.append({"name": String(pu.get("name", "")),
+						"key": str(int(pu.get("no", 0)))})
+				_priv_window.rebuild_recipients(pusers, _self_name)
 		"edit":
 			_on_edit_event(String(event.get("mode", "")))
 		"list":
@@ -15654,7 +15665,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.59")
+	check.call("version", VERSION == "0.1.60")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
