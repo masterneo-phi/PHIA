@@ -740,15 +740,15 @@ func _process(delta: float) -> void:
 		var entry: Dictionary = _actor_nodes[key]
 		var root := entry["root"] as Node3D
 		if is_instance_valid(root):
-			root.position = root.position.lerp(entry["pos"], minf(1.0, delta * 8.0))
+			root.position = root.position.lerp(entry["pos"], minf(1.0, delta * 10.0))
 	_drive_map_zoom_growth()
 	_update_auto_camera(delta)
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
-	_focus = _focus.lerp(_focus_target, minf(1.0, delta * 5.0))
+	_focus = _focus.lerp(_focus_target, minf(1.0, delta * 10.0))
 	if _player_root != null and is_instance_valid(_player_root):
 		_player_root.position = _player_root.position.lerp(
-			_player_pos, minf(1.0, delta * 8.0))
+			_player_pos, minf(1.0, delta * 10.0))
 	_update_camera()
 	_update_roofs(delta)
 	for i in range((_water_nodes.size() if _online else 0) - 1, -1, -1):
@@ -1815,9 +1815,11 @@ func _neighbor_ground_color(x: int, y: int) -> Color:
 	# blending never reveals them.
 	var part := _part_at(x, y)
 	match part:
-		"grass", "flower_grass", "tree", "rock", "fence", "signpost", \
-				"crate", "stairs", "stairs_up", "stairs_down":
+		"grass", "flower_grass":
 			return _pal_ground(Color(0.26, 0.56, 0.25))
+		"tree", "rock", "fence", "signpost", "crate", "stairs", \
+				"stairs_up", "stairs_down":
+			return _ordinary_ground_color(x, y)
 		"dirt":
 			return _pal(x, y, Color(0.62, 0.48, 0.34))
 		"sand":
@@ -1904,6 +1906,24 @@ func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.set_meta("no_fade", true)
 	add_child(mi)
+	# Thickness: the terrain sheet was a paper-thin plate, so
+	# where water sits 0.12 lower the bright green edge of the
+	# sheet showed around it (2026-12-23 live report).  A slab
+	# of the same terrain colour fills the height underneath.
+	# Top follows the lowest corner of the undulating sheet so
+	# the slab never pokes through a slope, and it reaches
+	# 0.34 below that so region boundaries / lowered water
+	# never show a gap or a paper edge.
+	var corner_low := _terrain_h_at(x, y)
+	for cfx in [-0.5, 0.5]:
+		for cfz in [-0.5, 0.5]:
+			corner_low = minf(corner_low,
+				_terrain_h_smooth(float(x) + cfx, float(y) + cfz))
+	var thick := _box(self,
+		p + Vector3(0, corner_low - 0.16, 0),
+		Vector3(1.0, 0.34, 1.0), color.darkened(0.12))
+	thick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	thick.set_meta("no_fade", true)
 	var edge := x <= 0 or y <= 0 or x >= _map_w - 1 or y >= _map_h - 1
 	if edge:
 		var lowest := _terrain_h_at(x, y)
@@ -2576,6 +2596,21 @@ func _preview_marker(p: Vector3, color: Color) -> void:
 	box.set_meta("no_fade", true)
 
 
+func _ordinary_ground_color(x: int, y: int) -> Color:
+	# Ordinary (space) ground is dirt coloured, as before
+	# (2026-12-23 live report: central 4 cells dark green).
+	# The chip-0 palette sample is green on some sheets and
+	# must not tint plain ground / underlays green.
+	var idx := y * _map_w + x
+	var pal: Dictionary = _space_pal_entry
+	if idx < _cell_palette_grid.size() and _cell_palette_grid[idx] is Dictionary:
+		pal = (_cell_palette_grid[idx] as Dictionary).get("0", pal)
+	var col := _pal_entry(pal, Color(0.62, 0.48, 0.34))
+	if col.g > col.r * 1.08:
+		return Color(0.62, 0.48, 0.34)
+	return col
+
+
 func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 	# Render exactly like the space terrain of this mapset.
 	# Barriers (.. / !! / a / ** antimagic) are blank in 2D and
@@ -2592,7 +2627,8 @@ func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 		space_pal = (_cell_palette_grid[sidx] as Dictionary).get("0", space_pal)
 	match space_part:
 		"cobble":
-			_terrain_tile(p, x, y, _pal_entry(space_pal,
+			_terrain_tile(p, x, y, _ordinary_ground_color(x, y)
+				if _map_style != "dungeon" else _pal_entry(space_pal,
 				Color(0.50, 0.51, 0.56)))
 		"floor_stone":
 			_terrain_tile(p, x, y, _pal_entry(space_pal,
@@ -2606,10 +2642,7 @@ func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 			_terrain_tile(p, x, y, _pal_entry(space_pal,
 				Color(0.86, 0.76, 0.55)))
 		_:
-			_terrain_tile(p, x, y, _pal_entry(space_pal,
-				Color(0.26, 0.56, 0.25)))
-			if _hash2(x, y, 11) % 3 == 0:
-				_grass_tuft(p, x, y)
+			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 
 
 func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
@@ -2652,7 +2685,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			if base > 0.0:
 				_box(self, p + Vector3(0, 0.225, 0), Vector3(1.0, 0.45, 1.0), Color(0.62, 0.60, 0.58))
 			else:
-				_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
+				_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 				base = _terrain_h_at(x, y)
 			_tree(p + Vector3(0, base, 0), x, y)
 		"rock":
@@ -2666,15 +2699,15 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				_ground_tile(p, Color(0.40, 0.38, 0.36))
 				_rock_wall_cell(p, x, y, "cliff")
 			else:
-				_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
+				_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 				_rock(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"fence":
-			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
+			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 			_fence(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"bridge":
 			_bridge_cell(p, x, y)
 		"stairs", "stairs_up", "stairs_down":
-			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
+			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 			var sdir := "down" if part == "stairs_down" else "up"
 			var sdidx := y * _map_w + x
 			if sdidx < _stairs_dir_grid.size() and String(_stairs_dir_grid[sdidx]) != "":
@@ -2687,10 +2720,10 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_ground_tile(p, Color(0.46, 0.47, 0.52))
 			_lamp(p)
 		"signpost":
-			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
+			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 			_signpost(p + Vector3(0, _terrain_h_at(x, y), 0))
 		"crate":
-			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
+			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 			_crate(p + Vector3(0, _terrain_h_at(x, y), 0))
 		"wood_floor":
 			_no_fade(_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
@@ -4905,37 +4938,87 @@ func _obj_fountain(r: Node3D) -> void:
 
 
 func _obj_magic_circle(r: Node3D, col: Color) -> void:
-	# Gate = a flat glowing magic circle on the floor (bm_gate
-	# sheet viewed whole), never stacked tiers: concentric discs
-	# read as stairs (2026-12-23 live report).  Two flat rings, a
-	# hexagram of thin glowing lines, rune ticks around the rim.
-	var glow_col := col.lightened(0.25)
-	for spec in [[0.46, 0.035], [0.34, 0.025]]:
+	# Gate magic circle, procedural (user reference image
+	# 2026-12-23: "this kind is fine" - glowing blue-violet-pink
+	# circle, runes, light rising; material not reused/copied).
+	# Flat on the floor, never stacked tiers (stairs misread).
+	var cyan := Color(0.45, 0.85, 1.0)
+	var violet := Color(0.62, 0.45, 1.0)
+	var pink := Color(1.0, 0.55, 0.95)
+	# Translucent violet disc under the rings.
+	var disc := _cylinder(r, Vector3(0, 0.012, 0), 0.47, 0.012,
+		Color(0.35, 0.25, 0.75, 0.35))
+	disc.material_override = _mat(Color(0.35, 0.25, 0.75, 0.35), 0.5)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for spec in [[0.46, 0.020, cyan], [0.42, 0.012, pink],
+			[0.34, 0.016, violet], [0.16, 0.012, cyan]]:
 		var ring := MeshInstance3D.new()
 		var tm := TorusMesh.new()
-		tm.inner_radius = spec[0] - spec[1]
-		tm.outer_radius = spec[0] + spec[1]
+		tm.inner_radius = float(spec[0]) - float(spec[1])
+		tm.outer_radius = float(spec[0]) + float(spec[1])
 		ring.mesh = tm
-		ring.material_override = _mat(glow_col, 0.7)
-		ring.position = Vector3(0, 0.025, 0)
+		ring.material_override = _mat(spec[2], 1.6)
+		ring.position = Vector3(0, 0.03, 0)
 		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		r.add_child(ring)
+	# Hexagram + triangle lines.
 	for i in 3:
-		var line := _box(r, Vector3(0, 0.02, 0),
-			Vector3(0.66, 0.012, 0.035), glow_col, 0.6)
+		var line := _box(r, Vector3(0, 0.028, 0),
+			Vector3(0.68, 0.012, 0.028), cyan, 1.2)
 		line.rotation_degrees.y = float(i) * 60.0
 		line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	for i in 12:
-		var ang := TAU * float(i) / 12.0
-		var tick := _box(r, Vector3(cos(ang) * 0.40, 0.02, sin(ang) * 0.40),
-			Vector3(0.07, 0.012, 0.03), col.lightened(0.45), 0.6)
+	for i in 3:
+		var ang := TAU * float(i) / 3.0 + PI / 2.0
+		var a := Vector3(cos(ang) * 0.34, 0.028, sin(ang) * 0.34)
+		var ang2 := TAU * float(i + 1) / 3.0 + PI / 2.0
+		var b := Vector3(cos(ang2) * 0.34, 0.028, sin(ang2) * 0.34)
+		var seg := _box(r, (a + b) * 0.5,
+			Vector3(a.distance_to(b), 0.012, 0.024), pink, 1.2)
+		seg.rotation_degrees.y = -rad_to_deg(atan2(b.z - a.z, b.x - a.x))
+		seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Small circles at the four cardinal points + rune ticks.
+	for i in 4:
+		var ang := TAU * float(i) / 4.0
+		var ring := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.055
+		tm.outer_radius = 0.075
+		ring.mesh = tm
+		ring.material_override = _mat(pink, 1.4)
+		ring.position = Vector3(cos(ang) * 0.38, 0.03, sin(ang) * 0.38)
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		r.add_child(ring)
+	for i in 24:
+		var ang := TAU * float(i) / 24.0
+		var tick := _box(r, Vector3(cos(ang) * 0.445, 0.03, sin(ang) * 0.445),
+			Vector3(0.045, 0.012, 0.02),
+			cyan.lightened(0.4) if i % 2 == 0 else pink.lightened(0.3), 1.2)
 		tick.rotation_degrees.y = -rad_to_deg(ang)
 		tick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var core := _cylinder(r, Vector3(0, 0.02, 0), 0.07, 0.015,
-		col.lightened(0.5))
-	core.material_override = _mat(col.lightened(0.5), 0.8)
+	# Rising light: translucent pillars + floating sparkles.
+	for i in 8:
+		var ang := TAU * float(i) / 8.0
+		var pillar := _cylinder(r,
+			Vector3(cos(ang) * 0.36, 0.55, sin(ang) * 0.36),
+			0.016, 1.1, Color(0.65, 0.55, 1.0, 0.28))
+		pillar.material_override = _mat(Color(0.65, 0.55, 1.0, 0.28), 1.0)
+		pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var core_pillar := _cylinder(r, Vector3(0, 0.7, 0), 0.05, 1.4,
+		Color(0.55, 0.75, 1.0, 0.20))
+	core_pillar.material_override = _mat(Color(0.55, 0.75, 1.0, 0.20), 1.0)
+	core_pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 10:
+		var ang := TAU * float(i) / 10.0 + 0.3
+		var spark := _sphere(r,
+			Vector3(cos(ang) * (0.2 + 0.02 * float(i % 3)),
+				0.35 + 0.11 * float(i % 5), sin(ang) * 0.3),
+			0.022, pink if i % 2 == 0 else cyan)
+		spark.material_override = _mat(pink if i % 2 == 0 else cyan, 1.8)
+		spark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var core := _cylinder(r, Vector3(0, 0.03, 0), 0.06, 0.015,
+		Color(0.9, 0.95, 1.0))
+	core.material_override = _mat(Color(0.9, 0.95, 1.0), 1.8)
 	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
 
 func _obj_flag(r: Node3D) -> void:
 	_cylinder(r, Vector3(0, 0.65, 0), 0.035, 1.3, Color(0.45, 0.36, 0.26))
@@ -7097,7 +7180,23 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			int(sc.get("y", self_cell.y)))
 	if event.has("pos"):
 		var pos: Dictionary = event["pos"]
-		_origin = Vector2i(int(pos.get("x", 0)), int(pos.get("y", 0))) - self_cell
+		var new_origin := Vector2i(int(pos.get("x", 0)), int(pos.get("y", 0))) - self_cell
+		# Board scrolls instantly when the origin shifts; shift
+		# the interpolated positions (player, NPCs, camera focus)
+		# by the same amount so characters do not lag behind the
+		# scroll (2026-12-23 live video report).  Targets are
+		# recomputed from cells below; only currents move here.
+		var shift := Vector3(float(_origin.x - new_origin.x), 0,
+			float(_origin.y - new_origin.y))
+		if shift != Vector3.ZERO and _online:
+			_focus += shift
+			if _player_root != null and is_instance_valid(_player_root):
+				_player_root.position += shift
+			for key in _actor_nodes:
+				var aroot := (_actor_nodes[key] as Dictionary).get("root") as Node3D
+				if aroot != null and is_instance_valid(aroot):
+					aroot.position += shift
+		_origin = new_origin
 	var chip_ids: Array = []
 	var cell_mapsets: Array = []
 	var cell_palettes: Array = []
@@ -14721,7 +14820,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.39")
+	check.call("version", VERSION == "0.1.44")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
