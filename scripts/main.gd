@@ -769,6 +769,23 @@ func _build_environment(style: String = "") -> void:
 	we.environment = env
 	_env_node = we
 	add_child(we)
+	# Far dark ground plane under the board: outside the map reads
+	# as dark surroundings at the same angle, not a green frame.
+	# (A same-angle wallpaper plane was considered; a textured
+	# plane large enough to fill the view would need repeat/tiling
+	# care and reads as a floor anyway, so the cheap dark plane +
+	# fog is the adopted form.)
+	var far := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(240, 240)
+	far.mesh = plane
+	far.position = Vector3(0, -0.42, 0)
+	var fm := StandardMaterial3D.new()
+	fm.albedo_color = Color(0.04, 0.06, 0.11)
+	fm.roughness = 1.0
+	far.material_override = fm
+	far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	we.add_child(far)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52.0, -38.0, 0.0)
 	sun.light_energy = 0.88
