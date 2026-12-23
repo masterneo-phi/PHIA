@@ -2755,10 +2755,11 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				"antimagic":
 			_space_ground_cell(p, x, y)
 		"invisible":
-			# T_UNKNOWN: shown as a dark void cell so the catalog can
-			# point at it; in game it is simply not drawn / impassable.
-			_no_fade(_box(self, p + Vector3(0, -0.06, 0), Vector3(1.0, 0.12, 1.0),
-				Color(0.08, 0.08, 0.11)))
+			# Unknown / '?' cells: never a dark void hole in the
+			# floor (2026-12-23 live report: navy patches read as
+			# floor missing under transparency).  Draw the space
+			# ground of this mapset, like barriers/storehouse.
+			_space_ground_cell(p, x, y)
 		_:
 			_ground_tile(p, Color(0.5, 0.5, 0.5))
 	# Cheap AO: a soft dark strip where open ground meets a wall,
@@ -10926,9 +10927,15 @@ func _layout_neophi_chrome() -> void:
 		_status_view.size = Vector2(vp.x - 12.0, sh)
 		area = _map_area_rect()
 	if _compass_view != null:
-		var px := float(32 * _map_zoom)  # NeoPHI: one chip at current zoom
-		_compass_view.size = Vector2(px, px + clampf(px * 0.17, 8.0, 26.0) + 8.0)
-		_compass_view.position = Vector2(area.position.x + area.size.x - px - 8.0, area.position.y + area.size.y - _compass_view.size.y - 8.0)
+		# NeoPHI form: square, one chip at current zoom, bottom-
+		# right of the map area with margin 8, mode plate overlaid
+		# on its bottom edge.  custom_minimum_size must equal the
+		# size, or the minimum (76) stretches it past the right
+		# edge and the compass is cut off (2026-12-23 live report).
+		var px := float(32 * _map_zoom)
+		_compass_view.custom_minimum_size = Vector2(px, px)
+		_compass_view.size = Vector2(px, px)
+		_compass_view.position = Vector2(area.position.x + area.size.x - px - 8.0, area.position.y + area.size.y - px - 8.0)
 		_compass_view.visible = (_online or _connecting or _explicit_map) and _map_w_now > 0
 	if _automap_panel != null:
 		var side := float(clampi(_automap_size_px, 128, 512))
@@ -12168,15 +12175,22 @@ func _show_about() -> void:
 	var need := Vector2i(frame_min) + Vector2i(30, 24)
 	if need.x < 200 or need.y < 120:
 		need = Vector2i(440, 260)
-	var root_size := get_window().size
+	# Centre in viewport coordinates, not physical window pixels:
+	# PHIA stretches (canvas_items/expand), so get_window().size
+	# is larger than the embedded-window coordinate space on
+	# Retina and the dialog landed bottom-right, cut off
+	# (2026-12-23 live report).  NeoPHI position = centre.
+	var root_size := Vector2i(get_viewport().get_visible_rect().size)
 	need.x = mini(need.x, maxi(root_size.x - 16, 320))
 	need.y = mini(need.y, maxi(root_size.y - 16, 240))
 	_about_dialog.min_size = need
+	_about_dialog.show()
+	# Embedded windows reset size/position on show; apply after,
+	# clamped fully inside the viewport.
 	_about_dialog.size = need
 	_about_dialog.position = Vector2i(
-		maxi(0, (root_size.x - need.x) / 2),
-		maxi(0, (root_size.y - need.y) / 2))
-	_about_dialog.show()
+		clampi((root_size.x - need.x) / 2, 0, maxi(root_size.x - need.x, 0)),
+		clampi((root_size.y - need.y) / 2, 0, maxi(root_size.y - need.y, 0)))
 
 
 func _about_icon_texture() -> Texture2D:
@@ -14569,7 +14583,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.36")
+	check.call("version", VERSION == "0.1.37")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -15022,6 +15036,20 @@ func _run_test_v012() -> void:
 			plaza_roofed = true
 		if rf.has(5 * 15 + 12):
 			room_roofed = true
+	_layout_neophi_chrome()
+	_show_about()
+	var vp_size := Vector2i(get_viewport().get_visible_rect().size)
+	check.call("about dialog centred inside",
+		_about_dialog != null and _about_dialog.visible \
+			and _about_dialog.position.x >= 0 and _about_dialog.position.y >= 0 \
+			and _about_dialog.position.x + _about_dialog.size.x <= vp_size.x \
+			and _about_dialog.position.y + _about_dialog.size.y <= vp_size.y)
+	if _about_dialog != null:
+		_about_dialog.hide()
+	check.call("compass fits bottom-right",
+		_compass_view == null or (_compass_view.custom_minimum_size == _compass_view.size \
+			and _compass_view.position.x + _compass_view.size.x \
+				<= _map_area_rect().position.x + _map_area_rect().size.x - 7.0))
 	check.call("roof not over plaza, room roofable",
 		not plaza_roofed and room_roofed)
 	_map_w = saved_w

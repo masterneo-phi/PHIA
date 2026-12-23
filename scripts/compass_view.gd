@@ -15,7 +15,7 @@ var mode_text := "北固定"
 func _init() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	custom_minimum_size = Vector2(76, 76)
+	custom_minimum_size = Vector2(32, 32)
 
 
 func set_north_angle(deg: float, p_mode_text: String) -> void:
@@ -32,15 +32,16 @@ func _draw() -> void:
 	if direction_tex != null and direction_tex.get_width() >= (idx + 1) * 50 \
 			and direction_tex.get_height() >= 50:
 		draw_texture_rect_region(direction_tex,
-			Rect2(Vector2((size.x - minf(size.x, size.y - 18.0)) * 0.5, 0), Vector2.ONE * minf(size.x, size.y - 18.0)), Rect2(idx * 50, 0, 50, 50))
+			Rect2(Vector2.ZERO, size), Rect2(idx * 50, 0, 50, 50))
 	else:
 		_draw_fallback()
-	# Mode plate (北固定 / 回転), opaque over the translucent dial.
-	var plate_h := 18.0
+	# Mode plate (北固定 / 回転), NeoPHI form: overlaid on the
+	# compass bottom edge, height = font size + 8.
+	var plate_h := clampf(size.x * 0.17, 8.0, 26.0) + 8.0
 	var plate := Rect2(0, size.y - plate_h, size.x, plate_h)
 	draw_rect(plate, Color(0, 0, 0, 0.68))
 	if label_font != null:
-		var fs := 13
+		var fs := int(clampf(size.x * 0.17, 8.0, 26.0))
 		var w := label_font.get_string_size(mode_text,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		draw_string(label_font,
@@ -49,8 +50,8 @@ func _draw() -> void:
 
 
 func _draw_fallback() -> void:
-	var center := Vector2(size.x * 0.5, (size.y - 18.0) * 0.5)
-	var radius := minf(size.x, size.y - 18.0) * 0.5
+	var center := size * 0.5
+	var radius := minf(size.x, size.y) * 0.5
 	draw_circle(center, radius, Color(0.92, 0.89, 0.80, 0.85))
 	draw_arc(center, radius - 1.0, 0, TAU, 48, Color(0.25, 0.20, 0.15), 2.0)
 	draw_arc(center, radius * 0.62, 0, TAU, 48,
