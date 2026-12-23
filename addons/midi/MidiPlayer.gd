@@ -719,6 +719,17 @@ func _process( delta:float ) -> void:
 		# PHIA: エンベロープ／リリースも音楽時間と同じ壁時計で
 		# 進める。フレーム delta とずれると発音・消音がずれる。
 		asp._update_adsr( wall_delta )
+		# PHIA stuck-note watchdog: a voice still sounding long
+		# after its note-off should have landed (frame stall
+		# while walking ate the release) is released here, so
+		# part of a note never rings on (2026-12-23 report).
+		if asp.playing and not asp.releasing and not asp.request_release \
+				and asp.using_timer > 6.0 and asp.channel_number >= 0 \
+				and asp.channel_number < self.channel_status.size( ):
+			var ch:GodotMIDIPlayerChannelStatus = self.channel_status[asp.channel_number]
+			if not ch.note_on.has( asp.key_number ):
+				asp.hold = false
+				asp.start_release( 0.0 )
 
 ## PHIA: 予約したテンポ変更のうち、現在位置に達したものを適用する
 func _apply_due_tempos( ) -> void:

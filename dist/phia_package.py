@@ -5,7 +5,7 @@ dist=base/'phi3d-client/dist'
 readme=(base/'phi3d-client/README.md').read_bytes()
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.1\.\d+','v0.1.44',text)
+    text=re.sub(r'v0\.1\.\d+','v0.1.48',text)
     text=text.replace('左上にオートマッピング、右上にCommand Pallet','右上にオートマッピング、その下にCommand Pallet')
     if 'Operation not permitted' not in text:
         text=text.replace('xattr -cr PHIA.app','xattr -cr PHIA.app\n（全ファイル Operation not permitted になる場合は、展開先がダウンロード／デスクトップ等の保護フォルダや読み取り専用ボリュームの可能性があります。PHIAフォルダごとホームフォルダ直下など書き込みできる場所へ移してから実行するか、システム設定の「プライバシーとセキュリティ」から開いてください）')

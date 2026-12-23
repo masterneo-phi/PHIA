@@ -116,6 +116,9 @@ var _env_node: WorldEnvironment
 var _sun: DirectionalLight3D
 var _fill: DirectionalLight3D
 var _ui_layer: CanvasLayer
+var _fx_overlay: Control
+var _buff_auras: Array = []
+var _fx_cell_cache: Dictionary = {}
 var _log_label: RichTextLabel
 var _status_label: Label
 var _chat_edit: TextEdit
@@ -228,6 +231,8 @@ var _bgm_gate_paused := false
 var _net_events_this_frame := 0
 var _se_enabled := true
 var _automap_enabled := true
+var _smooth_scroll := true
+var _map_align := 0
 var _log_image_enabled := true
 var _disp_magic_enabled := true
 var _history: Array = []
@@ -696,6 +701,12 @@ func _process(delta: float) -> void:
 	if Engine.max_fps != want_fps:
 		Engine.max_fps = want_fps
 	_refresh_mouse_cursor()
+	var aura_pulse := 0.5 + 0.25 * sin(_time * 3.0)
+	for i in range(_buff_auras.size() - 1, -1, -1):
+		if is_instance_valid(_buff_auras[i]):
+			(_buff_auras[i] as StandardMaterial3D).albedo_color.a = aura_pulse
+		else:
+			_buff_auras.remove_at(i)
 	if absf(_yaw - float(get_meta("compass_yaw", 9999.0))) > 0.05:
 		set_meta("compass_yaw", _yaw)
 		_update_compass()
@@ -740,15 +751,15 @@ func _process(delta: float) -> void:
 		var entry: Dictionary = _actor_nodes[key]
 		var root := entry["root"] as Node3D
 		if is_instance_valid(root):
-			root.position = root.position.lerp(entry["pos"], minf(1.0, delta * 10.0))
+			root.position = root.position.lerp(entry["pos"], 1.0 if not _smooth_scroll else minf(1.0, delta * 10.0))
 	_drive_map_zoom_growth()
 	_update_auto_camera(delta)
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
-	_focus = _focus.lerp(_focus_target, minf(1.0, delta * 10.0))
+	_focus = _focus.lerp(_focus_target, 1.0 if not _smooth_scroll else minf(1.0, delta * 10.0))
 	if _player_root != null and is_instance_valid(_player_root):
 		_player_root.position = _player_root.position.lerp(
-			_player_pos, minf(1.0, delta * 10.0))
+			_player_pos, 1.0 if not _smooth_scroll else minf(1.0, delta * 10.0))
 	_update_camera()
 	_update_roofs(delta)
 	for i in range((_water_nodes.size() if _online else 0) - 1, -1, -1):
@@ -917,6 +928,7 @@ func _update_camera() -> void:
 		sin(yr) * cos(pr),
 		sin(pr),
 		cos(yr) * cos(pr)) * _dist
+	_camera.h_offset = [0.0, -2.2, 2.2][clampi(_map_align, 0, 2)]
 	_camera.position = center + offset
 	if _time < _shake_until:
 		_camera.position += Vector3(sin(_time * 91.0),
@@ -931,6 +943,8 @@ func _update_camera() -> void:
 func _build_ui() -> void:
 	_ui_layer = CanvasLayer.new()
 	add_child(_ui_layer)
+	_fx_overlay = preload("res://scripts/fx_overlay.gd").new()
+	_ui_layer.add_child(_fx_overlay)
 	var label := Label.new()
 	# NeoPHI new-style menu bar and tabs are always visible; display
 	# menu items are limited to the 3D-relevant set.
@@ -7441,7 +7455,12 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			"gigant": String(o.get("gigant", "")),
 			"name": String(o.get("name", ""))})
 		_capture_into(holder, before)
-		_obj_holders[key] = {"holder": holder, "built_origin": _origin}
+		var anchor := Node3D.new()
+		anchor.position = _cell_pos(ox, oy)
+		holder.add_child(anchor)
+		_obj_holders[key] = {"holder": holder, "built_origin": _origin,
+			"name": String(o.get("name", "")).strip_edges(),
+			"anchor": anchor}
 	for key in _obj_holders.keys():
 		if not seen_objs.has(key):
 			var entry: Dictionary = _obj_holders[key]
@@ -8377,21 +8396,43 @@ func _actor_markers(entry: Dictionary, cn: int, status: int) -> void:
 	holder.position = Vector3(0, 1.55, 0)
 	root.add_child(holder)
 	entry["markers"] = holder
-	var shown: Array = []
-	for i in range(11, 18):
-		if cn & (1 << i):
-			shown.append(i)
-	for i in range(0, 11) + [18, 22, 23]:
-		if cn & (1 << i):
-			shown.append(i)
-	shown = shown.slice(0, 6)
+	# NeoPHI buff/ailment icons (fx_icons.bmp by cn index,
+	# ailments first, max 6, 16px cells above the head) and
+	# the common buff aura under the character, pulsing.
+	var shown: Array = PhiCharaState.fx_icons_for(cn).slice(0, 6)
 	for j in shown.size():
-		var orb := _sphere(holder,
-			Vector3((float(j) - float(shown.size() - 1) / 2.0) * 0.17,
-				0, 0), 0.065,
-			Color.html(String(_CN_COLORS.get(shown[j], "#ffffff"))),
-			Vector3.ONE, 0.35)
-		orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var tex := _fx_cell_texture(int(shown[j]))
+		if tex != null:
+			var quad := _icon_quad(tex, 0.42)
+			quad.position = Vector3(
+				(float(j) - float(shown.size() - 1) / 2.0) * 0.34, 0.12, 0)
+			holder.add_child(quad)
+		else:
+			var orb := _sphere(holder,
+				Vector3((float(j) - float(shown.size() - 1) / 2.0) * 0.17,
+					0, 0), 0.065,
+				Color.html(String(_CN_COLORS.get(shown[j], "#ffffff"))),
+				Vector3.ONE, 0.35)
+			orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if PhiCharaState.fx_has_buff(cn):
+		var atex := _fx_cell_texture(PhiCharaState.FX_AURA_CELL)
+		if atex != null:
+			var amat := StandardMaterial3D.new()
+			amat.albedo_texture = atex
+			amat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			amat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			amat.no_depth_test = true
+			amat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+			var aquad := QuadMesh.new()
+			aquad.size = Vector2(1.25, 1.25)
+			aquad.orientation = PlaneMesh.FACE_Y
+			var ami := MeshInstance3D.new()
+			ami.mesh = aquad
+			ami.material_override = amat
+			ami.position = Vector3(0, -1.50, 0)
+			ami.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			holder.add_child(ami)
+			_buff_auras.append(amat)
 	if status == 0x01:
 		var slash := _box(holder, Vector3(0, 0.22, 0),
 			Vector3(0.5, 0.05, 0.05), Color(1.0, 0.62, 0.25), 0.6)
@@ -8509,27 +8550,22 @@ func _combat_fx_from_log(text: String) -> void:
 			_fx_nodes.append({"node": bolt, "ttl": 0.45, "rise": 0.0,
 				"vel": (to - from) / 0.40})
 	else:
-		# Swing streak from attacker toward target (or slash alone
-		# when the attacker is not visible), NeoPHI _swings/_slashes.
-		var from2 := target_root.position + Vector3(-0.45, 1.15, 0)
-		if attacker_root != null:
-			from2 = attacker_root.position + Vector3(0, 1.0, 0)
-		var to2 := target_root.position + Vector3(0, 0.80, 0)
-		var mid := (from2 + to2) / 2.0
-		var streak := _box(self, mid,
-			Vector3(maxf(from2.distance_to(to2), 0.7), 0.09, 0.05),
-			Color(1.0, 0.82, 0.45), 1.0)
-		streak.look_at_from_position(mid, to2, Vector3.UP)
-		streak.rotation_degrees.z += 35.0
-		streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_fx_nodes.append({"node": streak, "ttl": 0.38, "rise": 0.0,
-			"spin": -260.0})
-		var slash := _box(self, target_root.position + Vector3(0, 0.85, 0),
-			Vector3(0.95, 0.08, 0.06), Color(1.0, 0.95, 0.85), 1.1)
-		slash.rotation_degrees = Vector3(0, 25, -42)
-		slash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_fx_nodes.append({"node": slash, "ttl": 0.42, "rise": 0.0,
-			"spin": -180.0})
+		# NeoPHI wind-cut effect, same as NeoPHI: screen-space
+		# swing streaks (white main, blue trailing, 6 frames)
+		# from the attacker toward the target; slash on the
+		# target alone when the attacker is not visible.
+		if _fx_overlay != null and _camera != null:
+			var z := clampf(float(_map_zoom) * 0.5 * _camera_zoom_factor, 0.6, 3.0)
+			var to_s := _camera.unproject_position(
+				target_root.position + Vector3(0, 0.85, 0))
+			if attacker_root != null:
+				var from_s := _camera.unproject_position(
+					attacker_root.position + Vector3(0, 0.85, 0))
+				_fx_overlay.now = _time
+				_fx_overlay.add_swing(from_s, to_s, z)
+			else:
+				_fx_overlay.now = _time
+				_fx_overlay.add_slash(to_s, z)
 	if m != null:
 		var lab := Label3D.new()
 		lab.text = m.get_string(1)
@@ -8547,6 +8583,8 @@ func _combat_fx_from_log(text: String) -> void:
 
 
 func _update_fx(delta: float) -> void:
+	if _fx_overlay != null:
+		_fx_overlay.tick(_time)
 	for i in range(_fx_nodes.size() - 1, -1, -1):
 		var e: Dictionary = _fx_nodes[i]
 		e["ttl"] = float(e["ttl"]) - delta
@@ -8714,6 +8752,8 @@ func _load_neophi_ini_common() -> void:
 		_map_zoom_mode = 1 if int(cfg.get_value("Map", "ZoomMode", 0)) == 1 else 0
 		_map_zoom_fixed = clampi(int(cfg.get_value("Map", "ZoomFixed", 3)), 1, 8)
 		_automap_enabled = bool(cfg.get_value("Map", "AutoMap", true))
+		_smooth_scroll = bool(cfg.get_value("Map", "SmoothMapScroll", true))
+		_map_align = clampi(int(cfg.get_value("Map", "MapAlign", 0)), 0, 2)
 		_search_hint_name = bool(cfg.get_value("Map", "SearchHintName", true))
 		_disp_magic_enabled = bool(cfg.get_value("Map", "DispMagicClientSide", true))
 		_log_scroll = not bool(cfg.get_value("Log", "ScrollStop", false))
@@ -8954,6 +8994,8 @@ func _save_config() -> void:
 	cfg.set_value("Map", "ZoomMode", _map_zoom_mode)
 	cfg.set_value("Map", "ZoomFixed", _map_zoom_fixed)
 	cfg.set_value("Map", "AutoMap", _automap_enabled)
+	cfg.set_value("Map", "SmoothMapScroll", _smooth_scroll)
+	cfg.set_value("Map", "MapAlign", _map_align)
 	cfg.set_value("Map", "SearchHintName", _search_hint_name)
 	cfg.set_value("Map", "DispMagicClientSide", _disp_magic_enabled)
 	cfg.set_value("Disp", "MoveRepeatMs", _move_repeat_ms)
@@ -11048,6 +11090,65 @@ func _skin_image_texture(file_name: String, teal_key: bool = false) -> Texture2D
 	return null
 
 
+func _fx_cell_texture(cell: int) -> Texture2D:
+	# Skin Images/fx_icons.bmp (1024x32, teal key): buff/ailment
+	# icons by cn index, aura at cell 24 (NeoPHI PhiCharaState).
+	if _fx_cell_cache.has(cell):
+		return _fx_cell_cache[cell]
+	var result: Texture2D = null
+	for root_v in _asset_bases():
+		var skins := _child_dir_ci(String(root_v), "Skins")
+		if skins == "":
+			continue
+		var names: Array = ["Mine"]
+		var da := DirAccess.open(skins)
+		if da != null:
+			for skin in da.get_directories():
+				if not names.has(skin):
+					names.append(skin)
+		for skin_v in names:
+			var skin_dir := _child_dir_ci(skins, String(skin_v))
+			var images := _child_dir_ci(skin_dir, "Images") if skin_dir != "" else ""
+			var path := _child_file_ci(images, "fx_icons.bmp") if images != "" else ""
+			if path == "":
+				continue
+			var img := _load_bmp_image(path, false)
+			if img == null or img.get_width() < (cell + 1) * 32:
+				continue
+			var out := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+			for y in 32:
+				for x in 32:
+					var c := img.get_pixel(cell * 32 + x, y)
+					if c.r < 0.05 and c.g > 0.45 and c.b > 0.45:
+						out.set_pixel(x, y, Color(0, 0, 0, 0))
+					else:
+						c.a = 1.0
+						out.set_pixel(x, y, c)
+			result = ImageTexture.create_from_image(out)
+			break
+		if result != null:
+			break
+	_fx_cell_cache[cell] = result
+	return result
+
+
+func _icon_quad(tex: Texture2D, size: float) -> MeshInstance3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = tex
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.no_depth_test = true
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	var quad := QuadMesh.new()
+	quad.size = Vector2(size, size)
+	var mi := MeshInstance3D.new()
+	mi.mesh = quad
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+
 func _items_cell_texture(cell: int) -> Texture2D:
 	# Items.bmp is 960x64: top half picture, bottom half mask
 	# (NeoPHI bmp_loader.mask_v; white mask = opaque).  Crop the
@@ -11340,6 +11441,11 @@ func _menu_check_state(action: String) -> int:
 		"Roof": return 1 if _roof_mode != "eaves" else 0
 		"Shadow": return 1 if _shadow_enabled else 0
 		"Fast": return 1 if _fast_forced != 0 else 0
+		"SmoothScroll": return 1 if _smooth_scroll else 0
+		"MapAlignCenter": return 1 if _map_align == 0 else 0
+		"MapAlignLeft": return 1 if _map_align == 1 else 0
+		"MapAlignRight": return 1 if _map_align == 2 else 0
+		"UiStyleFloat": return 1
 	return -1
 
 
@@ -12247,6 +12353,15 @@ func _do_action(action: String) -> void:
 			_toggle_shadow()
 		"fast-cycle":
 			_cycle_fast()
+		"smooth-scroll-toggle":
+			_smooth_scroll = not _smooth_scroll
+			_save_config()
+		"map-align":
+			_map_align = int(def.get("align", 0))
+			_save_config()
+		"ui-style-toggle":
+			# PHIA is new-style only (user decision); nothing to toggle.
+			pass
 	_refresh_menu_checks()
 	_refresh_menu_states()
 
@@ -13819,6 +13934,10 @@ func _maybe_bubble(plain: String) -> void:
 		var un := String((u_v as Dictionary).get("name", ""))
 		if un != "" and un not in names:
 			names.append(un)
+	for key in _obj_holders:
+		var on := String((_obj_holders[key] as Dictionary).get("name", ""))
+		if on != "" and on not in names:
+			names.append(on)
 	var found: Variant = PhiBubbles.bubble_from_log_line(plain, names)
 	if found == null:
 		found = PhiBubbles.bubble_from_object_speech_line(plain)
@@ -13840,6 +13959,12 @@ func _show_bubble(speaker: String, body: String) -> void:
 			if String(key).begins_with(speaker + "|"):
 				root = (_actor_nodes[key] as Dictionary)["root"]
 				break
+		if root == null:
+			for key in _obj_holders:
+				var entry: Dictionary = _obj_holders[key]
+				if String(entry.get("name", "")) == speaker:
+					root = entry.get("anchor")
+					break
 	if root == null or not is_instance_valid(root):
 		return
 	if _bubbles.has(speaker):
@@ -14820,7 +14945,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.44")
+	check.call("version", VERSION == "0.1.48")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
