@@ -1,6 +1,6 @@
 extends Node3D
 
-const VERSION := "0.1.6"
+const VERSION := "0.1.8"
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -76,9 +76,9 @@ var _lava_nodes: Array = []
 var _tab_drag_id := -1
 var _tab_drag_start_x := 0.0
 var _tab_dragging := false
-var _menu_font_size := 18
-var _tab_font_size := 17
-var _palette_icon_size := 34
+var _menu_font_size := 20
+var _tab_font_size := 20
+var _palette_icon_size := 0
 var _map_fit_window := true
 var _map_fixed_scale := 100
 var _rock_depth: Array = []  # distance into a rock mass per cell
@@ -164,7 +164,6 @@ var _show_menu := false
 var _eagle_active := false
 var _pets: Dictionary = {}        # owner name -> pet entry
 var _fx_nodes: Array = []         # {node, ttl}
-var _menu_panel: PanelContainer = null
 var _tod_anchor_msec := 0
 var _tod_fade_ms := 0
 var _tod_flow: Dictionary = {}
@@ -203,9 +202,6 @@ var _history_idx := -1
 var _log_lines: Array = []
 var _log_scroll := true
 var _log_time := true
-var _palette_panel: PanelContainer
-var _palette_edit: LineEdit
-var _palette_box: VBoxContainer
 var _list_panel: PanelContainer
 var _list_box: VBoxContainer
 var _automap_panel: PanelContainer
@@ -311,8 +307,6 @@ var _toolbar_cols := 0
 var _status_panel: PanelContainer
 var _status_detail: Label
 var _area_bar_label: Label
-var _wallpaper_left: TextureRect
-var _wallpaper_right: TextureRect
 var _hp_bar: ProgressBar
 var _mp_bar: ProgressBar
 var _hp_bar_label: Label
@@ -382,6 +376,53 @@ var _sign_preview: RichTextLabel
 var _font_spin: SpinBox
 var _font_target_log := true
 
+
+var _shadow_enabled := true
+var _connecting := false
+var _chrome_visible := false
+var _menu_bar_panel: PanelContainer
+var _menu_buttons: Array = []
+var _menu_popups: Array = []
+var _toolbar_title: Label
+var _toolbar_moved := false
+var _status_view: StatusPanel
+var _automap_size_px := 256
+var _automap_north: Label
+var _log_entries: Array = []
+var _log_filter_obj: PhiLogFilter
+var _log_tag_colors: Dictionary = {}
+var _log_css: Dictionary = {}
+var _log_delete_tag := false
+var _log_save_time := true
+var _log_autosave_buffer: Array = []
+var _log_save_failed_once := false
+var _assets: GameAssets
+var _sound_engine: PhiSoundEngine
+var _unew_window: PhiUnewPanel
+var _chip_window: PhiChipViewer
+var _chara_window: PhiCharaViewer
+var _sound_window: PhiSoundTestWindow
+var _master_items: Dictionary = {}
+var _master_next_id := 0
+var _pet_sheet_img: Image
+var _pet_mesh_cache: Dictionary = {}
+var _camera_focus_abs := Vector2i.ZERO
+var _camera_focus_valid := false
+var _last_board_dims := Vector2i.ZERO
+var _last_self_abs := Vector2i(-99999, -99999)
+var _talk_pos_cfg := Vector2(-1, -1)
+var _generic_dragging := false
+var _generic_offset := Vector2.ZERO
+var _panel_drag: PanelContainer
+var _panel_offset := Vector2.ZERO
+var _self_pet: Dictionary = {}
+var _self_job := ""
+var _self_sex := ""
+var _cond_flags: Dictionary = {}
+var _mode_attack := false
+var _mode_magic := false
+var _dragged_panels: Dictionary = {}
+var _test_ui_shot := ""
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
@@ -461,6 +502,8 @@ func _ready() -> void:
 			_show_chip = true
 		elif arg == "--show-sizes":
 			_show_sizes = true
+		elif arg.begins_with("--test-ui-shot="):
+			_test_ui_shot = arg.trim_prefix("--test-ui-shot=")
 		elif arg.begins_with("--view="):
 			_view_size = 121 if int(arg.trim_prefix("--view=")) == 121 else 315
 	_config_file_path = _initial_config_path()
@@ -472,20 +515,23 @@ func _ready() -> void:
 	for arg2 in OS.get_cmdline_user_args():
 		if arg2.begins_with("--view="):
 			_view_size = 121 if int(arg2.trim_prefix("--view=")) == 121 else 315
+		elif arg2.begins_with("--fast="):
+			var fv2 := arg2.trim_prefix("--fast=")
+			_fast_forced = 1 if fv2 == "on" else (0 if fv2 == "off" else -1)
 	var sample := _load_json(_map_path)
 	_build_environment(String(sample.get("style", "")))
 	_build_camera()
 	_build_ui()
 	_apply_config_to_ui()
 	_v012_init()
+	_refresh_connection_chrome()
 	if _test_features:
-		_show_palette()
+		_chrome_visible = true
+		_refresh_connection_chrome()
 		if _automap_panel != null:
-			_automap_panel.visible = true
+			_automap_panel.visible = _automap_enabled
 	if _no_ui and _ui_layer != null:
 		_ui_layer.visible = false
-	if _show_menu and _menu_panel != null:
-		_menu_panel.visible = true
 	if _show_connect:
 		_show_connect_dialog(-1)
 	if _show_register:
@@ -501,11 +547,12 @@ func _ready() -> void:
 	if _test_fx:
 		_apply_fx({"kind": "dark", "args": "35 3000 0"})
 		_apply_fx({"kind": "text", "args": "C 36 3000 FXテスト"})
-	_log("接続待ちです。キャラクターメニューから接続してください")
-	_log("設定ファイル: " + _global_path(_config_file_path))
-	_log("デバッグログ: " + _debug_log_path_resolved())
 	_debug_log("PHIA v" + VERSION + " start")
-	_log(_graphics_status())
+	_log_message("system", "PHIA " + VERSION)
+	if _graphics_status().contains("見つかりません"):
+		_log_message("error", _graphics_status())
+	if _auto_connect.is_empty() and _test_register == "":
+		_log_message("system", "接続待ちです。キャラクターメニューから接続してください")
 	if _test_register != "":
 		var rp := _test_register.split(":")
 		if rp.size() >= 2:
@@ -533,7 +580,15 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
-	_update_compass()
+	# NeoPHI countermeasures: 30fps while active, 15fps idle.
+	# Background tabs only poll their sockets (below); board,
+	# automap and log UI rebuild only for the active tab.
+	var want_fps := 30 if (_online or _connecting) else 15
+	if Engine.max_fps != want_fps:
+		Engine.max_fps = want_fps
+	if absf(_yaw - float(get_meta("compass_yaw", 9999.0))) > 0.05:
+		set_meta("compass_yaw", _yaw)
+		_update_compass()
 	if _fx_rect != null and _fx_until > 0.0 and _time > _fx_until:
 		_fx_rect.visible = false
 		_fx_label.visible = false
@@ -641,8 +696,8 @@ func _build_environment(style: String = "") -> void:
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.05, 0.09, 0.20) if dungeon else Color(0.10, 0.18, 0.34)
-	sky_mat.sky_horizon_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.32, 0.42, 0.55)
+	sky_mat.sky_top_color = Color(0.05, 0.09, 0.20) if dungeon else Color(0.03, 0.06, 0.16)
+	sky_mat.sky_horizon_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.05, 0.09, 0.20)
 	sky_mat.ground_bottom_color = Color(0.03, 0.04, 0.07)
 	sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
 	sky_mat.sun_angle_max = 12.0
@@ -655,14 +710,14 @@ func _build_environment(style: String = "") -> void:
 	# chip-sampled colours the scene read much brighter than the
 	# original chips, so ambient/sun/fill and exposure are pulled
 	# down toward the chips' own luminance.
-	env.background_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.42, 0.60, 0.80)
+	env.background_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.03, 0.06, 0.16)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.55, 0.58, 0.70) if dungeon else Color(0.75, 0.82, 0.95)
 	env.ambient_light_energy = 0.50 if dungeon else 0.44
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.tonemap_exposure = 0.96
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.32, 0.42, 0.55)
+	env.fog_light_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.05, 0.09, 0.20)
 	env.fog_density = 0.004
 	we.environment = env
 	_env_node = we
@@ -672,7 +727,7 @@ func _build_environment(style: String = "") -> void:
 	sun.light_energy = 0.88
 	sun.shadow_blur = 1.6
 	sun.light_color = Color(1.0, 0.96, 0.88)
-	sun.shadow_enabled = true
+	sun.shadow_enabled = _shadow_enabled and not _fast_mode
 	_sun = sun
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 60.0
@@ -789,7 +844,6 @@ func _build_ui() -> void:
 	add_child(_image_http)
 	_build_menu_bar()
 	_build_connect_panel()
-	_build_menu_panel()
 	_build_feature_panels()
 	_refresh_presets(false)
 	_refresh_characters()
@@ -1119,32 +1173,187 @@ func _debug_log(text: String) -> void:
 		f.close()
 	print("PHIA debug: ", text)
 
-func _log(text: String, from_server: bool = false) -> void:
+func _log_prefix(channel: String) -> String:
+	match channel:
+		"talk": return "[発言] "
+		"party": return "[パーティ] "
+		"priv": return "[priv] "
+		"system", "error": return "[お知らせ] "
+	return ""
+
+
+func _log_css_color(css_class: String, fallback: String) -> String:
+	var classes: Dictionary = _log_css.get("classes", {})
+	var decls: Dictionary = classes.get(css_class, {})
+	var col: Variant = SkinFiles.parse_css_color(String(decls.get("color", "")))
+	if col is Color:
+		return "#" + (col as Color).to_html(false)
+	return fallback
+
+
+func _load_log_css() -> void:
+	_log_css = {}
+	_log_tag_colors = {}
+	for root_v in _asset_bases():
+		var root := String(root_v)
+		var skins := _child_dir_ci(root, "Skins")
+		if skins == "":
+			continue
+		var names: Array = ["Mine"]
+		var da := DirAccess.open(skins)
+		if da != null:
+			for skin in da.get_directories():
+				if not names.has(skin):
+					names.append(skin)
+		for skin_v in names:
+			var skin_dir := _child_dir_ci(skins, String(skin_v))
+			var style := _child_dir_ci(skin_dir, "Style") if skin_dir != "" else ""
+			var path := _child_file_ci(style, "Log.css") if style != "" else ""
+			if path != "":
+				_log_css = SkinFiles.parse_log_css(SkinFiles.decode_text_file(FileAccess.get_file_as_bytes(path)))
+				_log_tag_colors = SkinFiles.tag_colors_from_css(_log_css)
+				return
+
+
+func _log_entry_bbcode(entry: Dictionary) -> String:
+	var fs := _log_label.get_theme_font_size("normal_font_size") if _log_label != null else 16
+	if fs <= 0:
+		fs = 16
+	var out := ""
+	if _log_time and String(entry.get("time", "")) != "":
+		out += "[font_size=%d][color=%s][lb]%s[rb] [/color][/font_size]" % [maxi(1, int(round(float(fs) * 0.9))), _log_css_color("class_time", "#008080"), String(entry["time"])]
+	var prefix := String(entry.get("prefix", ""))
+	var channel := String(entry.get("channel", "log"))
+	var raw := String(entry.get("raw", ""))
+	var plain := String(entry.get("plain", ""))
+	var body := ""
+	if raw != plain and raw.contains("/*"):
+		body = PhiTags.to_bbcode(PhiTags.tagged_text(raw), fs, _log_tag_colors)
+		# URL linkify only outside already-generated url tags.
+		var url_re := RegEx.new()
+		url_re.compile("(https?://[^\\s<>\"']+)")
+		body = url_re.sub(body, "[url=$1][color=#5599ff][u]$1[/u][/color][/url]", true)
+	else:
+		body = _log_bbcode(plain)
+	if channel == "system" or channel == "error":
+		var col := _log_css_color("class_system_ok" if channel == "system" else "class_system_ng", "#008080" if channel == "system" else "#ff0000")
+		out += "[color=%s]%s%s[/color]" % [col, _bb_escape(prefix), body]
+	else:
+		out += _bb_escape(prefix) + body
+	return out
+
+
+func _rebuild_log_view(keep_ratio: bool = true) -> void:
 	if _log_label == null:
 		return
-	var plain := _strip_phi_tags(text)
-	if from_server:
-		_feed_v012_server_line(text, plain)
-	if _log_filter_on and _log_filtered(plain):
-		print("PHIA log(filtered): ", plain)
-		return
-	_log_lines.append(plain)
-	if _log_lines.size() > 2000:
-		_log_lines.pop_front()
-	var shown := _log_bbcode(text)
-	if _log_time:
+	var bar := _log_label.get_v_scroll_bar()
+	var ratio := 1.0
+	var at_bottom := true
+	if bar != null and bar.max_value > bar.page:
+		ratio = clampf((bar.value - bar.min_value) / maxf(1.0, bar.max_value - bar.page - bar.min_value), 0.0, 1.0)
+		at_bottom = bar.value >= bar.max_value - bar.page - 2.0
+	_log_label.clear()
+	for entry_v in _log_entries:
+		_log_label.append_text(_log_entry_bbcode(entry_v) + "
+")
+	_log_label.scroll_following = false
+	if bar != null:
+		if at_bottom and _log_scroll:
+			bar.value = bar.max_value
+		elif keep_ratio:
+			bar.value = bar.min_value + ratio * maxf(0.0, bar.max_value - bar.page - bar.min_value)
+
+
+func _log_message(channel: String, plain: String, raw: String = "") -> void:
+	if raw == "":
+		raw = plain
+	# Physical lines are separate entries, as in NeoPHI.  PHI /*br*/
+	# has already become a newline in plain; split raw on real
+	# newlines only and keep each raw line for copy/save.
+	var plain_lines := plain.split("
+")
+	var raw_lines := raw.split("
+")
+	for i in plain_lines.size():
+		var p_line := String(plain_lines[i])
+		var r_line := String(raw_lines[i]) if i < raw_lines.size() else p_line
+		if _log_filter_on and channel in ["log", "talk", "priv"] and _log_filtered(p_line):
+			continue
 		var dt := Time.get_time_dict_from_system()
-		var fs := _log_label.get_theme_font_size("normal_font_size")
-		shown = "[font_size=%d][color=#008080][lb]%02d:%02d[rb] [/color][/font_size]" % [maxi(1, int(round(float(fs) * 0.9))), int(dt.hour), int(dt.minute)] + shown
-	_log_label.append_text(shown + "\n")
-	_log_label.scroll_following = _log_scroll
-	print("PHIA log: ", plain)
-	if _log_autosave:
-		_autosave_log_line(plain)
+		var entry := {
+			"channel": channel,
+			"prefix": _log_prefix(channel),
+			"plain": p_line,
+			"raw": r_line,
+			"display": _log_prefix(channel) + p_line,
+			"time": "%02d:%02d" % [int(dt.hour), int(dt.minute)],
+			"save_time": "%02d:%02d:%02d" % [int(dt.hour), int(dt.minute), int(dt.second)],
+		}
+		_log_entries.append(entry)
+		_log_lines.append(String(entry["display"]))
+		while _log_entries.size() > 2000:
+			_log_entries.pop_front()
+			_log_lines.pop_front()
+		if _log_label != null:
+			var bar := _log_label.get_v_scroll_bar()
+			var was_bottom := true
+			if bar != null and bar.max_value > bar.page:
+				was_bottom = bar.value >= bar.max_value - bar.page - 2.0
+			_log_label.scroll_following = false
+			_log_label.append_text(_log_entry_bbcode(entry) + "
+")
+			if was_bottom and _log_scroll and bar != null:
+				bar.value = bar.max_value
+		print("PHIA log: ", String(entry["display"]))
+		if _log_autosave:
+			_autosave_log_entry(entry)
+
+
+func _classify_server_line(raw: String) -> Dictionary:
+	var plain := PhiTags.plain_text(raw)
+	var probe := plain
+	if probe.begins_with("/**/"):
+		probe = probe.substr(4)
+	var priv_re := RegEx.new()
+	priv_re.compile("^\\[([^\\]]+)\\] >(.*)$")
+	var pm := priv_re.search(probe)
+	if pm != null:
+		return {"channel": "priv", "from": pm.get_string(1), "body": pm.get_string(2).strip_edges(), "plain": plain}
+	var talk_re := RegEx.new()
+	talk_re.compile("^(.+?) >(.*)$")
+	var tm := talk_re.search(probe)
+	if tm != null:
+		var sender := tm.get_string(1).strip_edges()
+		for u_v in _users:
+			if String((u_v as Dictionary).get("name", "")) == sender:
+				return {"channel": "talk", "from": sender, "body": tm.get_string(2).strip_edges(), "plain": plain}
+	return {"channel": "log", "from": "", "body": plain, "plain": plain}
+
+
+func _log_server_line(raw: String) -> void:
+	var c := _classify_server_line(raw)
+	var plain := String(c["plain"])
+	_feed_v012_server_line(raw, plain)
+	_log_message(String(c["channel"]), plain, raw)
+	# SE/appraisal/bubble are independent of the deletion filter.
+	_play_se_for_line(plain)
+	_maybe_log_image(raw)
+	_feed_register(plain)
+	if String(c["channel"]) in ["talk", "priv"] and String(c["from"]) != "":
+		_show_bubble(String(c["from"]), String(c["body"]))
+	if String(c["channel"]) == "priv" and String(c["from"]) != _self_name:
+		_priv_history.append(plain)
+		if _sound_engine != null:
+			_sound_engine.play_se_entry("sound/se/priv.wav", false)
+
+
+func _log(text: String, from_server: bool = false) -> void:
+	# Compatibility wrapper: server text is classified; local text
+	# is a system notice.  Command/chat echo is never routed here.
 	if from_server:
-		_maybe_log_image(text)
-		_play_se_for_line(plain)
-		_feed_register(plain)
+		_log_server_line(text)
+	else:
+		_log_message("system", PhiTags.plain_text(text), text)
 
 
 func _on_chat_submitted(text: String) -> void:
@@ -5210,11 +5419,11 @@ func _on_connect_pressed() -> void:
 	var port_text := _to_half_digits(_port_edit.text.strip_edges())
 	var uid := _id_edit.text.strip_edges()
 	if host == "" or uid == "" or not port_text.is_valid_int():
-		_log("ホスト・ポート・ID を正しく入力してください")
+		_log_message("error", "ホスト・ポート・ID を正しく入力してください")
 		return
 	var port := int(port_text)
 	if port < 1 or port > 65535:
-		_log("ポートは 1〜65535 の整数で入力してください")
+		_log_message("error", "ポートは 1〜65535 の整数で入力してください")
 		return
 	# NeoPHI: no target means reuse the same character's tab if
 	# there is one; otherwise use a pristine tab or a new tab.
@@ -5241,7 +5450,6 @@ func _on_connect_pressed() -> void:
 	var existing_net: PhiNet = tab.get("net")
 	if existing_net != null and existing_net.is_open():
 		_connect_panel.visible = false
-		_log("このキャラクターは接続中です")
 		return
 	_config["host"] = host
 	_config["port"] = str(port)
@@ -5271,7 +5479,10 @@ func _on_connect_pressed() -> void:
 	_refresh_tab_bar()
 	_status_label.text = "connecting %s:%d ..." % [host, port]
 	_connect_btn.text = "接続"
-	_log("接続中 %s:%d" % [host, port])
+	_connecting = true
+	_chrome_visible = true
+	_refresh_connection_chrome()
+	_log_message("system", "%s:%d に接続します..." % [host, port])
 	_net.connect_to(host, port, uid)
 
 
@@ -5283,14 +5494,24 @@ func _take_pristine_tab_index() -> int:
 			return i
 	return -1
 
-func _on_net_closed() -> void:
+func _on_net_closed(force: bool = false) -> void:
+	var was_online := _online or _connecting
 	_online = false
+	_connecting = false
 	_login_announced_name = ""
 	_last_map_reply = 0
 	_upgrade_requested = false
 	_connect_btn.text = "接続"
 	_status_label.text = "offline"
-	_log("切断しました")
+	_flush_log_autosave()
+	if was_online:
+		_log_message("system", "接続が閉じました")
+	_camera_focus_valid = false
+	_reset_pet_trails()
+	_refresh_connection_chrome()
+	_refresh_menu_states()
+	_refresh_toolbar_states()
+	_update_status()
 	if _test_walk != "" and not _test_done:
 		_test_done = true
 		print("PHIA test: closed before walk finished")
@@ -5329,7 +5550,7 @@ func _check_bigmap_watchdog() -> void:
 		_bigmap_pending_since = 0
 		if _net.map_size == 315 and _bigmap_attempts >= 2:
 			_newmap_fell_back = true
-			_log("この世界は新マップ21x15に未対応のため、11x11で表示します")
+			_log_message("system", "この世界は新マップ21x15に未対応のため、11x11で表示します")
 			_net.send_line("#ex-map size=121")
 		elif _bigmap_attempts < 3:
 			_bigmap_attempts += 1
@@ -5363,7 +5584,11 @@ func _on_net_event(event: Dictionary) -> void:
 					_refresh_title_overlay()
 					_connect_panel.visible = false
 					_status_label.text = "%s @ %s" % [_self_name, _world_name]
-					_log("ログイン: " + _self_name)
+					_connecting = false
+					_chrome_visible = true
+					_refresh_connection_chrome()
+					_camera_focus_valid = false
+					_reset_pet_trails()
 					_sync_appraisal_context()
 					_save_active_tab()
 					_refresh_tab_bar()
@@ -5388,7 +5613,16 @@ func _on_net_event(event: Dictionary) -> void:
 		"map":
 			_apply_map(event)
 		"message":
-			_log(String(event.get("text", "")), true)
+			var _msg := String(event.get("text", ""))
+			if _msg.begins_with("#ex-job"):
+				var jp := _msg.split(" ", false)
+				if jp.size() >= 2:
+					_self_job = String(jp[1])
+				if jp.size() >= 3:
+					_self_sex = String(jp[2])
+				_update_status_bars()
+			else:
+				_log(_msg, true)
 			_combat_fx_from_log(String(event.get("text", "")))
 		"user":
 			var found_user := false
@@ -5423,13 +5657,16 @@ func _on_net_event(event: Dictionary) -> void:
 			dlg.popup_centered()
 		"transferDone":
 			_online = false
-			_refresh_title_overlay()
+			_connecting = true
+			_camera_focus_valid = false
+			_reset_pet_trails()
+			_refresh_connection_chrome()
 			_board_sig = ""
 			_clear_board_holders()
 			_host_edit.text = String(event.get("host", _host_edit.text))
 			_port_edit.text = str(int(event.get("port", 0)))
 			_automap_cells.clear()
-			_log("世界移動しました")
+			_log_message("system", "世界移動しました")
 		"registered":
 			_on_registered(String(event.get("id", "")))
 		"bgm":
@@ -5459,6 +5696,7 @@ func _on_net_event(event: Dictionary) -> void:
 			_apply_status(String(event.get("text", "")))
 		"cond":
 			_cond_text = String(event.get("text", ""))
+			_apply_cond(_cond_text)
 		"mapSizeReply":
 			var reply := int(event.get("size", 0))
 			_map_reply_count += 1
@@ -5468,13 +5706,13 @@ func _on_net_event(event: Dictionary) -> void:
 			_last_map_reply = reply
 			_debug_log("map size reply %d count=%d login_notices=%d m315_frames=%d" % [reply, _map_reply_count, _login_notice_count, _m315_frame_count])
 			if _view_size == 315 and reply == 121 and _upgrade_requested:
-				_log("この世界は新マップ21x15に未対応のため、11x11で表示します")
+				_log_message("system", "この世界は新マップ21x15に未対応のため、11x11で表示します")
 			elif reply == 57:
 				# 7-cell world: not a selectable mode, display follows
 				# the world spec only (2026-12-22).
-				_log("この世界は7x7のため、7x7で表示します")
+				_log_message("system", "この世界は7x7のため、7x7で表示します")
 			else:
-				_log("マップ: %s" % str(reply))
+				_log_message("system", "マップ: %s" % str(reply))
 
 
 func _mapset_style(sheet: String) -> Dictionary:
@@ -5586,6 +5824,8 @@ func _apply_map(event: Dictionary) -> void:
 		# Eagle board is isolated and discarded; normal frame
 		# rebuilds from scratch so eagle terrain never persists.
 		_eagle_active = false
+		_camera_focus_valid = false
+		_reset_pet_trails()
 		_clear_board_holders()
 		_board_sig = ""
 		_dist_target = 17.0
@@ -5632,14 +5872,44 @@ func _apply_map(event: Dictionary) -> void:
 			_pending_step_msec = 0
 	_record_automap(w, h, cells)
 	_update_actors(event, actors)
-	if w >= 21:
-		_dist_target = maxf(_dist_target, 24.0)
-	# Camera follows the self cell (board centre, or dz selfCell).
-	if _player_cell.x >= 0:
-		_focus_target = _cell_pos(_player_cell.x, _player_cell.y) \
-			+ Vector3(0, 0.55, 0)
-		if w < 21 and _dist_target > 20.0:
-			_dist_target = 15.5
+	_update_camera_focus(w, h)
+	var automap_key := "%s|%d" % [_last_self_abs, _automap_cells.size()]
+	if _automap_enabled and automap_key != String(get_meta("automap_key", "")):
+		set_meta("automap_key", automap_key)
+		_update_automap_image()
+	if Vector2i(w, h) != get_meta("layout_dims", Vector2i.ZERO):
+		set_meta("layout_dims", Vector2i(w, h))
+		_layout_neophi_chrome()
+
+
+func _update_camera_focus(w: int, h: int) -> void:
+	if _player_cell.x < 0:
+		return
+	var self_abs := _origin + _player_cell
+	var dims := Vector2i(w, h)
+	if not _camera_focus_valid or dims != _last_board_dims or \
+			_last_self_abs.distance_to(self_abs) > 2:
+		# Login / transfer / stairs / jump / size change: centre.
+		_camera_focus_abs = self_abs
+		_camera_focus_valid = true
+		_reset_pet_trails()
+	elif w >= 21 and h >= 15:
+		# New map: central 7x7 free range, axis-only follow.
+		var d := self_abs - _camera_focus_abs
+		if d.x > 3:
+			_camera_focus_abs.x += d.x - 3
+		elif d.x < -3:
+			_camera_focus_abs.x += d.x + 3
+		if d.y > 3:
+			_camera_focus_abs.y += d.y - 3
+		elif d.y < -3:
+			_camera_focus_abs.y += d.y + 3
+	else:
+		_camera_focus_abs = self_abs
+	_last_board_dims = dims
+	_last_self_abs = self_abs
+	var focus_cell := _camera_focus_abs - _origin
+	_focus_target = _cell_pos(focus_cell.x, focus_cell.y) + Vector3(0, 0.55, 0)
 
 
 func _capture_into(holder: Node3D, before_count: int) -> void:
@@ -6204,7 +6474,6 @@ func _run_test_walk() -> void:
 	_test_done = true
 	if _test_chat != "":
 		_net.send_line(_test_chat)
-		_log("> " + _test_chat)
 	print("PHIA test: walk done cell=", _player_cell, " name=", _self_name)
 	print(_perf_report(), " map_replies=", _map_reply_count, " m315_frames=", _m315_frame_count, " login_notices=", _login_notice_count)
 	if _shot_path != "":
@@ -6312,7 +6581,7 @@ func _update_fast_mode() -> void:
 		if _fast_mode:
 			_set_fast(false)
 		return
-	if not _fast_mode and _step_times.size() >= 6:
+	if not _fast_mode and (_step_times.size() >= 6 or (_online and _perf_dt_max > 0.06 and _step_times.size() >= 2)):
 		_set_fast(true)
 	elif _fast_mode and now - _last_step_msec > 1500:
 		_step_times.clear()
@@ -6321,20 +6590,11 @@ func _update_fast_mode() -> void:
 
 func _set_fast(on: bool) -> void:
 	_fast_mode = on
-	if _sun != null and is_instance_valid(_sun):
-		_sun.shadow_enabled = not on
+	_apply_shadow()
 	if _env_node != null and is_instance_valid(_env_node):
 		_env_node.environment.fog_enabled = not on
 	print("PHIA fast mode: ", "on" if on else "off")
 
-
-# ------------------------------------------------- eagle / pet / fx
-## Eagle eye (2026-12-22): the spell's wide board is drawn as an
-## isolated 3D board with the camera pulled back overhead. Only
-## what the eagle frame carries is shown (terrain, floor items,
-## signboards, person presence as a generic marker); the board
-## is discarded when the next normal frame arrives, so eagle
-## information does not persist into normal display.
 
 func _clear_board_holders() -> void:
 	for key in _cell_holders:
@@ -6391,6 +6651,11 @@ func _apply_pet(event: Dictionary) -> void:
 	var owner := _self_name if bool(event.get("self", false)) \
 		else String(event.get("owner", ""))
 	var ptype := String(event.get("pet_type", "none"))
+	if bool(event.get("self", false)):
+		_self_pet = {} if ptype in ["none", ""] else {
+			"type": ptype, "name": String(event.get("name", "")),
+			"active": bool(event.get("active", false))}
+		_update_status_bars()
 	if owner == "" or ptype == "none" or ptype == "":
 		if _pets.has(owner):
 			var old: Dictionary = _pets[owner]
@@ -6400,6 +6665,9 @@ func _apply_pet(event: Dictionary) -> void:
 		return
 	if _pets.has(owner):
 		var e: Dictionary = _pets[owner]
+		if String(e.get("type", "")) != ptype and is_instance_valid(e.get("node")):
+			(e["node"] as Node).free()
+			e["node"] = null
 		e["type"] = ptype
 		e["name"] = String(event.get("name", ""))
 		e["active"] = bool(event.get("active", false))
@@ -6408,93 +6676,176 @@ func _apply_pet(event: Dictionary) -> void:
 			"name": String(event.get("name", "")),
 			"active": bool(event.get("active", false)),
 			"node": null, "trail": [], "pos": Vector3.ZERO,
-			"has_pos": false}
+			"has_pos": false, "hop": 0.0, "cell": Vector3.INF}
 	print("PHIA pet: ", owner, " ", ptype, " ", event.get("name", ""))
 
 
+func _reset_pet_trails() -> void:
+	for owner in _pets.keys():
+		var pet: Dictionary = _pets[owner]
+		pet["trail"] = []
+		pet["has_pos"] = false
+		pet["cell"] = Vector3.INF
+
+
+func _pet_sheet() -> Image:
+	if _pet_sheet_img != null:
+		return _pet_sheet_img
+	var path := _find_graphic("Pets")
+	if path == "":
+		for root_v in _asset_bases():
+			var skins := _child_dir_ci(String(root_v), "Skins")
+			if skins == "":
+				continue
+			var da := DirAccess.open(skins)
+			var names: Array = ["Mine"]
+			if da != null:
+				for skin in da.get_directories():
+					if not names.has(skin):
+						names.append(skin)
+			for skin_v in names:
+				var sd := _child_dir_ci(skins, String(skin_v))
+				var images := _child_dir_ci(sd, "Images") if sd != "" else ""
+				var cand := _child_file_ci(images, "Pets.bmp") if images != "" else ""
+				if cand != "":
+					path = cand
+					break
+			if path != "":
+				break
+	if path != "":
+		_pet_sheet_img = _load_bmp_image(path, true)
+	if _pet_sheet_img == null and ResourceLoader.exists("res://assets/Pets.bmp"):
+		var tex := load("res://assets/Pets.bmp") as Texture2D
+		if tex != null:
+			_pet_sheet_img = tex.get_image()
+	return _pet_sheet_img
+
+
 func _pet_node(ptype: String) -> Node3D:
-	# Procedural small pet (no Pets.bmp dependency): fairy = glowing
-	# orb with wings, cat/dog = small quadruped, bird = small bird.
+	# Real Pets.bmp (viewed: rows fairy/cat/dog/bird, cols B/R/F/L,
+	# 32x32 frames, teal key) inflated front+back like characters.
+	# Side pictures are not used for shape or colour.
 	var root := Node3D.new()
-	match ptype:
-		"fairy":
-			var orb := _sphere(root, Vector3(0, 0.55, 0), 0.13,
-				Color(0.85, 0.95, 1.0), Vector3.ONE, 0.8)
-			orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			for dx in [-0.16, 0.16]:
-				var wing := _sphere(root, Vector3(dx, 0.62, -0.05),
-					0.11, Color(0.75, 0.90, 1.0, 0.65),
-					Vector3(1.3, 0.55, 0.25))
-				wing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		"bird":
-			_sphere(root, Vector3(0, 0.42, 0), 0.13,
-				Color(0.45, 0.65, 0.95), Vector3(0.9, 0.85, 1.15))
-			_sphere(root, Vector3(0, 0.56, 0.10), 0.09,
-				Color(0.55, 0.75, 1.0))
-			var beak := _cone(root, Vector3(0, 0.54, 0.22), 0.04, 0.10,
-				Color(0.95, 0.70, 0.25))
-			beak.rotation_degrees.x = 90
-		_:  # cat / dog
-			var col := Color(0.85, 0.62, 0.38) if ptype == "cat" \
-				else Color(0.62, 0.48, 0.34)
-			_sphere(root, Vector3(0, 0.22, 0), 0.17, col,
-				Vector3(0.85, 0.75, 1.25))
-			_sphere(root, Vector3(0, 0.36, 0.20), 0.12, col)
-			for dx in [-0.08, 0.08]:
-				var ear := _cone(root, Vector3(dx, 0.50, 0.16), 0.045,
-					0.11, col)
-				ear.rotation_degrees.z = -dx * 120.0
-			var tail := _cylinder(root, Vector3(0, 0.34, -0.24), 0.03,
-				0.22, col)
-			tail.rotation_degrees.x = -50
+	var sheet := _pet_sheet()
+	var row: int = {"fairy": 0, "cat": 1, "dog": 2, "bird": 3}.get(ptype, 3)
+	if sheet != null and sheet.get_width() >= 128 and sheet.get_height() >= 128:
+		if not _pet_mesh_cache.has(ptype):
+			var synth := Image.create(96, 128, false, Image.FORMAT_RGBA8)
+			synth.fill(Color(0, 0.5, 0.5, 1))
+			# back frame -> row0 debu slots x=32,64 ; front -> row2
+			synth.blit_rect(sheet, Rect2i(0, row * 32, 32, 32), Vector2i(32, 0))
+			synth.blit_rect(sheet, Rect2i(0, row * 32, 32, 32), Vector2i(64, 0))
+			synth.blit_rect(sheet, Rect2i(64, row * 32, 32, 32), Vector2i(32, 64))
+			synth.blit_rect(sheet, Rect2i(64, row * 32, 32, 32), Vector2i(64, 64))
+			_pet_mesh_cache[ptype] = _voxel_mesh(synth, true, 0, Vector2(16, 16))
+		var mi := MeshInstance3D.new()
+		mi.mesh = _pet_mesh_cache[ptype]
+		mi.material_override = _voxel_material()
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		# Debu sprite is ~1.15 cells; NeoPHI pet reads ~0.6-0.8 cell.
+		mi.scale = Vector3.ONE * 0.68
+		root.add_child(mi)
+		return root
+	# No sheet anywhere: small marker only (never a ball pet).
+	var mark := _cone(root, Vector3(0, 0.35, 0), 0.16, 0.5, Color(0.45, 0.65, 0.95))
+	mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	return root
 
 
 func _update_pets(delta: float) -> void:
-	# Trail replay like NeoPHI: pet stands where the owner was one
-	# step ago. Trail is discarded on jumps (transfer/stairs/view
-	# change) so the pet restarts at the owner's feet, never at a
-	# stale position (NeoPHI stage-166 lesson).
+	# NeoPHI trail replay: pet stands one step behind the owner.
 	for owner in _pets.keys():
 		var pet: Dictionary = _pets[owner]
 		var owner_pos := Vector3.ZERO
+		var owner_dir := "S"
 		var found := false
-		for key in _actor_nodes:
-			if String(key).begins_with(owner + "|"):
-				owner_pos = (_actor_nodes[key] as Dictionary)["pos"]
-				found = true
-				break
+		if owner == _self_name and _player_root != null and is_instance_valid(_player_root):
+			owner_pos = _player_pos
+			owner_dir = _player_dir
+			found = true
+		else:
+			for key in _actor_nodes:
+				if String(key).begins_with(owner + "|"):
+					owner_pos = (_actor_nodes[key] as Dictionary)["pos"]
+					found = true
+					break
 		if not found:
 			if is_instance_valid(pet.get("node")):
 				(pet["node"] as Node3D).visible = false
 			pet["trail"] = []
 			pet["has_pos"] = false
 			continue
-		var trail: Array = pet["trail"]
+		var trail: Array = pet.get("trail", [])
 		if trail.is_empty():
-			trail.append(owner_pos)
+			trail = [owner_pos]
 		else:
 			var last: Vector3 = trail[trail.size() - 1]
 			var d := Vector2(owner_pos.x - last.x, owner_pos.z - last.z).length()
 			if d > 1.6:
-				trail = [owner_pos]  # jump: discard trail
-			elif d > 0.9:
+				trail = [owner_pos]
+				pet["has_pos"] = false
+			elif d > 0.5:
 				trail.append(owner_pos)
 				while trail.size() > 8:
 					trail.pop_front()
 		pet["trail"] = trail
-		var target: Vector3 = trail[0] if trail.size() >= 2 else \
-			owner_pos + Vector3(0.45, 0, 0.45)
+		var target: Vector3
+		var face := owner_dir
+		if trail.size() >= 2:
+			target = trail[trail.size() - 2]
+			var step: Vector3 = (trail[trail.size() - 1] as Vector3) - target
+			if absf(step.x) > absf(step.z):
+				face = "E" if step.x > 0 else "W"
+			elif absf(step.z) > 0.01:
+				face = "S" if step.z > 0 else "N"
+		else:
+			# At the owner's feet, peeking from behind-left.
+			var back: Vector3 = {"S": Vector3(-0.22, 0, -0.22), "N": Vector3(0.22, 0, 0.22),
+				"E": Vector3(-0.22, 0, 0.22), "W": Vector3(0.22, 0, -0.22)}.get(owner_dir, Vector3(-0.22, 0, -0.22))
+			target = owner_pos + back
 		if not is_instance_valid(pet.get("node")):
 			var node := _pet_node(String(pet["type"]))
 			add_child(node)
 			pet["node"] = node
 			pet["pos"] = target
+			pet["has_pos"] = true
 		var node2 := pet["node"] as Node3D
 		node2.visible = true
-		var bob := sin(_time * 3.0) * 0.03 if bool(pet.get("active", false)) else 0.0
-		pet["pos"] = (pet["pos"] as Vector3).lerp(target, minf(1.0, delta * 6.0))
-		node2.position = (pet["pos"] as Vector3) + Vector3(0, bob, 0)
+		if not bool(pet.get("has_pos", false)):
+			pet["pos"] = target
+			pet["has_pos"] = true
+		var prev_cell: Vector3 = pet.get("cell", Vector3.INF)
+		if prev_cell != Vector3.INF and Vector2(target.x - prev_cell.x, target.z - prev_cell.z).length() > 0.5:
+			pet["hop"] = 0.30
+		pet["cell"] = target
+		var hop := float(pet.get("hop", 0.0))
+		var hop_y := 0.0
+		if hop > 0.0:
+			hop = maxf(0.0, hop - delta)
+			pet["hop"] = hop
+			var t := 1.0 - hop / 0.30
+			hop_y = 0.10 * 4.0 * t * (1.0 - t)
+		var bob := 0.03 if bool(pet.get("active", false)) and int(_time / 0.30) % 2 == 0 else 0.0
+		pet["pos"] = (pet["pos"] as Vector3).lerp(target, minf(1.0, delta * 10.0))
+		node2.position = (pet["pos"] as Vector3) + Vector3(0, hop_y + bob, 0)
+		node2.rotation_degrees.y = {"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(face, 0.0)
+		node2.modulate = Color(1, 1, 1, 1.0) if bool(pet.get("active", false)) else Color(0.75, 0.75, 0.8, 0.55)
+
+
+func _apply_cond(text: String) -> void:
+	# #cond carries condition words; StatusPanel wants flags.
+	var t := text.to_lower()
+	_cond_flags = {
+		"poison": "poison" in t or "毒" in text,
+		"palsy": "palsy" in t or "麻痺" in text,
+		"panic": "panic" in t or "恐慌" in text,
+		"confusion": "confus" in t or "混乱" in text,
+		"berserk": "berserk" in t or "狂戦士" in text,
+		"silence": "silence" in t or "沈黙" in text,
+		"blind": "blind" in t or "盲目" in text}
+	_mode_attack = "attack" in t or "戦闘" in text
+	_mode_magic = "magic" in t or "魔法" in text
+	_update_status_bars()
 
 
 func _apply_status(text: String) -> void:
@@ -6637,128 +6988,6 @@ func _update_fx(delta: float) -> void:
 			node.position.y += float(e.get("rise", 0.0)) * delta
 
 
-func _build_menu_panel() -> void:
-	# Display menu, PHIA-organised from NeoPHI's new style
-	# (2026-12-22): 2D items (map size, old style, 2D chips,
-	# rotation mode, smooth scroll) are removed; camera, quality,
-	# eagle eye, roof/eaves, graphics and tod state are kept.
-	# View size, palette, automapping and tod on/off were added
-	# in v0.1.1; tabs remain a judgement item in README.
-	_menu_panel = PanelContainer.new()
-	_menu_panel.position = Vector2(16, 84)
-	_menu_panel.size = Vector2(300, 0)
-	_menu_panel.visible = false
-	var bg := UiStyle.window_plate_stylebox()
-	bg.content_margin_left = 14
-	bg.content_margin_right = 14
-	bg.content_margin_top = 10
-	bg.content_margin_bottom = 10
-	_menu_panel.add_theme_stylebox_override("panel", bg)
-	_ui_layer.add_child(_menu_panel)
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 6)
-	_menu_panel.add_child(vb)
-	var title := Label.new()
-	title.text = "表示メニュー (Shift+M)"
-	title.add_theme_font_size_override("font_size", 19)
-	title.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
-	vb.add_child(title)
-	var items := [
-		["カメラリセット（北向き）(Shift+R)", func() -> void: _reset_camera()],
-		["カメラFIX（北向き固定）切替", func() -> void:
-			_set_camera_fixed(not _camera_fixed)],
-		["カメラを回す (Shift+A/D)", func() -> void: _rotate_camera(45.0, 0.0)],
-		["俯角を上げる (Shift+W)", func() -> void: _rotate_camera(0.0, 5.0)],
-		["俯角を下げる (Shift+S)", func() -> void: _rotate_camera(0.0, -5.0)],
-		["近づく (Shift+E)", func() -> void:
-			_dist_target = clampf(_dist_target - 2.0, 9.0, 64.0)],
-		["離れる (Shift+Q)", func() -> void:
-			_dist_target = clampf(_dist_target + 2.0, 9.0, 64.0)],
-		["屋根表示 ON/OFF (Shift+C)", func() -> void:
-			_toggle_roof()],
-		["影 ON/OFF", func() -> void:
-			if _sun != null:
-				_sun.shadow_enabled = not _sun.shadow_enabled],
-		["高速表示 自動/常時/切", func() -> void:
-			_fast_forced = { -1: 1, 1: 0, 0: -1}.get(_fast_forced, -1)
-			_log("高速表示: " + ["自動", "常時", "切"][
-				{ -1: 0, 1: 1, 0: 2}[_fast_forced]])],
-		["Eagle eye (V)", func() -> void:
-			if _online and _net != null:
-				_net.send_line("cast")
-				_net.send_line("eagle eye")],
-		["グラフィック再読込", func() -> void:
-			_graphic_cache.clear()
-			_candidates_cache.clear()
-			_palette_cache.clear()
-			_voxel_cache.clear()
-			_board_sig = ""
-			_log("グラフィックキャッシュを破棄しました")],
-		["時間帯の状態", func() -> void:
-			_log("時間帯: mode=%s phase=%s" % [_tod_mode, _tod_phase])],
-		["マップ 11x11/新マップ21x15", func() -> void: _cycle_view_size()],
-		["コマンドパレット (Ctrl+K)", func() -> void: _show_palette()],
-		["オートマッピング表示/非表示", func() -> void:
-			_automap_enabled = not _automap_enabled
-			if _automap_panel != null:
-				_automap_panel.visible = _automap_enabled
-			_save_config()],
-		["時間帯色調 ON/OFF", func() -> void:
-			_tod_enabled = not _tod_enabled
-			_log("時間帯色調: " + ("ON" if _tod_enabled else "OFF"))
-			_save_config()],
-		["BGM ON/OFF", func() -> void:
-			_bgm_enabled = not _bgm_enabled
-			_refresh_bgm()
-			_save_config()],
-		["SE ON/OFF", func() -> void:
-			_se_enabled = not _se_enabled
-			_log("SE: " + ("ON" if _se_enabled else "OFF"))
-			_save_config()],
-		["ログ内画像 ON/OFF", func() -> void:
-			_log_image_enabled = not _log_image_enabled
-			_save_config()],
-		["魔法軌跡 ON/OFF", func() -> void:
-			_disp_magic_enabled = not _disp_magic_enabled
-			if _online and _net != null:
-				_net.send_line("#ex-switch ex-disp-magic=" \
-					+ ("true" if _disp_magic_enabled else "false"))
-			_save_config()],
-		["ログ時刻 ON/OFF", func() -> void:
-			_log_time = not _log_time
-			_save_config()],
-		["ログ自動スクロール ON/OFF", func() -> void:
-			_log_scroll = not _log_scroll
-			_save_config()],
-		["ログを保存", func() -> void: _save_log()],
-		["ログをコピー", func() -> void:
-			DisplayServer.clipboard_set("\n".join(_log_lines))
-			_log("ログをコピーしました")],
-		["スクリーンショット保存", func() -> void: _save_screenshot()],
-		["キャラグラ立体化プレビュー", func() -> void: _cycle_preview()],
-		["サウンドテスト", func() -> void: _show_sound_test()],
-		["接続", func() -> void: _show_connect_dialog(-1)],
-	]
-	for item in items:
-		var btn := Button.new()
-		UiStyle.apply_metal_button(btn)
-		btn.text = String(item[0])
-		btn.pressed.connect(item[1])
-		vb.add_child(btn)
-	var note := Label.new()
-	note.text = "3D表示固定。新スタイルのみ（旧スタイル・切替なし）。"
-	note.add_theme_font_size_override("font_size", 15)
-	note.add_theme_color_override("font_color", Color(0.85, 0.88, 0.95))
-	vb.add_child(note)
-
-
-# ------------------------------------------------- v0.1.1 feature bundle
-## NeoPHI functions added 2026-12-22: config persistence,
-## view size, command palette, list selection, input history,
-## automapping, tod/bgm/se/image/disp-magic toggles, FX overlays,
-## register UI, mouse move, compass, log save/copy, screenshot,
-## sound test and character preview.
-
 func _app_dir() -> String:
 	# The folder the user sees next to the app: project folder in
 	# development, executable folder when exported, and the folder
@@ -6895,10 +7124,10 @@ func _load_neophi_ini_common() -> void:
 		_log_filter_on = bool(cfg.get_value("Log", "LogDeleteFilter", true))
 		_move_repeat_ms = clampi(int(cfg.get_value("Disp", "MoveRepeatMs", 60)), 0, 500)
 		_move_repeat_start_ms = clampi(int(cfg.get_value("Disp", "MoveRepeatStartMs", 200)), 0, 1000)
-		_menu_font_size = clampi(int(cfg.get_value("Disp", "MenuFontSize", _menu_font_size)), 12, 32)
+		_menu_font_size = clampi(int(cfg.get_value("Disp", "MenuFontSize", _menu_font_size)), 10, 48)
 		var icon_size := int(cfg.get_value("Disp", "ToolbarIconSize", 0))
 		if icon_size > 0:
-			_palette_icon_size = clampi(icon_size, 28, 80)
+			_palette_icon_size = clampi(icon_size, 0, 64)
 		_toolbar_cols = int(cfg.get_value("Disp", "ToolbarCols", _toolbar_cols))
 		_log_font_manual = clampi(int(cfg.get_value("Disp", "LogFontSize", 0)), 0, 48)
 		_chat_font_manual = clampi(int(cfg.get_value("Disp", "InputFontSize", 0)), 0, 48)
@@ -6912,7 +7141,10 @@ func _load_neophi_ini_common() -> void:
 		_alt_g_word = String(cfg.get_value("Shortcut", "AltGWord", _alt_g_word))
 		_loud_asterisk = clampi(int(cfg.get_value("Edit", "LoudlyByAsterisk", 0)), 0, 2)
 		_party_ctrl = bool(cfg.get_value("Edit", "PartyTalkByCtrl", true))
+		_log_delete_tag = bool(cfg.get_value("Log", "LogSaveDeleteTag", false))
+		_log_save_time = bool(cfg.get_value("Log", "LogSaveTextWithTime", true))
 		_bgm_enabled = bool(cfg.get_value("Sound", "PlayBgm", true))
+		_se_enabled = bool(cfg.get_value("Sound", "PlaySe", true))
 		_master_always = bool(cfg.get_value("MasterMagic", "MasterMagicMenu", false))
 		return
 
@@ -6951,12 +7183,27 @@ func _load_config(path: String = "") -> bool:
 	_chat_rect_cfg = Rect2(float(cfg.get_value("phia", "chat_x", 0)), float(cfg.get_value("phia", "chat_y", 0)), float(cfg.get_value("phia", "chat_w", 0)), float(cfg.get_value("phia", "chat_h", 0)))
 	_toolbar_cols = int(cfg.get_value("phia", "toolbar_cols", 0))
 	_layout_v = int(cfg.get_value("phia", "layout_v", 0))
-	if _layout_v < 2:
+	if _layout_v < 3:
+		# v0.1.7 NeoPHI size parity: old PHIA auto-placement and
+		# oversized defaults must not fossilise.  Intentional
+		# NeoPHI.ini values were already read above.
 		_log_rect_cfg = Rect2()
 		_chat_rect_cfg = Rect2()
-	_menu_font_size = clampi(int(cfg.get_value("phia", "menu_font", 18)), 12, 32)
-	_tab_font_size = clampi(int(cfg.get_value("phia", "tab_font", 17)), 12, 32)
-	_palette_icon_size = clampi(int(cfg.get_value("phia", "palette_icon", 34)), 28, 80)
+		_toolbar_cols = 0
+		_log_time = true
+		if int(cfg.get_value("phia", "menu_font", 20)) == 18:
+			_menu_font_size = 20
+		if int(cfg.get_value("phia", "palette_icon", 0)) == 34:
+			_palette_icon_size = 0
+	else:
+		_menu_font_size = clampi(int(cfg.get_value("phia", "menu_font", _menu_font_size)), 10, 48)
+		_palette_icon_size = clampi(int(cfg.get_value("phia", "palette_icon", _palette_icon_size)), 0, 64)
+	_tab_font_size = _menu_font_size
+	_automap_size_px = clampi(int(cfg.get_value("phia", "automap_size", 256)), 128, 512)
+	_shadow_enabled = bool(cfg.get_value("phia", "shadow", true))
+	_log_delete_tag = bool(cfg.get_value("phia", "log_delete_tag", false))
+	_log_save_time = bool(cfg.get_value("phia", "log_save_time", true))
+	_talk_pos_cfg = Vector2(float(cfg.get_value("phia", "talk_x", -1)), float(cfg.get_value("phia", "talk_y", -1)))
 	_map_fit_window = bool(cfg.get_value("phia", "map_fit_window", true))
 	_map_fixed_scale = clampi(int(cfg.get_value("phia", "map_fixed_scale", 100)), 40, 250)
 	_alt_g_word = String(cfg.get_value("phia", "alt_g_word", "hi"))
@@ -7024,20 +7271,27 @@ func _save_config() -> void:
 	cfg.set_value("phia", "move_repeat_start_ms", _move_repeat_start_ms)
 	cfg.set_value("phia", "log_font", _log_font_manual)
 	cfg.set_value("phia", "chat_font", _chat_font_manual)
-	if _log_panel != null:
+	if _log_panel != null and _log_rect_cfg.size.x > 0:
 		cfg.set_value("phia", "log_x", _log_panel.position.x)
 		cfg.set_value("phia", "log_y", _log_panel.position.y)
 		cfg.set_value("phia", "log_w", _log_panel.size.x)
 		cfg.set_value("phia", "log_h", _log_panel.size.y)
-	if _chat_panel != null:
+	if _chat_panel != null and _chat_rect_cfg.size.x > 0:
 		cfg.set_value("phia", "chat_x", _chat_panel.position.x)
 		cfg.set_value("phia", "chat_y", _chat_panel.position.y)
 		cfg.set_value("phia", "chat_w", _chat_panel.size.x)
 		cfg.set_value("phia", "chat_h", _chat_panel.size.y)
 	cfg.set_value("phia", "toolbar_cols", _toolbar_cols)
-	cfg.set_value("phia", "layout_v", 2)
+	cfg.set_value("phia", "layout_v", 3)
 	cfg.set_value("phia", "menu_font", _menu_font_size)
-	cfg.set_value("phia", "tab_font", _tab_font_size)
+	cfg.set_value("phia", "tab_font", _menu_font_size)
+	cfg.set_value("phia", "automap_size", _automap_size_px)
+	cfg.set_value("phia", "shadow", _shadow_enabled)
+	cfg.set_value("phia", "log_delete_tag", _log_delete_tag)
+	cfg.set_value("phia", "log_save_time", _log_save_time)
+	if _talk_button != null:
+		cfg.set_value("phia", "talk_x", _talk_button.position.x)
+		cfg.set_value("phia", "talk_y", _talk_button.position.y)
 	cfg.set_value("phia", "palette_icon", _palette_icon_size)
 	cfg.set_value("phia", "map_fit_window", _map_fit_window)
 	cfg.set_value("phia", "map_fixed_scale", _map_fixed_scale)
@@ -7121,11 +7375,33 @@ func _panel(pos: Vector2, width: float) -> Array:
 	bg.content_margin_top = 10
 	bg.content_margin_bottom = 10
 	panel.add_theme_stylebox_override("panel", bg)
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ui_layer.add_child(panel)
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 6)
 	panel.add_child(vb)
+	_make_panel_draggable(panel)
 	return [panel, vb]
+
+
+func _make_panel_draggable(panel: PanelContainer) -> void:
+	if panel.has_meta("phia_drag"):
+		return
+	panel.set_meta("phia_drag", true)
+	panel.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index != MOUSE_BUTTON_LEFT:
+				return
+			if mb.pressed:
+				panel.move_to_front()
+				# Drag from the top band only, so buttons/fields work.
+				if mb.position.y <= 44.0:
+					_panel_drag = panel
+					_panel_offset = mb.global_position - panel.global_position
+					get_viewport().set_input_as_handled()
+			elif _panel_drag == panel:
+				_panel_drag = null)
 
 
 func _panel_title(vb: Container, text: String) -> void:
@@ -7137,21 +7413,6 @@ func _panel_title(vb: Container, text: String) -> void:
 
 
 func _build_feature_panels() -> void:
-	var pp := _panel(Vector2(430, 84), 420)
-	_palette_panel = pp[0]
-	var pvb: VBoxContainer = pp[1]
-	_panel_title(pvb, "コマンドパレット")
-	_palette_edit = LineEdit.new()
-	_palette_edit.placeholder_text = "検索"
-	_palette_edit.text_changed.connect(func(_t: String) -> void:
-		_refresh_palette())
-	pvb.add_child(_palette_edit)
-	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(392, 420)
-	pvb.add_child(scroll)
-	_palette_box = VBoxContainer.new()
-	_palette_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(_palette_box)
 	var lp := _panel(Vector2(660, 84), 460)
 	_list_panel = lp[0]
 	var lvb: VBoxContainer = lp[1]
@@ -7167,15 +7428,28 @@ func _build_feature_panels() -> void:
 	close_btn.text = "閉じる"
 	close_btn.pressed.connect(func() -> void: _list_panel.visible = false)
 	lvb.add_child(close_btn)
-	var ap := _panel(Vector2(180, 292), 176)
-	_automap_panel = ap[0]
-	var avb: VBoxContainer = ap[1]
-	_panel_title(avb, "N")
+	_automap_panel = PanelContainer.new()
+	var abg := StyleBoxFlat.new()
+	abg.bg_color = Color(0.03, 0.03, 0.05, 0.72)
+	abg.border_color = Color(1, 1, 1, 0.45)
+	abg.set_border_width_all(1)
+	abg.content_margin_left = 0
+	abg.content_margin_right = 0
+	abg.content_margin_top = 0
+	abg.content_margin_bottom = 0
+	_automap_panel.add_theme_stylebox_override("panel", abg)
+	_automap_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ui_layer.add_child(_automap_panel)
 	_automap_rect = TextureRect.new()
-	_automap_rect.custom_minimum_size = Vector2(148, 148)
 	_automap_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_automap_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	avb.add_child(_automap_rect)
+	_automap_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_automap_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_automap_panel.add_child(_automap_rect)
+	_automap_north = Label.new()
+	_automap_north.text = "N"
+	_automap_north.add_theme_color_override("font_color", Color.WHITE)
+	_automap_north.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_automap_panel.add_child(_automap_north)
 	var ip := _panel(Vector2(340, 90), 600)
 	_image_panel = ip[0]
 	var ivb: VBoxContainer = ip[1]
@@ -7196,41 +7470,6 @@ func _send_command(cmd: String) -> void:
 	if _online and _net != null:
 		for line in cmd.split("\n"):
 			_net.send_line(line)
-		_log("> " + cmd.replace("\n", " / "))
-
-
-func _palette_actions() -> Array:
-	return _all_palette_actions()
-
-
-func _show_palette() -> void:
-	if _palette_panel == null:
-		return
-	_palette_panel.visible = true
-	_refresh_palette()
-	_palette_edit.grab_focus()
-
-
-func _refresh_palette() -> void:
-	if _palette_box == null:
-		return
-	for child in _palette_box.get_children():
-		child.queue_free()
-	var q := _palette_edit.text.strip_edges().to_lower()
-	for action in _palette_actions():
-		var caption := String(action[0])
-		var cmd := String(action[1])
-		if q != "" and not caption.to_lower().contains(q) \
-				and not cmd.to_lower().contains(q):
-			continue
-		var btn := Button.new()
-		UiStyle.apply_metal_button(btn)
-		btn.text = caption + "  (" + cmd.replace("\n", " / ") + ")"
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.pressed.connect(func() -> void:
-			_palette_panel.visible = false
-			_send_command(cmd))
-		_palette_box.add_child(btn)
 
 
 func _show_list_panel(lines: Array) -> void:
@@ -7246,19 +7485,7 @@ func _on_chat_gui_input(event: InputEvent) -> void:
 
 
 func _cycle_view_size() -> void:
-	# Only two map sizes (2026-12-22): 11x11 and the new map 21x15
-	# (the latter only in NM worlds; otherwise 11x11 fallback).
-	_view_size = 121 if _view_size == 315 else 315
-	_log("マップ希望: %s" % ("11x11" if _view_size == 121 else "新マップ21x15"))
-	if _online and _net != null:
-		_net.desired_map_size = _view_size
-		_upgrade_requested = _view_size == 315
-		_newmap_fell_back = false
-		_bigmap_attempts = 1
-		_bigmap_pending_since = Time.get_ticks_msec() - 800 + 1500
-		_net.send_line("#ex-map style=solid")
-		_net.send_line("#ex-map size=%d" % _view_size)
-	_save_config()
+	_set_view_size(121 if _view_size == 315 else 315)
 
 
 func _record_automap(w: int, h: int, cells: Array) -> void:
@@ -7266,66 +7493,60 @@ func _record_automap(w: int, h: int, cells: Array) -> void:
 	if world != _automap_world:
 		_automap_world = world
 		_automap_cells = (_automap_store.get(world, {}) as Dictionary).duplicate()
+	var changed := false
 	for y in h:
 		for x in w:
 			var cell: Dictionary = cells[y * w + x]
-			_automap_cells["%d,%d" % [_origin.x + x, _origin.y + y]] = int(cell.get("chip", 0x20))
-	_automap_store[world] = _automap_cells.duplicate()
-	_automap_dirty = true
-	if _automap_panel != null:
-		_automap_panel.visible = _automap_enabled
-	_update_automap_image()
+			var key := "%d,%d" % [_origin.x + x, _origin.y + y]
+			var chip := int(cell.get("chip", 0x20))
+			if int(_automap_cells.get(key, -1)) != chip:
+				_automap_cells[key] = chip
+				changed = true
+	if changed:
+		_automap_store[world] = _automap_cells.duplicate()
+		_automap_dirty = true
+		_update_automap_image()
 
 
 func _update_automap_image() -> void:
-	if _automap_rect == null or _automap_cells.is_empty():
+	if _automap_rect == null:
 		return
-	var min_x := 999999
-	var max_x := -999999
-	var min_y := 999999
-	var max_y := -999999
-	for key in _automap_cells:
-		var parts := String(key).split(",")
-		min_x = mini(min_x, int(parts[0]))
-		max_x = maxi(max_x, int(parts[0]))
-		min_y = mini(min_y, int(parts[1]))
-		max_y = maxi(max_y, int(parts[1]))
-	var w := clampi(max_x - min_x + 1, 1, 256)
-	var h := clampi(max_y - min_y + 1, 1, 256)
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0.05, 0.07, 0.12, 0.9))
+	var img := Image.create(63, 63, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.03, 0.03, 0.05, 0.72))
 	var colors := {
 		0x23: Color(0.55, 0.35, 0.25), 0x48: Color(0.6, 0.62, 0.65),
 		0x40: Color(0.45, 0.42, 0.4), 0x5F: Color(0.2, 0.45, 0.8),
 		0x54: Color(0.2, 0.55, 0.25), 0x3A: Color(0.35, 0.65, 0.3),
 		0x20: Color(0.75, 0.7, 0.55), 0x78: Color(0.85, 0.65, 0.2),
 	}
-	for key in _automap_cells:
-		var parts := String(key).split(",")
-		var x := int(parts[0]) - min_x
-		var y := int(parts[1]) - min_y
-		if x >= 0 and x < w and y >= 0 and y < h:
-			img.set_pixel(x, y, colors.get(
-				int(_automap_cells[key]), Color(0.5, 0.5, 0.5)))
 	var self_abs := _origin + _player_cell
-	if self_abs.x - min_x >= 0 and self_abs.x - min_x < w \
-			and self_abs.y - min_y >= 0 and self_abs.y - min_y < h:
-		img.set_pixel(self_abs.x - min_x, self_abs.y - min_y, Color.RED)
+	for dy in range(-31, 32):
+		for dx in range(-31, 32):
+			var key := "%d,%d" % [self_abs.x + dx, self_abs.y + dy]
+			if _automap_cells.has(key):
+				img.set_pixel(dx + 31, dy + 31, colors.get(int(_automap_cells[key]), Color(0.5, 0.5, 0.5)))
+	# Self marker like NeoPHI: white ring, red centre.
+	for ring in [Vector2i(31, 29), Vector2i(31, 33), Vector2i(29, 31), Vector2i(33, 31),
+			Vector2i(30, 30), Vector2i(32, 30), Vector2i(30, 32), Vector2i(32, 32)]:
+		img.set_pixel(ring.x, ring.y, Color.WHITE)
+	for dy2 in range(30, 33):
+		for dx2 in range(30, 33):
+			img.set_pixel(dx2, dy2, Color(1.0, 0.25, 0.25))
 	_automap_rect.texture = ImageTexture.create_from_image(img)
+	if _automap_north != null:
+		var scale_f := clampf(float(_automap_size_px) / 256.0, 0.75, 1.75)
+		_automap_north.add_theme_font_size_override("font_size", int(round(14.0 * scale_f)))
+		_automap_north.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))
+		_automap_north.position = Vector2(4.0, 2.0)
 
 
 func _update_compass() -> void:
-	_refresh_title_overlay()
-	# North on screen rotates clockwise with camera yaw; FIX
-	# keeps the north-up dial, auto shows 回転 while turned.
 	if _compass_view != null:
 		_compass_view.set_north_angle(_yaw,
 			"北固定" if _camera_fixed or absf(fposmod(_yaw + 180.0, 360.0) - 180.0) < 0.5 else "回転")
-	if _compass_label == null:
-		return
-	var dirs := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-	var idx := int(round(fposmod(-_yaw, 360.0) / 45.0)) % 8
-	_compass_label.text = "視線 " + dirs[idx]
+		_compass_view.visible = (_online or _connecting or _explicit_map) and _map_w_now > 0
+	if _compass_label != null:
+		_compass_label.visible = false
 
 
 func _mouse_move_to(screen_pos: Vector2) -> void:
@@ -7394,37 +7615,16 @@ func _refresh_bgm() -> void:
 
 
 func _play_se_file(file_name: String) -> void:
-	if not _se_enabled or _se_players.is_empty():
+	_ensure_assets_sound()
+	if not _se_enabled:
 		return
-	var path := _find_sound(file_name)
-	if path == "":
-		return
-	var stream := _load_audio(path)
-	if stream == null:
-		return
-	var player: AudioStreamPlayer = _se_players[_se_next]
-	_se_next = (_se_next + 1) % _se_players.size()
-	player.stream = stream
-	player.play()
+	_sound_engine.play_se_entry(file_name, false)
 
 
 func _play_se_for_line(line: String) -> void:
-	if not _se_enabled:
-		return
-	var rules := [
-		["唱えている|を唱えています|を唱えた", "cast.wav"],
-		["鍵を掛けました", "lock.wav"], ["鍵を外しました", "unlock.wav"],
-		["レベル.+になった", "levelup.wav"],
-		["殺された|倒れた|死んだ", "death.wav"],
-		["回復した", "cure.wav"], ["ダメージを受けた", "hurt.wav"],
-		["拾いました|拾った", "get.wav"],
-		["失敗しました", "fail.wav"], ["攻撃した", "attack.wav"],
-	]
-	for rule in rules:
-		var re := RegEx.new()
-		if re.compile(String(rule[0])) == OK and re.search(line) != null:
-			_play_se_file("sound/se/" + String(rule[1]))
-			return
+	_ensure_assets_sound()
+	_sound_engine.se_enabled = _se_enabled
+	_sound_engine.play_for_line(line)
 
 
 func _apply_fx(event: Dictionary) -> void:
@@ -7792,8 +7992,46 @@ func _save_log() -> void:
 func _save_screenshot() -> void:
 	_choose_screenshot_save()
 
+func _ensure_assets_sound() -> void:
+	if _assets == null:
+		_assets = GameAssets.new()
+		_assets.philly_roots = _asset_bases()
+		_assets.graphic_finder = func(nm: String) -> String: return _find_graphic(nm)
+		_assets.image_loader = func(path: String) -> Image: return _load_bmp_image(path, true)
+	if _sound_engine == null:
+		_sound_engine = PhiSoundEngine.new()
+		add_child(_sound_engine)
+		_sound_engine.setup(_sound_roots())
+		_sound_engine.se_enabled = _se_enabled
+		_sound_engine.bgm_enabled = _bgm_enabled
+		_sound_engine.config_text_loader = func(fn: String, _fb: String = "") -> String: return _load_config_text(fn, "")
+		_sound_engine.reload_rules()
+		_sound_engine.bgm_play_callback = func(path: String) -> void:
+			_bgm_override = path.get_file()
+			_play_bgm_path(path)
+		_sound_engine.bgm_stop_callback = func() -> void:
+			_bgm_override = ""
+			_stop_bgm()
+		_sound_engine.bgm_current_callback = func() -> String: return _bgm_path
+
+
 func _show_sound_test() -> void:
-	_show_sound_test_window()
+	_ensure_assets_sound()
+	if _sound_window == null:
+		_sound_window = PhiSoundTestWindow.new()
+		_sound_window.transparent = true
+		_sound_window.title_font = ThemeDB.fallback_font
+		add_child(_sound_window)
+	_sound_window.title_size = _menu_font_size
+	var found := _scan_sound_files()
+	var se_names: Array = []
+	for path_v in found["se"]:
+		se_names.append(String(path_v).get_file())
+	var bgm_names: Array = []
+	for path_v in found["bgm"]:
+		bgm_names.append(String(path_v).get_file())
+	_sound_window.setup(_sound_engine, _sound_roots(), se_names, bgm_names, _se_enabled, _bgm_enabled)
+	_sound_window.show_viewer()
 
 
 func _cycle_preview() -> void:
@@ -7816,7 +8054,7 @@ func _ensure_tab() -> Dictionary:
 func _blank_tab(title: String) -> Dictionary:
 	var tab := {"id": _next_tab_id, "title": title, "net": null,
 		"online": false, "self": "", "world": "", "area": "",
-		"mapset": "", "log": [], "last_map": {}, "automap": {},
+		"mapset": "", "log": [], "entries": [], "last_map": {}, "automap": {},
 		"unread": false, "host": "", "port": 0, "char_id": ""}
 	_next_tab_id += 1
 	return tab
@@ -7976,6 +8214,7 @@ func _save_active_tab() -> void:
 	tab["area"] = _area_name
 	tab["mapset"] = _mapset
 	tab["log"] = _log_lines.duplicate()
+	tab["entries"] = _log_entries.duplicate(true)
 	tab["automap"] = _automap_cells.duplicate()
 	if _self_name != "":
 		tab["title"] = _self_name
@@ -7995,12 +8234,13 @@ func _switch_tab(index: int) -> void:
 	_area_name = String(tab["area"])
 	_mapset = String(tab["mapset"])
 	_log_lines = (tab["log"] as Array).duplicate()
+	_log_entries = (tab.get("entries", []) as Array).duplicate(true)
 	_automap_cells = (tab["automap"] as Dictionary).duplicate()
-	_log_label.clear()
-	for line in _log_lines:
-		_log_label.append_text(String(line).replace("[", "[lb]") + "\n")
+	_rebuild_log_view()
 	_clear_world()
 	_board_sig = ""
+	_camera_focus_valid = false
+	_reset_pet_trails()
 	var last_map: Dictionary = tab["last_map"]
 	if not last_map.is_empty():
 		_apply_map(last_map)
@@ -8014,6 +8254,7 @@ func _switch_tab(index: int) -> void:
 	_update_status()
 	_refresh_tab_bar()
 	_update_automap_image()
+	_refresh_connection_chrome()
 
 
 func _new_tab() -> void:
@@ -8094,11 +8335,31 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 		"map":
 			tab["last_map"] = event.duplicate()
 		"message":
-			(tab["log"] as Array).append(String(event.get("text", "")))
+			_store_tab_entry(tab, String(event.get("text", "")))
 		"list":
 			for line in event.get("lines", []):
-				(tab["log"] as Array).append(String(line))
+				_store_tab_entry(tab, String(line))
 	_refresh_tab_bar()
+
+
+func _store_tab_entry(tab: Dictionary, raw: String) -> void:
+	var plain := PhiTags.plain_text(raw)
+	var channel := "log"
+	var body := plain
+	if body.begins_with("/**/"):
+		body = body.substr(4)
+	if body.begins_with("[") and body.contains("] >"):
+		channel = "priv"
+	(tab["log"] as Array).append(plain)
+	var entries: Array = tab.get("entries", [])
+	var dt := Time.get_time_dict_from_system()
+	entries.append({"channel": channel, "prefix": _log_prefix(channel),
+		"plain": plain, "raw": raw, "display": plain,
+		"time": "%02d:%02d" % [int(dt.hour), int(dt.minute)],
+		"save_time": "%02d:%02d:%02d" % [int(dt.hour), int(dt.minute), int(dt.second)]})
+	while entries.size() > 2000:
+		entries.pop_front()
+	tab["entries"] = entries
 
 
 func _on_tab_log(msg: String, tab_id: int) -> void:
@@ -8109,7 +8370,7 @@ func _on_tab_log(msg: String, tab_id: int) -> void:
 		_log(msg)
 	else:
 		tab["unread"] = true
-		(tab["log"] as Array).append(msg)
+		_store_tab_entry(tab, msg)
 		_refresh_tab_bar()
 
 
@@ -8137,11 +8398,10 @@ func _update_status() -> void:
 
 
 func _reset_camera() -> void:
-	# Basic viewpoint: NeoPHI north-fix (camera south, looking north).
+	# North + 40 degrees; distance (user zoom) is preserved.
 	_auto_camera_returning = false
 	_yaw_target = 0.0
 	_pitch = BASE_PITCH
-	_dist_target = 15.5 if _online else 25.5
 
 
 func _rotate_camera(dyaw: float, dpitch: float) -> bool:
@@ -8194,12 +8454,19 @@ func _refresh_camera_guide() -> void:
 	if _camera_guide == null:
 		return
 	var fix := "ON（回転しません）" if _camera_fixed else "OFF"
-	_camera_guide.text = "カメラ: 北向き基本 / Shift+WASD 回転・俯角 / Shift+Q・E ズーム\nShift+R 北へ戻す / Shift+C 屋根ON/OFF / Ctrl+Shift+方向キー / ドラッグ・ホイール\n移動開始で北へ自動復帰 / カメラFIX " + fix + "（表示メニュー） / Tab チャット / Ctrl+K 検索" + ("\n" + _graphics_status_text if _graphics_status_text != "" else "")
+	_camera_guide.text = "カメラ: 北向き基本 / Shift+WASD 回転・俯角 / Shift+Q・E ズーム\nShift+R 北へ戻す / Shift+C 屋根ON/OFF / Ctrl+Shift+方向キー / ドラッグ・ホイール\n移動開始で北へ自動復帰 / カメラFIX " + fix + "（表示メニュー） / Tab チャット" + ("\n" + _graphics_status_text if _graphics_status_text != "" else "")
 
 
 func _toggle_shadow() -> void:
-	if _sun != null:
-		_sun.shadow_enabled = not _sun.shadow_enabled
+	_shadow_enabled = not _shadow_enabled
+	_apply_shadow()
+	_save_config()
+	_refresh_menu_checks()
+
+
+func _apply_shadow() -> void:
+	if _sun != null and is_instance_valid(_sun):
+		_sun.shadow_enabled = _shadow_enabled and not _fast_mode
 
 
 func _cycle_fast() -> void:
@@ -8239,6 +8506,11 @@ func _reload_graphics() -> void:
 	_candidates_cache.clear()
 	_palette_cache.clear()
 	_voxel_cache.clear()
+	_pet_sheet_img = null
+	_pet_mesh_cache.clear()
+	if _assets != null:
+		_assets.philly_roots = _asset_bases()
+		_assets.clear_cache()
 	_board_sig = ""
 	_graphic_guidance_shown = false
 	_refresh_characters()
@@ -8433,22 +8705,15 @@ func _run_test_tabs() -> void:
 
 func _disconnect_active() -> void:
 	if _net != null and _net.is_open():
-		_log("切断します（exitでセーブ）")
 		_net.disconnect_graceful()
-	else:
-		_log("接続していません")
 
-
-# ------------------------------------------------ v0.1.2 NeoPHI bundle
-## Log/Chat float windows, Command Pallet toolbar, Talk, menus,
-## keys and the judgement items. NeoPHI new style only;
-## 2D-only items are excluded (see README inventory).
 
 func _v012_init() -> void:
 	_appr_item = PhiaFeatures.new("item", _app_dir().path_join("Appraisal"))
 	_appr_magic = PhiaFeatures.new("magic", _app_dir().path_join("Appraisal"))
 	_load_log_filter()
 	_load_automap_store()
+	_ensure_assets_sound()
 	_http = HTTPRequest.new()
 	_http.timeout = 30.0
 	_http.request_completed.connect(_on_http_completed)
@@ -8544,13 +8809,9 @@ func _make_float(border: Color, tint: Color, title: String) -> Array:
 
 
 func _build_title_overlay() -> void:
-	# Unconnected screen is title only, like NeoPHI: no sample
-	# town that could be mistaken for a connected map.  The
-	# sample board still loads underneath for --map previews.
 	_title_overlay = Control.new()
 	_title_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_title_overlay.offset_top = 94
-	_title_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	var bg := ColorRect.new()
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.color = Color(0.04, 0.07, 0.16, 1.0)
@@ -8560,44 +8821,56 @@ func _build_title_overlay() -> void:
 	logo.texture = load("res://assets/title_logo.png")
 	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	logo.set_anchors_preset(Control.PRESET_CENTER)
-	logo.offset_left = -360
-	logo.offset_right = 360
-	logo.offset_top = -260
-	logo.offset_bottom = 40
+	logo.set_anchors_preset(Control.PRESET_FULL_RECT)
+	logo.offset_left = 80
+	logo.offset_right = -80
+	logo.offset_top = 40
+	logo.offset_bottom = -120
 	logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_overlay.add_child(logo)
-	var state := Label.new()
-	state.text = "未接続"
-	state.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	state.add_theme_font_size_override("font_size", 34)
-	state.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
-	state.set_anchors_preset(Control.PRESET_CENTER)
-	state.offset_left = -200
-	state.offset_right = 200
-	state.offset_top = 60
-	state.offset_bottom = 110
-	state.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_title_overlay.add_child(state)
 	var hint := Label.new()
-	hint.text = "PHIA v" + VERSION + "　キャラクターメニューから接続してください"
+	hint.text = "PHIA v" + VERSION
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 19)
 	hint.add_theme_color_override("font_color", Color(0.75, 0.80, 0.92))
-	hint.set_anchors_preset(Control.PRESET_CENTER)
-	hint.offset_left = -320
-	hint.offset_right = 320
-	hint.offset_top = 118
-	hint.offset_bottom = 150
+	hint.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	hint.offset_top = -64
+	hint.offset_bottom = -32
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_overlay.add_child(hint)
+	_title_overlay.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+			_open_action())
 	_ui_layer.add_child(_title_overlay)
-	_refresh_title_overlay()
+
+
+func _refresh_connection_chrome() -> void:
+	var show := _chrome_visible or _online or _connecting or _explicit_map or _test_features
+	if _title_overlay != null:
+		_title_overlay.visible = not show
+		if not show:
+			_title_overlay.move_to_front()
+	for node_v in [_menu_bar_panel, _log_panel, _chat_panel, _toolbar_panel,
+			_talk_button, _status_view, _compass_view]:
+		if node_v != null and is_instance_valid(node_v):
+			(node_v as CanvasItem).visible = show
+	if _automap_panel != null:
+		_automap_panel.visible = show and _automap_enabled
+	if _hp_bar != null:
+		_hp_bar.visible = false
+		_hp_bar_label.visible = false
+		_mp_bar.visible = false
+		_mp_bar_label.visible = false
+	if _status_panel != null:
+		_status_panel.visible = false
+	if show:
+		_layout_neophi_chrome()
+		_refresh_menu_states()
+		_refresh_toolbar_states()
 
 
 func _refresh_title_overlay() -> void:
-	if _title_overlay != null:
-		_title_overlay.visible = not _online and not _explicit_map
+	pass
 
 
 func _build_log_chat_windows() -> void:
@@ -8661,40 +8934,49 @@ func _build_log_chat_windows() -> void:
 	_place_log_chat()
 
 
+func _map_area_rect() -> Rect2:
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x < 100.0:
+		vp = Vector2(1280, 1024)
+	var top := 6.0
+	if _menu_bar_panel != null and _menu_bar_panel.visible:
+		top = _menu_bar_panel.position.y + _menu_bar_panel.size.y + 4.0
+	var status_h := 0.0
+	if _status_view != null:
+		status_h = _status_view.get_combined_minimum_size().y
+	return Rect2(6, top, vp.x - 12.0, maxf(120.0, vp.y - top - status_h - 6.0))
+
+
 func _place_log_chat() -> void:
 	if _log_panel == null or _chat_panel == null:
 		return
-	var vp := get_viewport().get_visible_rect().size
-	if vp.x < 100.0:
-		vp = Vector2(1280, 800)
-	var bottom := vp.y - 64.0
+	var area := _map_area_rect()
 	if _log_rect_cfg.size.x > 0.0 and _log_rect_cfg.size.y > 0.0:
 		_log_panel.position = _log_rect_cfg.position
 		_log_panel.size = _log_rect_cfg.size
 	else:
-		var w := clampf(vp.x * 0.42, 320.0, 820.0)
-		var h := clampf((vp.y - 94.0) * 0.52, 220.0, 560.0)
-		_log_panel.position = Vector2(4.0, bottom - h)
+		var w := clampf(area.size.x * 0.44, 320.0, 760.0)
+		var h := clampf(area.size.y * 0.58, 200.0, 600.0)
+		_log_panel.position = Vector2(area.position.x + 10.0, area.position.y + area.size.y - h - 10.0)
 		_log_panel.size = Vector2(w, h)
 	if _chat_rect_cfg.size.x > 0.0 and _chat_rect_cfg.size.y > 0.0:
 		_chat_panel.position = _chat_rect_cfg.position
 		_chat_panel.size = _chat_rect_cfg.size
 	else:
-		var w2 := clampf(vp.x * 0.36, 320.0, 720.0)
-		var h2 := clampf((vp.y - 94.0) * 0.24, 130.0, 240.0)
-		_chat_panel.position = Vector2(vp.x - w2 - 4.0, bottom - h2)
-		_chat_panel.size = Vector2(w2, h2)
+		var w2 := clampf(area.size.x * 0.44, 320.0, 760.0)
+		_chat_panel.position = Vector2(area.position.x + area.size.x - w2 - 10.0, area.position.y + area.size.y - 128.0)
+		_chat_panel.size = Vector2(w2, 118.0)
 	_clamp_float(_log_panel)
 	_clamp_float(_chat_panel)
-	_layout_neophi_chrome()
+
 
 func _clamp_float(panel: PanelContainer) -> void:
 	var vp := get_viewport().get_visible_rect().size
 	if vp.x < 100.0:
-		vp = Vector2(1280, 800)
+		vp = Vector2(1280, 1024)
 	panel.position = Vector2(
 		clampf(panel.position.x, 0.0, maxf(0.0, vp.x - panel.size.x)),
-		clampf(panel.position.y, 94.0, maxf(94.0, vp.y - 64.0 - panel.size.y)))
+		clampf(panel.position.y, 0.0, maxf(0.0, vp.y - panel.size.y)))
 
 
 func _float_font(manual: int, panel: PanelContainer) -> int:
@@ -8707,6 +8989,7 @@ func _apply_float_fonts() -> void:
 	if _log_panel == null or _chat_panel == null:
 		return
 	var ls := _float_font(_log_font_manual, _log_panel)
+	var changed := _log_label.get_theme_font_size("normal_font_size") != ls
 	for slot in ["font_size", "normal_font_size", "bold_font_size",
 			"italics_font_size", "bold_italics_font_size", "mono_font_size"]:
 		_log_label.add_theme_font_size_override(slot, ls)
@@ -8717,6 +9000,8 @@ func _apply_float_fonts() -> void:
 	_chat_edit.add_theme_font_size_override("font_size", cs)
 	_chat_title.add_theme_font_size_override("font_size", cs)
 	_chat_font_btn.add_theme_font_size_override("font_size", cs)
+	if changed and not _log_entries.is_empty():
+		_rebuild_log_view()
 
 
 func _pin_log_bottom() -> void:
@@ -8733,7 +9018,7 @@ func _on_float_band_input(event: InputEvent, panel: PanelContainer) -> void:
 		if mb.pressed:
 			_float_drag = panel
 			_float_offset = mb.global_position - panel.global_position
-			_chat_edit.grab_focus()
+			panel.move_to_front()
 			get_viewport().set_input_as_handled()
 		else:
 			_end_float_drag()
@@ -8750,6 +9035,8 @@ func _on_float_panel_input(event: InputEvent, panel: PanelContainer) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
+		if mb.pressed:
+			panel.move_to_front()
 		if mb.pressed and mb.position.x >= panel.size.x - 18.0 \
 				and mb.position.y >= panel.size.y - 18.0:
 			_float_resize = panel
@@ -8778,7 +9065,7 @@ func _show_font_dialog(for_log: bool) -> void:
 	_font_spin = SpinBox.new()
 	_font_spin.min_value = 0
 	_font_spin.max_value = 48
-	_font_spin.value = _log_font_manual if for_log else _chat_font_manual
+	_font_spin.value = _float_font(_log_font_manual, _log_panel) if for_log else _float_font(_chat_font_manual, _chat_panel)
 	_generic_box.add_child(_font_spin)
 	_generic_button("自動に戻す", func() -> void:
 		_apply_font_value(0)
@@ -8825,52 +9112,49 @@ func _make_status_bar(color: Color, caption: String) -> Array:
 	return [bar, lab]
 
 
+func _skin_image_texture(file_name: String) -> Texture2D:
+	for root_v in _asset_bases():
+		var skins := _child_dir_ci(String(root_v), "Skins")
+		if skins == "":
+			continue
+		var names: Array = ["Mine"]
+		var da := DirAccess.open(skins)
+		if da != null:
+			for skin in da.get_directories():
+				if not names.has(skin):
+					names.append(skin)
+		for skin_v in names:
+			var skin_dir := _child_dir_ci(skins, String(skin_v))
+			var images := _child_dir_ci(skin_dir, "Images") if skin_dir != "" else ""
+			var path := _child_file_ci(images, file_name) if images != "" else ""
+			if path != "":
+				var img := _load_bmp_image(path, false)
+				if img != null:
+					return ImageTexture.create_from_image(img)
+	return null
+
+
 func _build_status_compass() -> void:
-	# NeoPHI bottom chrome: full-width HP (green), MP (blue),
-	# then F/W/M/C, EXP and GP. Present even while offline.
-	for side in [0, 1]:
-		var band := TextureRect.new()
-		band.texture = load("res://assets/wallpaper/wallpaper_1080x1920.png")
-		band.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		band.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-		band.modulate = Color(0.55, 0.62, 0.9, 0.5)
-		band.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_ui_layer.add_child(band)
-		if side == 0:
-			_wallpaper_left = band
-		else:
-			_wallpaper_right = band
-	var hp := _make_status_bar(Color(0.05, 0.85, 0.25), "HP")
-	_hp_bar = hp[0]
-	_hp_bar_label = hp[1]
-	var mp := _make_status_bar(Color(0.05, 0.55, 1.0), "MP")
-	_mp_bar = mp[0]
-	_mp_bar_label = mp[1]
-	_status_panel = PanelContainer.new()
-	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(0.08, 0.09, 0.13)
-	bg.content_margin_left = 8
-	bg.content_margin_top = 1
-	bg.content_margin_bottom = 1
-	_status_panel.add_theme_stylebox_override("panel", bg)
-	_ui_layer.add_child(_status_panel)
-	_status_line_label = Label.new()
-	_status_line_label.text = "F --  W --  M --  C --   EXP --   GP --"
-	_status_line_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_status_line_label.add_theme_font_size_override("font_size", 16)
-	_status_line_label.add_theme_color_override("font_color", Color.WHITE)
-	_status_panel.add_child(_status_line_label)
-	_status_detail = _status_line_label
+	_status_view = StatusPanel.new()
+	_status_view.label_font = ThemeDB.fallback_font
+	var bold := FontVariation.new()
+	bold.base_font = ThemeDB.fallback_font
+	bold.variation_embolden = 0.6
+	_status_view.bold_font = bold
+	_status_view.hpmp_tex = _skin_image_texture("HpMpBar.bmp")
+	_status_view.set_ui_sizes(_menu_font_size, _menu_font_size)
+	_status_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ui_layer.add_child(_status_view)
 	_compass_view = preload("res://scripts/compass_view.gd").new()
-	_compass_view.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_compass_view.offset_left = -92
-	_compass_view.offset_top = -150
-	_compass_view.offset_right = -8
-	_compass_view.offset_bottom = -66
-	_compass_view.modulate = Color(1, 1, 1, 0.92)
+	_compass_view.modulate = Color(1, 1, 1, 0.6)
 	_compass_view.label_font = ThemeDB.fallback_font
 	_compass_view.direction_tex = _skin_direction_texture()
 	_ui_layer.add_child(_compass_view)
+	# Compass/status stay behind Log/Chat/toolbar/Talk.  No side
+	# wallpaper bands: NeoPHI has none over the map area.
+	for node_v in [_compass_view, _status_view]:
+		if node_v != null:
+			_ui_layer.move_child(node_v, 0)
 	if _compass_label != null:
 		_compass_label.visible = false
 	get_viewport().size_changed.connect(_layout_neophi_chrome)
@@ -8881,83 +9165,104 @@ func _build_status_compass() -> void:
 func _layout_neophi_chrome() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	if vp.x < 100.0:
-		vp = Vector2(1280, 800)
-	var band_w := clampf(vp.x * 0.075, 72.0, 170.0)
-	if _wallpaper_left != null:
-		_wallpaper_left.position = Vector2(0, 94)
-		_wallpaper_left.size = Vector2(band_w, vp.y - 94.0 - 64.0)
-		_wallpaper_right.position = Vector2(vp.x - band_w, 94)
-		_wallpaper_right.size = Vector2(band_w, vp.y - 94.0 - 64.0)
+		vp = Vector2(1280, 1024)
+	var area := _map_area_rect()
+	if _status_view != null:
+		_status_view.set_ui_sizes(_menu_font_size, _menu_font_size)
+		var sh := _status_view.get_combined_minimum_size().y
+		_status_view.position = Vector2(6, vp.y - sh - 6.0)
+		_status_view.size = Vector2(vp.x - 12.0, sh)
+		area = _map_area_rect()
+	if _compass_view != null:
+		var px := float(32 * clampi(int(minf(vp.x / (maxi(_map_w, 11) * 32.0), vp.y / (maxi(_map_h, 11) * 32.0 + 16.0))), 1, 8))
+		_compass_view.size = Vector2(px, px + clampf(px * 0.17, 8.0, 26.0) + 8.0)
+		_compass_view.position = Vector2(area.position.x + area.size.x - px - 8.0, area.position.y + area.size.y - _compass_view.size.y - 8.0)
+		_compass_view.visible = (_online or _connecting or _explicit_map) and _map_w_now > 0
 	if _automap_panel != null:
-		var side := clampf(minf(256.0, vp.y * 0.30), 150.0, 256.0)
-		_automap_panel.position = Vector2(vp.x - side - 8.0, 102.0)
-		_automap_panel.size = Vector2(side, side + 34.0)
+		var side := float(clampi(_automap_size_px, 128, 512))
+		side = minf(side, minf(area.size.x, area.size.y) - 16.0)
+		_automap_panel.size = Vector2(side, side)
+		# NeoPHI: automap at the map area's top-right, margin 8;
+		# if the log float overlaps, escape to its left, else below.
+		var pos := Vector2(area.position.x + area.size.x - side - 8.0, area.position.y + 8.0)
+		if _log_panel != null and _log_panel.visible:
+			var log_rect := Rect2(_log_panel.position, _log_panel.size)
+			if Rect2(pos, Vector2(side, side)).intersects(log_rect):
+				var left_pos := Vector2(log_rect.position.x - side - 8.0, pos.y)
+				if left_pos.x >= area.position.x + 8.0:
+					pos = left_pos
+				else:
+					pos = Vector2(pos.x, log_rect.position.y + log_rect.size.y + 8.0)
+		pos.x = clampf(pos.x, area.position.x + 8.0, area.position.x + area.size.x - side - 8.0)
+		pos.y = clampf(pos.y, area.position.y + 8.0, area.position.y + area.size.y - side - 8.0)
+		_automap_panel.position = pos
 		if _automap_rect != null:
-			_automap_rect.custom_minimum_size = Vector2(side - 28.0, side - 28.0)
-	if _toolbar_panel != null:
-		var auto_h := clampf(minf(256.0, vp.y * 0.30), 150.0, 256.0) + 42.0
-		var w := clampf(vp.x * 0.19, 252.0, 330.0)
-		var chat_top := vp.y - 64.0 - clampf((vp.y - 94.0) * 0.24, 130.0, 240.0)
-		_toolbar_panel.position = Vector2(vp.x - w - 8.0, 102.0 + auto_h)
-		_toolbar_panel.size = Vector2(w, maxf(150.0, chat_top - 110.0 - auto_h))
-		var icon_px := clampf((w - 28.0) / 7.0, 26.0, float(_palette_icon_size))
-		for btn_v in _toolbar_buttons:
-			(btn_v as Button).custom_minimum_size = Vector2(icon_px, icon_px)
-	if _talk_button != null and not _talk_moved:
-		_talk_button.position = Vector2(vp.x - 150.0, vp.y - 205.0)
-	if _hp_bar != null:
-		_hp_bar.position = Vector2(0, vp.y - 64.0)
-		_hp_bar.size = Vector2(vp.x, 18)
-		_hp_bar_label.position = Vector2(0, vp.y - 64.0)
-		_hp_bar_label.size = Vector2(vp.x, 18)
-		_mp_bar.position = Vector2(0, vp.y - 46.0)
-		_mp_bar.size = Vector2(vp.x, 18)
-		_mp_bar_label.position = Vector2(0, vp.y - 46.0)
-		_mp_bar_label.size = Vector2(vp.x, 18)
-		_status_panel.position = Vector2(0, vp.y - 28.0)
-		_status_panel.size = Vector2(vp.x, 28)
+			_automap_rect.position = Vector2.ZERO
+			_automap_rect.size = Vector2(side, side)
+			_automap_rect.custom_minimum_size = Vector2(side, side)
+		_automap_panel.visible = (_online or _connecting or _explicit_map or _test_features) and _automap_enabled
+	if _toolbar_panel != null and not _toolbar_moved:
+		_toolbar_panel.reset_size()
+		_toolbar_panel.position = Vector2(area.position.x + area.size.x - _toolbar_panel.size.x - 8.0, area.position.y + 8.0)
+		# If automap occupies right-top, toolbar sits below it only
+		# when it would overlap; user drag always wins afterwards.
+		if _automap_panel != null and _automap_panel.visible and Rect2(_toolbar_panel.position, _toolbar_panel.size).intersects(Rect2(_automap_panel.position, _automap_panel.size)):
+			_toolbar_panel.position.y = _automap_panel.position.y + _automap_panel.size.y + 8.0
+	if _talk_button != null:
+		var d := clampf(float(_ui_size() * 2 + 40), 68.0, 100.0) * 1.5
+		if _palette_icon_size > 0:
+			d *= float(_palette_icon_size + 4) / float(maxi(_ui_size() + 20, 1))
+		_talk_button.custom_minimum_size = Vector2(d, d)
+		_talk_button.size = Vector2(d, d)
+		if _talk_pos_cfg.x >= 0.0 and not _talk_moved:
+			_talk_button.position = _talk_pos_cfg
+		elif not _talk_moved:
+			_talk_button.position = Vector2(area.position.x + 10.0, area.position.y + area.size.y - d - 10.0)
+		_talk_button.modulate = Color(1, 1, 1, 1.0 if _online else 0.55)
+	if _log_panel != null and _log_rect_cfg.size.x <= 0.0:
+		_place_log_chat()
 
 
 func _update_status_bars() -> void:
-	if _hp_bar == null:
-		return
-	var hp := int(_status_values.get("hp", 0))
-	var max_hp := maxi(1, int(_status_values.get("max_hp", 1)))
-	var mp := int(_status_values.get("mp", 0))
-	var max_mp := maxi(1, int(_status_values.get("max_mp", 1)))
-	_hp_bar.max_value = max_hp
-	_hp_bar.value = hp
-	_mp_bar.max_value = max_mp
-	_mp_bar.value = mp
-	_hp_bar_label.text = "HP  %d/%d" % [hp, max_hp] if _status_values.has("hp") else "HP"
-	_mp_bar_label.text = "MP  %d/%d" % [mp, max_mp] if _status_values.has("mp") else "MP"
-	if _status_line_label != null:
-		_status_line_label.text = "F %s   W %s   M %s   C %s      EXP %s      GP %s" % [
-			String(_status_values.get("f", "--")), String(_status_values.get("w", "--")),
-			String(_status_values.get("m", "--")), String(_status_values.get("c", "--")),
-			String(_status_values.get("exp", "--")), String(_status_values.get("gp", "--"))]
+	if _status_view != null:
+		_status_view.set_ui_sizes(_menu_font_size, _menu_font_size)
+		_status_view.set_status({
+			"hp": int(_status_values.get("hp", -1)), "maxHp": int(_status_values.get("max_hp", 0)),
+			"mp": int(_status_values.get("mp", -1)), "maxMp": int(_status_values.get("max_mp", 0)),
+			"f": int(String(_status_values.get("f", "0"))), "w": int(String(_status_values.get("w", "0"))),
+			"m": int(String(_status_values.get("m", "0"))), "c": int(String(_status_values.get("c", "0"))),
+			"exp": int(String(_status_values.get("exp", "0"))), "gp": int(String(_status_values.get("gp", "0")))})
+		_status_view.set_conditions_all(_cond_flags)
+		_status_view.set_mode(_mode_attack, _mode_magic)
+		_status_view.set_pet(_self_pet)
+		_status_view.set_job(_self_job, _self_sex)
 	if _area_bar_label != null:
-		_area_bar_label.text = ("%s / %s" % [_world_name, _area_name]) if _online else "未接続"
+		_area_bar_label.text = ("%s / %s" % [_world_name, _area_name]) if _online else ""
+
 
 func _build_talk_button() -> void:
 	_talk_button = Button.new()
-	_talk_button.text = "TALK"
-	_talk_button.tooltip_text = "近くの NPC に『hi』と話しかける [Alt+H]\nドラッグで移動できます"
+	_talk_button.tooltip_text = _action_hint("Talk")
 	_talk_button.focus_mode = Control.FOCUS_NONE
-	_talk_button.custom_minimum_size = Vector2(76, 76)
-	_talk_button.size = Vector2(76, 76)
-	_talk_button.position = Vector2(1120, 560)
+	var tex: Texture2D = load("res://assets/talk.png") if ResourceLoader.exists("res://assets/talk.png") else null
+	if tex != null:
+		_talk_button.icon = tex
+		_talk_button.expand_icon = true
+		_talk_button.text = ""
+	else:
+		_talk_button.text = "Talk"
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.16, 0.35, 0.62, 0.92)
-	style.border_color = Color(0.83, 0.65, 0.25)
-	style.set_border_width_all(3)
-	style.set_corner_radius_all(38)
+	style.bg_color = Color(0.13, 0.22, 0.52, 0.92)
+	style.border_color = Color(0.05, 0.08, 0.20)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(999)
 	_talk_button.add_theme_stylebox_override("normal", style)
 	var hover := style.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.22, 0.45, 0.78, 0.95)
+	hover.bg_color = Color(0.20, 0.34, 0.72, 0.95)
 	_talk_button.add_theme_stylebox_override("hover", hover)
-	_talk_button.add_theme_color_override("font_color", Color.WHITE)
-	_talk_button.add_theme_font_size_override("font_size", 20)
+	var pressed := style.duplicate() as StyleBoxFlat
+	pressed.bg_color = Color(0.08, 0.14, 0.38, 0.98)
+	_talk_button.add_theme_stylebox_override("pressed", pressed)
 	_talk_button.gui_input.connect(_on_talk_input)
 	_ui_layer.add_child(_talk_button)
 
@@ -8982,168 +9287,36 @@ func _on_talk_input(event: InputEvent) -> void:
 		if target.distance_to(_talk_button.position) > 4.0:
 			_talk_moved = true
 		_talk_button.position = target
+		_talk_pos_cfg = target
 		get_viewport().set_input_as_handled()
 
 
 func _action_defs() -> Dictionary:
-	# NeoPHI PhiActions, minus 2D-only items
-	# map modes (7x7 selectable, turn/solid, smooth scroll, map
-	# align, old style). Kinds: send / ask / ask2 / local.
-	return {
-		"Open": ["接続", "connect"], "Close": ["切断", "disconnect"],
-		"ForceClose": ["強制切断 [Pause・Shift+F1]", "force"],
-		"OpenAll": ["全キャラを接続", "connect_all"],
-		"CloseAll": ["全キャラを切断", "disconnect_all"],
-		"ForceCloseAll": ["全キャラを強制切断 [Alt+Pause]", "force_all"],
-		"ReadConfigFile": ["設定ファイル読み込み", "reload_config"],
-		"SaveConfigFile": ["設定ファイル保存...", "save_config"],
-		"LoadCharacterFile": ["キャラデータ読み込み...", "load_character"],
-		"SaveCharacterFile": ["キャラデータ保存...", "save_character"],
-		"GraphicsDir": ["グラフィックスフォルダ選択...", "graphics_dir"],
-		"InitializeConfig": ["初期設定に戻す", "reset_config"],
-		"InitializeGraCache": ["グラキャッシュ初期化", "clear_cache"],
-		"Exit": ["終了", "exit"],
-		"Equip": ["自動装備 [Q,/]", "send", "equip"],
-		"Unequip": ["装備を外す [W]", "send", "unequip"],
-		"Read": ["看板を読む [A]", "send", "read"],
-		"Write": ["看板を書く [S]", "send", "write"],
-		"Erase": ["看板を消す [D]", "send", "erase"],
-		"Board": ["看板に注意する [B]", "send", "board"],
-		"Get": ["アイテムを拾う [Z,+]", "send", "get"],
-		"Put": ["アイテムを置く [X,-]", "send", "put"],
-		"Use": ["アイテムを使う [C,*]", "send", "use"],
-		"Sort": ["アイテム整理 [V]", "send", "sort"],
-		"FloorItem": ["アイテムに注意する [F]", "send", "floor item"],
-		"Spells": ["魔法一覧 [R]", "send", "spells"],
-		"Pay": ["お金を払う [P]", "ask", "pay %s", "支払う金額を入力してください"],
-		"Hit": ["攻撃する [Space]", "send", "hit"],
-		"Talk": ["話しかける [Alt+H]", "send", "hi"],
-		"Check": ["ステータスを見る [M,0]", "send", "check\nlook"],
-		"Skills": ["スキルを見る", "send", "skills"],
-		"Level": ["レベルを見る", "send", "level"],
-		"SetCG": ["キャラグラ設定", "ask", "setcg %s", "キャラグラのファイル名を入力してください"],
-		"SendMail": ["メールを送る", "ask2", "sendmail %s:%s", "宛先を入力してください", "内容を入力してください (空白は使えません)"],
-		"ReadMail": ["メールを読む", "send", "readmail"],
-		"DelMail": ["メールを全て消す", "send", "delmail"],
-		"ServerVersion": ["サーバーバージョン", "send", "version"],
-		"ActionSay": ["action 発言", "ask", "action %s", "発言内容を入力してください"],
-		"FakeAction": ["fakeaction 発言", "ask", "fakeaction %s", "発言内容を入力してください"],
-		"WizList": ["wizlist", "send", "wizlist"],
-		"WizEye": ["wizeye", "send", "wizeye"],
-		"ChatMode": ["チャットモード", "send", "chat"],
-		"Address": ["アドレス登録", "send", "address"],
-		"WizardEye": ["Wizard eye [Alt+W]", "send", "cast\nwizard eye"],
-		"PartyEye": ["Party eye [Alt+P]", "send", "cast\nparty eye"],
-		"EagleEye": ["Eagle eye [Alt+E]", "send", "cast\neagle eye"],
-		"Identify": ["Identify [Alt+I]", "send", "cast\nidentify"],
-		"Search": ["Search [Alt+S]", "ask", "cast\nsearch\n%s", "検索する言葉を入力してください"],
-		"WizardLock": ["Wizard lock [Alt+L]", "send", "cast\nwizard lock\nsee"],
-		"Unlock": ["Unlock [Alt+U]", "send", "cast\nunlock\nsee"],
-		"Detect": ["Detect [Alt+D]", "send", "cast\ndetect"],
-		"Create": ["Create [Alt+C]", "send", "cast\ncreate"],
-		"Analyze": ["Analyze [Alt+A]", "send", "cast\nanalyze"],
-		"Forget": ["Forget [Alt+F]", "send", "cast\nforget"],
-		"Call": ["Call [Alt+B]", "send", "cast\ncall"],
-		"Return": ["Return [Alt+R]", "send", "cast\nreturn"],
-		"WizardLight": ["Wizard light [Shift+Alt+W]", "send", "cast\nwizard light"],
-		"EagleEyeText": ["Eagle eye text [Shift+Alt+E]", "send", "#ex-switch eagleeye=text\ncast\neagle eye\n#ex-switch eagleeye=form"],
-		"List": ["List [Shift+Alt+L]", "send", "cast\nlist"],
-		"Destroy": ["Destroy [Shift+Alt+D]", "send", "cast\ndestroy"],
-		"ChargeSpell": ["Charge spell [Shift+Alt+C]", "send", "cast\ncharge spell"],
-		"Appear": ["Appear [Shift+Alt+A]", "ask", "cast\nappear %s", "召喚するNPCの名前を入力してください"],
-		"Disappear": ["Disappear [Shift+Alt+U]", "ask", "cast\ndisappear %s", "送喚するNPCの名前を入力してください"],
-		"Cast": ["cast", "send", "cast"],
-		"Cast1": ["cast 1 [F1]", "send", "cast\n1"],
-		"Cast2": ["cast 2 [F2]", "send", "cast\n2"],
-		"Cast3": ["cast 3 [F3]", "send", "cast\n3"],
-		"Cast4": ["cast 4 [F4]", "send", "cast\n4"],
-		"Cast5": ["cast 5 [F5]", "send", "cast\n5"],
-		"Cast6": ["cast 6 [F6]", "send", "cast\n6"],
-		"Cast7": ["cast 7 [F7]", "send", "cast\n7"],
-		"NewPrivWindow": ["新規プリブウィンドウ [Shift+F6]", "priv"],
-		"Loud": ["大声", "loud"],
-		"TalkAdd": ["追加発言", "talk_add"],
-		"ShortcutConfig": ["ショートカット設定", "shortcut"],
-		"UnewPanel": ["キャラグラとマップチップを取得する", "unew"],
-		"SoundTest": ["サウンドテスト", "sound_test"],
-		"CharaViewer": ["キャラグラ確認", "chara_viewer"],
-		"ChipViewer": ["マップチップ確認", "chip_viewer"],
-		"MapSizeSetting": ["マップサイズ設定...", "map_size_setting"],
-		"DisplaySizeSetting": ["フォント・アイコンのサイズ...", "display_size_setting"],
-		"DetectList": ["アイテム鑑定リスト", "detect_list"],
-		"AnalyzeList": ["魔法鑑定リスト", "analyze_list"],
-		"SayAllTabs": ["全タブ発言", "say_all"],
-		"LogAutoSave": ["ログの自動保存", "log_autosave"],
-		"LogSave": ["ログを保存", "log_save"],
-		"LogSaveDir": ["ログの保存先...", "log_dir"],
-		"LogSaveHtml": ["ログをHTMLで保存", "log_html"],
-		"LogDeleteFilter": ["削除フィルタ", "log_filter"],
-		"ImageWindow": ["画像一覧", "image_list"],
-		"M21x15": ["新マップ 21x15", "map315"],
-		"M11x11": ["11x11 マップモード [Shift+Alt+9]", "map121"],
-		"SSMap": ["マップ画像の保存", "screenshot"],
-		"LogScrollStop": ["ログスクロール停止", "scroll_stop"],
-		"AutoMap": ["オートマッピング", "automap"],
-		"AutoMapSize": ["オートマッピングのサイズ...", "automap_size"],
-		"AutoMapList": ["マッピング一覧", "automap_list"],
-		"DispMagic": ["魔法表示", "disp_magic"],
-		"LayoutToAllTabs": ["窓配置を全タブにそろえる", "layout_all"],
-		"LogImage": ["ログに画像を表示", "log_image"],
-		"PlayBGM": ["BGM を再生する", "bgm"],
-		"PlaySE": ["効果音を再生する", "se"],
-		"MasterMagicAlways": ["超魔法メニューを常に出す", "master_always"],
-		"MasterMagic": ["超魔法メニュー", "master_magic"],
-		"OpenConfigFolder": ["設定フォルダを開く", "config_folder"],
-		"CheckUpdate": ["更新を確認", "update"],
-		"VersionInfo": ["PHIA " + VERSION, "about"],
-		"CameraReset": ["カメラリセット（北向き）[Shift+R]", "camera_reset"],
-		"CameraFix": ["カメラFIX（北向き固定）", "camera_fix"],
-		"Roof": ["屋根表示 [Shift+C]", "roof"],
-		"Shadow": ["影 ON/OFF", "shadow"],
-		"Fast": ["高速表示 自動/常時/切", "fast"],
-		"Tod": ["時間帯色調 ON/OFF", "tod"],
-		"PaletteSearch": ["コマンド検索 [Ctrl+K]", "palette"],
-		"Paths": ["保存先・設定パス...", "paths"],
-		"NeoPHISettings": ["NeoPHI設定を読み込む...", "neophi_settings"],
-	}
+	return PhiActions.ACTIONS
+
+
+func _action_caption(action_name: String) -> String:
+	return String(PhiActions.ACTIONS.get(action_name, {}).get("caption", action_name))
+
+
+func _action_hint(action_name: String) -> String:
+	return String(PhiActions.ACTIONS.get(action_name, {}).get("hint", _action_caption(action_name)))
 
 
 func _menu_defs() -> Array:
-	# NeoPHI MENUS order. Character and master-magic menus are
-	# inserted dynamically, exactly as in NeoPHI. PHIA-only file
-	# choices stay in File/Tools so every destination is explicit.
-	return [
-		["ファイル", ["Open", "Close", "ForceClose", "OpenAll", "CloseAll",
-			"ForceCloseAll", "-", "ReadConfigFile", "SaveConfigFile",
-			"NeoPHISettings", "LoadCharacterFile", "SaveCharacterFile",
-			"GraphicsDir", "InitializeConfig", "InitializeGraCache", "-", "Exit"]],
-		["操作", ["NewPrivWindow", "Loud", "TalkAdd", "SayAllTabs", "-",
-			"SetCG", "ActionSay", "FakeAction", "-", "SendMail", "ReadMail",
-			"DelMail", "-", "ChatMode", "Address", "ServerVersion"]],
-		["行動", ["Equip", "Unequip", "-", "Talk", "Read", "Write", "Erase",
-			"Board", "-", "Get", "Put", "Use", "Sort", "FloorItem", "-",
-			"Spells", "Pay", "Hit", "Check", "Level", "Skills"]],
-		["魔法", ["WizardEye", "PartyEye", "EagleEye", "Identify", "Search",
-			"WizardLock", "Unlock", "Detect", "Create", "Analyze", "Forget",
-			"Call", "Return", "-", "WizardLight", "EagleEyeText", "List",
-			"WizList", "WizEye", "Destroy", "ChargeSpell", "Appear",
-			"Disappear", "-", "Cast", "Cast1", "Cast2", "Cast3", "Cast4",
-			"Cast5", "Cast6", "Cast7"]],
-		["表示", ["M21x15", "M11x11", "MapSizeSetting", "DisplaySizeSetting",
-			"-", "CameraReset", "CameraFix",
-			"Roof", "Shadow", "Fast", "Tod", "-", "SSMap", "LogScrollStop",
-			"AutoMap", "AutoMapSize", "AutoMapList", "DispMagic",
-			"LayoutToAllTabs", "LogImage", "PlayBGM", "PlaySE",
-			"MasterMagicAlways", "-", "LogAutoSave", "LogSave", "LogSaveDir",
-			"LogSaveHtml", "LogDeleteFilter", "ImageWindow"]],
-		["ツール", ["UnewPanel", "SoundTest", "ChipViewer", "CharaViewer", "DetectList",
-			"AnalyzeList", "ShortcutConfig", "Paths", "OpenConfigFolder",
-			"PaletteSearch", "CheckUpdate", "VersionInfo"]],
-	]
+	var out: Array = []
+	for menu_v in PhiActions.MENUS:
+		var menu: Dictionary = menu_v
+		out.append([String(menu["name"]), menu["items"]])
+	return out
+
 
 func _menu_button_style(button: MenuButton) -> void:
 	button.focus_mode = Control.FOCUS_NONE
-	button.add_theme_font_size_override("font_size", 18)
+	button.add_theme_font_size_override("font_size", _menu_font_size)
+	button.add_theme_color_override("font_color", Color(0.92, 0.94, 0.97))
+	button.add_theme_color_override("font_hover_color", Color.WHITE)
+	button.add_theme_color_override("font_pressed_color", Color.WHITE)
 	var empty := StyleBoxEmpty.new()
 	empty.content_margin_left = 8
 	empty.content_margin_right = 8
@@ -9153,16 +9326,16 @@ func _menu_button_style(button: MenuButton) -> void:
 	button.add_theme_stylebox_override("focus", empty)
 	var hover_box := StyleBoxFlat.new()
 	hover_box.bg_color = Color(1, 1, 1, 0.14)
-	hover_box.set_corner_radius_all(4)
+	UiStyle.round_box(hover_box)
 	button.add_theme_stylebox_override("hover", hover_box)
 	var pressed_box := StyleBoxFlat.new()
 	pressed_box.bg_color = Color(0, 0, 0, 0.30)
-	pressed_box.set_corner_radius_all(4)
+	UiStyle.round_box(pressed_box)
 	button.add_theme_stylebox_override("pressed", pressed_box)
 
 
 func _menu_check_state(action: String) -> int:
-	# -1 plain item, 0/1 check item. Map modes are radio items.
+	# -1 plain, 0/1 check. Map modes are radio items.
 	match action:
 		"Loud": return 1 if _loud else 0
 		"LogScrollStop": return 1 if not _log_scroll else 0
@@ -9177,7 +9350,8 @@ func _menu_check_state(action: String) -> int:
 		"LogDeleteFilter": return 1 if _log_filter_on else 0
 		"CameraFix": return 1 if _camera_fixed else 0
 		"Roof": return 1 if _roof_mode != "eaves" else 0
-		"Tod": return 1 if _tod_enabled else 0
+		"Shadow": return 1 if _shadow_enabled else 0
+		"Fast": return 1 if _fast_forced != 0 else 0
 	return -1
 
 
@@ -9198,7 +9372,7 @@ func _refresh_menu_checks() -> void:
 
 func _update_master_magic_visibility() -> void:
 	if _master_menu_button != null:
-		_master_menu_button.visible = true
+		_master_menu_button.visible = _master_always or _current_exp == 99999999
 
 
 func _build_character_menu(bar: HBoxContainer) -> void:
@@ -9207,7 +9381,9 @@ func _build_character_menu(bar: HBoxContainer) -> void:
 	_menu_button_style(button)
 	bar.add_child(button)
 	_character_menu_popup = button.get_popup()
-	_character_menu_popup.add_theme_font_size_override("font_size", 18)
+	_character_menu_popup.add_theme_font_size_override("font_size", _menu_font_size)
+	_menu_buttons.append(button)
+	_menu_popups.append(_character_menu_popup)
 	_character_menu_popup.about_to_popup.connect(_rebuild_character_menu)
 	_character_menu_popup.id_pressed.connect(_on_character_menu_pressed)
 	_rebuild_character_menu()
@@ -9216,27 +9392,42 @@ func _build_character_menu(bar: HBoxContainer) -> void:
 func _rebuild_character_menu() -> void:
 	if _character_menu_popup == null:
 		return
+	_character_menu_popup.add_theme_font_size_override("font_size", _menu_font_size)
 	_character_menu_entries = _character_entries()
 	_character_menu_popup.clear()
-	_character_menu_popup.add_item("新規キャラクター作成...", 1)
-	_character_menu_popup.add_item("キャラデータを読み込む...", 5)
+	var rows := [["新規キャラクター作成...", 1, "CreateCharacter"],
+		["キャラデータを読み込む...", 5, "ImportCharacter"]]
+	for row_v in rows:
+		var row: Array = row_v
+		_character_menu_popup.add_item(String(row[0]), int(row[1]))
+		var idx := _character_menu_popup.get_item_index(int(row[1]))
+		var icon: Variant = _button_icon_sized(String(row[2]), maxi(24, _menu_font_size))
+		if icon != null:
+			_character_menu_popup.set_item_icon(idx, icon)
+			_character_menu_popup.set_item_icon_max_width(idx, maxi(24, _menu_font_size))
 	_character_menu_popup.add_separator()
 	if _character_menu_entries.is_empty():
 		_character_menu_popup.add_item("（登録済みキャラクターはありません）", 4)
-		_character_menu_popup.set_item_disabled(
-			_character_menu_popup.get_item_index(4), true)
+		_character_menu_popup.set_item_disabled(_character_menu_popup.get_item_index(4), true)
 	else:
 		for i in _character_menu_entries.size():
-			_character_menu_popup.add_item(
-				String((_character_menu_entries[i] as Dictionary).get("name", "キャラ")), 100 + i)
+			_character_menu_popup.add_item(String((_character_menu_entries[i] as Dictionary).get("name", "キャラ")), 100 + i)
+			var idx2 := _character_menu_popup.get_item_index(100 + i)
+			var icon2: Variant = _button_icon_sized("CharaEntry", maxi(24, _menu_font_size))
+			if icon2 != null:
+				_character_menu_popup.set_item_icon(idx2, icon2)
+				_character_menu_popup.set_item_icon_max_width(idx2, maxi(24, _menu_font_size))
 	_character_menu_popup.add_separator()
 	_character_menu_popup.add_item("次のタブ", 2)
-	_character_menu_popup.set_item_accelerator(
-		_character_menu_popup.get_item_index(2), KEY_TAB | KEY_MASK_CTRL)
+	_character_menu_popup.set_item_accelerator(_character_menu_popup.get_item_index(2), KEY_TAB | KEY_MASK_CTRL)
+	var nicon: Variant = _button_icon_sized("NextTab", maxi(24, _menu_font_size))
+	if nicon != null:
+		_character_menu_popup.set_item_icon(_character_menu_popup.get_item_index(2), nicon)
 	_character_menu_popup.add_item("前のタブ", 3)
-	_character_menu_popup.set_item_accelerator(
-		_character_menu_popup.get_item_index(3),
-		KEY_TAB | KEY_MASK_CTRL | KEY_MASK_SHIFT)
+	_character_menu_popup.set_item_accelerator(_character_menu_popup.get_item_index(3), KEY_TAB | KEY_MASK_CTRL | KEY_MASK_SHIFT)
+	var picon: Variant = _button_icon_sized("PrevTab", maxi(24, _menu_font_size))
+	if picon != null:
+		_character_menu_popup.set_item_icon(_character_menu_popup.get_item_index(3), picon)
 
 
 func _on_character_menu_pressed(item_id: int) -> void:
@@ -9261,47 +9452,99 @@ func _build_master_magic_menu(bar: HBoxContainer) -> void:
 	_master_menu_button.text = "超魔法"
 	_menu_button_style(_master_menu_button)
 	bar.add_child(_master_menu_button)
+	_menu_buttons.append(_master_menu_button)
 	var popup := _master_menu_button.get_popup()
-	popup.add_theme_font_size_override("font_size", 18)
-	var items := PhiaFeatures.master_magic_items()
-	for i in items.size():
-		popup.add_item(String((items[i] as Array)[0]), i)
-	popup.id_pressed.connect(func(id: int) -> void:
-		var all := PhiaFeatures.master_magic_items()
-		if id >= 0 and id < all.size():
-			_run_master_steps((all[id] as Array)[1], 0, "", ""))
+	popup.add_theme_font_size_override("font_size", _menu_font_size)
+	_menu_popups.append(popup)
+	_master_items.clear()
+	_master_next_id = 1000
+	var xml := _load_config_text("MasterMagicMenu.xml", "")
+	var parsed := PhiMasterMagic.parse(xml if xml != "" else PhiMasterMagic.DEFAULT_XML)
+	var cat_icons := {"移動魔法": "MMMove", "世界停止魔法": "MMWorldStop",
+		"創造魔法": "MMCreate", "操作魔法": "MMOperate", "通常魔法": "MMNormal"}
+	for menu_v in (parsed.get("menus", []) as Array):
+		var menu: Dictionary = menu_v
+		var sub := PopupMenu.new()
+		sub.name = "MasterCat" + str(_master_next_id)
+		sub.add_theme_font_size_override("font_size", _menu_font_size)
+		_menu_popups.append(sub)
+		for item_v in (menu.get("items", []) as Array):
+			var item: Dictionary = item_v
+			if bool(item.get("separator", false)):
+				sub.add_separator()
+				continue
+			_master_items[_master_next_id] = item
+			sub.add_item(String(item.get("caption", "")), _master_next_id)
+			sub.set_item_tooltip(sub.get_item_index(_master_next_id), String(item.get("hint", "")))
+			_master_next_id += 1
+		sub.id_pressed.connect(_on_master_magic_id)
+		popup.add_child(sub)
+		popup.add_submenu_item(String(menu.get("caption", "")), sub.name)
+		var sidx := popup.item_count - 1
+		popup.set_item_tooltip(sidx, String(menu.get("hint", "")))
+		var icon: Variant = _button_icon_sized(String(cat_icons.get(String(menu.get("caption", "")), "MasterMagic")), maxi(24, _menu_font_size))
+		if icon != null:
+			popup.set_item_icon(sidx, icon)
+			popup.set_item_icon_max_width(sidx, maxi(24, _menu_font_size))
 	_update_master_magic_visibility()
 
 
+func _on_master_magic_id(id: int) -> void:
+	var item: Dictionary = _master_items.get(id, {})
+	if item.is_empty():
+		return
+	var converted: Array = []
+	for step_v in (item.get("steps", []) as Array):
+		var step: Dictionary = step_v
+		var kind := String(step.get("kind", ""))
+		var mapped: String = {"send": "send", "int_dialog": "int", "string_dialog": "string", "ok_dialog": "ok"}.get(kind, kind)
+		converted.append([mapped, String(step.get("text", ""))])
+	_run_master_steps(converted, 0, "", "")
+
+
+func _ui_size() -> int:
+	# NeoPHI: ui_size = 6 * zoom - 2, zoom = integer chip zoom.
+	# The 3D board scales continuously, so use the equivalent
+	# continuous zoom of the map area instead of flooring to 1
+	# (which shrank the pallet/area bar at 1280 wide).
+	var area := _map_area_rect()
+	var dims := Vector2(maxi(_map_w, 11), maxi(_map_h, 11))
+	var zoom_f := minf(area.size.x / (dims.x * 32.0),
+		area.size.y / (dims.y * 32.0 + 16.0))
+	return clampi(int(round(6.0 * zoom_f - 2.0)), 6, 46)
+
+
 func _build_neophi_menu_bar() -> void:
-	# NeoPHI chrome: menu row, then tab row. Together they keep
-	# the 68px height the Log/Chat placement already accounts for.
-	var bar := PanelContainer.new()
-	bar.position = Vector2.ZERO
-	bar.size = Vector2(1280, 94)
+	_menu_bar_panel = PanelContainer.new()
+	var bar := _menu_bar_panel
 	bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	var bg := UiStyle.window_plate_stylebox()
-	bg.content_margin_left = 8
-	bg.content_margin_right = 8
-	bg.content_margin_top = 2
-	bg.content_margin_bottom = 2
-	bar.add_theme_stylebox_override("panel", bg)
+	bar.offset_left = 6
+	bar.offset_right = -6
+	bar.offset_top = 6
+	bar.offset_bottom = 6
+	bar.add_theme_stylebox_override("panel", UiStyle.metal_panel())
+	bar.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ui_layer.add_child(bar)
 	var rows := VBoxContainer.new()
 	rows.add_theme_constant_override("separation", 2)
 	bar.add_child(rows)
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 2)
+	row.add_theme_constant_override("separation", _menu_font_size)
 	rows.add_child(row)
-	var defs := _action_defs()
+	_menu_buttons.clear()
+	_menu_popups.clear()
+	_menu_actions.clear()
+	_menu_check_items.clear()
 	for menu_v in _menu_defs():
 		var menu: Array = menu_v
 		var mb := MenuButton.new()
 		mb.text = String(menu[0])
 		_menu_button_style(mb)
 		row.add_child(mb)
+		_menu_buttons.append(mb)
 		var popup := mb.get_popup()
-		popup.add_theme_font_size_override("font_size", 18)
+		popup.add_theme_font_size_override("font_size", _menu_font_size)
+		_menu_popups.append(popup)
 		popup.about_to_popup.connect(_refresh_menu_checks)
 		for item_v in menu[1]:
 			var item := String(item_v)
@@ -9310,7 +9553,7 @@ func _build_neophi_menu_bar() -> void:
 				continue
 			var id := _menu_actions.size()
 			_menu_actions.append(item)
-			var caption := String((defs[item] as Array)[0])
+			var caption := _action_caption(item)
 			if OS.has_feature("macos"):
 				caption = caption.replace("Alt", "Option")
 			if item == "M21x15" or item == "M11x11":
@@ -9323,12 +9566,17 @@ func _build_neophi_menu_bar() -> void:
 					_camera_fix_menu_items.append([popup, popup.get_item_index(id)])
 			else:
 				popup.add_item(caption, id)
-			var menu_icon: Variant = _button_icon_sized(item, 24)
+			var idx := popup.get_item_index(id)
+			popup.set_item_metadata(idx, item)
+			popup.set_item_tooltip(idx, _action_hint(item))
+			popup.set_item_disabled(idx, not PhiActions.enabled_when(item, _online))
+			var menu_icon: Variant = _button_icon_sized(item, maxi(24, _menu_font_size))
 			if menu_icon != null:
-				popup.set_item_icon(popup.get_item_index(id), menu_icon)
+				popup.set_item_icon(idx, menu_icon)
+				popup.set_item_icon_max_width(idx, maxi(24, _menu_font_size))
 			var accel := _accelerator_for(item)
 			if accel != 0:
-				popup.set_item_accelerator(popup.get_item_index(id), accel)
+				popup.set_item_accelerator(idx, accel)
 		popup.id_pressed.connect(func(id: int) -> void:
 			_do_action(String(_menu_actions[id]))
 			_refresh_menu_checks())
@@ -9340,41 +9588,61 @@ func _build_neophi_menu_bar() -> void:
 	rows.add_child(_tab_bar)
 	var area_band := PanelContainer.new()
 	var area_bg := StyleBoxFlat.new()
-	area_bg.bg_color = Color(0.72, 0.76, 0.82)
-	area_bg.content_margin_left = 8
-	area_bg.content_margin_top = 1
-	area_bg.content_margin_bottom = 1
+	area_bg.bg_color = Color(0.82, 0.84, 0.88)
+	area_bg.content_margin_left = 6
+	area_bg.content_margin_right = 6
+	area_bg.content_margin_top = 0
+	area_bg.content_margin_bottom = 0
 	area_band.add_theme_stylebox_override("panel", area_bg)
 	rows.add_child(area_band)
 	_area_bar_label = Label.new()
-	_area_bar_label.text = "未接続"
-	_area_bar_label.add_theme_font_size_override("font_size", 14)
+	_area_bar_label.text = ""
+	_area_bar_label.add_theme_font_size_override("font_size", _ui_size())
 	_area_bar_label.add_theme_color_override("font_color", Color(0.08, 0.1, 0.16))
 	area_band.add_child(_area_bar_label)
+	bar.resized.connect(_layout_neophi_chrome)
 	_refresh_menu_checks()
+	_refresh_menu_states()
+
+
+func _refresh_menu_states() -> void:
+	for popup_v in _menu_popups:
+		var popup := popup_v as PopupMenu
+		if popup == null:
+			continue
+		for i in popup.item_count:
+			var meta: Variant = popup.get_item_metadata(i)
+			if meta is String and String(meta) != "":
+				popup.set_item_disabled(i, not PhiActions.enabled_when(String(meta), _online))
+
+
+func _apply_chrome_size() -> void:
+	_tab_font_size = _menu_font_size
+	for btn_v in _menu_buttons:
+		var btn := btn_v as Button
+		if btn != null:
+			btn.add_theme_font_size_override("font_size", _menu_font_size)
+	for popup_v in _menu_popups:
+		var popup := popup_v as PopupMenu
+		if popup == null:
+			continue
+		popup.add_theme_font_size_override("font_size", _menu_font_size)
+		for i in popup.item_count:
+			var meta: Variant = popup.get_item_metadata(i)
+			if meta is String and String(meta) != "":
+				var icon: Variant = _button_icon_sized(String(meta), maxi(24, _menu_font_size))
+				if icon != null:
+					popup.set_item_icon(i, icon)
+					popup.set_item_icon_max_width(i, maxi(24, _menu_font_size))
+	if _area_bar_label != null:
+		_area_bar_label.add_theme_font_size_override("font_size", _ui_size())
+	_refresh_tab_bar()
+	_refresh_toolbar()
+	_layout_neophi_chrome()
+
 
 func _accelerator_for(action: String) -> int:
-	# Alt combinations only (NeoPHI rule: plain/Shift accelerators
-	# misfire during IME composition on macOS).
-	var table := {
-		"ForceCloseAll": KEY_PAUSE | KEY_MASK_ALT,
-		"WizardEye": KEY_W | KEY_MASK_ALT, "PartyEye": KEY_P | KEY_MASK_ALT,
-		"EagleEye": KEY_E | KEY_MASK_ALT, "Identify": KEY_I | KEY_MASK_ALT,
-		"Search": KEY_S | KEY_MASK_ALT, "WizardLock": KEY_L | KEY_MASK_ALT,
-		"Unlock": KEY_U | KEY_MASK_ALT, "Detect": KEY_D | KEY_MASK_ALT,
-		"Create": KEY_C | KEY_MASK_ALT, "Analyze": KEY_A | KEY_MASK_ALT,
-		"Forget": KEY_F | KEY_MASK_ALT, "Call": KEY_B | KEY_MASK_ALT,
-		"Return": KEY_R | KEY_MASK_ALT,
-		"WizardLight": KEY_W | KEY_MASK_ALT | KEY_MASK_SHIFT,
-		"EagleEyeText": KEY_E | KEY_MASK_ALT | KEY_MASK_SHIFT,
-		"List": KEY_L | KEY_MASK_ALT | KEY_MASK_SHIFT,
-		"Destroy": KEY_D | KEY_MASK_ALT | KEY_MASK_SHIFT,
-		"ChargeSpell": KEY_C | KEY_MASK_ALT | KEY_MASK_SHIFT,
-		"Appear": KEY_A | KEY_MASK_ALT | KEY_MASK_SHIFT,
-		"Disappear": KEY_U | KEY_MASK_ALT | KEY_MASK_SHIFT,
-	}
-	return int(table.get(action, 0))
-
+	return int(PhiActions.ACCELERATORS.get(action, 0))
 
 
 func _skin_direction_texture() -> Variant:
@@ -9420,7 +9688,7 @@ func _skin_buttons_dirs() -> Array:
 	return dirs
 
 
-func _skin_button_icon(action: String) -> Variant:
+func _skin_button_icon(action: String, allow_noimage: bool = true) -> Variant:
 	for dir_v in _skin_buttons_dirs():
 		var dir := String(dir_v)
 		var file_name := ""
@@ -9435,11 +9703,12 @@ func _skin_button_icon(action: String) -> Variant:
 				if parts.size() == 2 and parts[0].strip_edges() == action:
 					file_name = parts[1].strip_edges()
 		var candidates: Array = []
-		if file_name != "" and not file_name.to_lower().begins_with("lanu_"):
+		if file_name != "":
 			candidates.append(file_name)
 		candidates.append(action + ".bmp")
 		candidates.append(action + ".png")
-		candidates.append("NoImage.bmp")
+		if allow_noimage:
+			candidates.append("NoImage.bmp")
 		for cand_v in candidates:
 			var path := _child_file_ci(dir, String(cand_v))
 			if path == "":
@@ -9452,18 +9721,24 @@ func _skin_button_icon(action: String) -> Variant:
 			return ImageTexture.create_from_image(img)
 	return null
 
+
+func _fallback_action_icon(action: String) -> Variant:
+	var res := "res://assets/icons/" + action + ".png"
+	if ResourceLoader.exists(res):
+		return load(res)
+	return null
+
+
 func _button_icon(action: String) -> Variant:
-	# Skin icon first (NeoPHI-identical), else PHIA's own generated
-	# icon with the same order and meaning (tools/make_icons.py).
 	if _button_icon_cache.has(action):
 		return _button_icon_cache[action]
 	var tex: Variant = null
 	if not _no_graphics:
-		tex = _skin_button_icon(action)
+		tex = _skin_button_icon(action, false)
 	if tex == null:
-		var res := "res://assets/icons/" + action + ".png"
-		if ResourceLoader.exists(res):
-			tex = load(res)
+		tex = _fallback_action_icon(action)
+	if tex == null and not _no_graphics:
+		tex = _skin_button_icon(action, true)
 	_button_icon_cache[action] = tex
 	return tex
 
@@ -9498,17 +9773,19 @@ func _refresh_toolbar_icons() -> void:
 
 
 func _toolbar_groups_def() -> Array:
-	# NeoPHI TOOLBAR order, minus 7x7/turn/solid (2D-only here).
-	return [
-		["Open", "Close"],
-		["Equip", "Unequip", "Read", "Write", "Erase", "Get", "Put", "Use"],
-		["Spells", "Hit", "Check", "NewPrivWindow", "Loud"],
-		["Cast", "M21x15", "M11x11"],
-		["SSMap"],
-		["PlayBGM", "LogAutoSave", "LayoutToAllTabs"],
-		["Level", "SetCG", "SendMail", "ReadMail", "DelMail", "ActionSay",
-			"FakeAction", "DetectList", "AnalyzeList"],
-	]
+	var groups: Array = []
+	var cur: Array = []
+	for item_v in PhiActions.TOOLBAR:
+		var item := String(item_v)
+		if item == "-":
+			if not cur.is_empty():
+				groups.append(cur)
+				cur = []
+		else:
+			cur.append(item)
+	if not cur.is_empty():
+		groups.append(cur)
+	return groups
 
 
 func _short_caption(caption: String) -> String:
@@ -9538,10 +9815,51 @@ func _toolbar_caption(action: String, caption: String) -> String:
 	return String(table.get(action, _short_caption(caption)))
 
 
+func _toolbar_button_px() -> int:
+	# NeoPHI: no icon-size setting -> ui_size + 20 square;
+	# with a setting, the icon is that many px and the button
+	# adds the stylebox margins (2px each side here).
+	if _palette_icon_size > 0:
+		return _palette_icon_size + 4
+	return _ui_size() + 20
+
+
+func _pallet_button_style(state: String) -> StyleBoxFlat:
+	# NeoPHI pallet buttons are plain dark translucent plates
+	# (default theme), not the silver metal plate used in
+	# dialogs.  White/silver buttons were a PHIA divergence.
+	var sb := StyleBoxFlat.new()
+	match state:
+		"hover":
+			sb.bg_color = Color(0.22, 0.22, 0.24, 0.72)
+		"pressed":
+			sb.bg_color = Color(0.10, 0.16, 0.34, 0.85)
+		"disabled":
+			sb.bg_color = Color(0.10, 0.10, 0.11, 0.40)
+		_:
+			sb.bg_color = Color(0.13, 0.13, 0.14, 0.58)
+	sb.set_corner_radius_all(6)
+	sb.set_border_width_all(1)
+	sb.border_color = Color(1, 1, 1, 0.14)
+	sb.content_margin_left = 2
+	sb.content_margin_right = 2
+	sb.content_margin_top = 2
+	sb.content_margin_bottom = 2
+	return sb
+
+
+func _apply_pallet_button(btn: Button) -> void:
+	for state_name in ["normal", "hover", "pressed", "disabled", "focus"]:
+		btn.add_theme_stylebox_override(state_name, _pallet_button_style(state_name))
+	btn.add_theme_color_override("font_color", Color(0.92, 0.92, 0.92))
+	btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+	btn.add_theme_color_override("font_disabled_color", Color(0.55, 0.55, 0.55, 0.7))
+	btn.add_theme_color_override("font_focus_color", Color.WHITE)
+
+
 func _build_toolbar() -> void:
 	_toolbar_panel = PanelContainer.new()
-	_toolbar_panel.position = Vector2(964, 360)
-	_toolbar_panel.size = Vector2(300, 250)
 	var bg := UiStyle.window_plate_stylebox()
 	bg.bg_color.a = 0.62
 	bg.content_margin_left = 8
@@ -9556,58 +9874,83 @@ func _build_toolbar() -> void:
 	_toolbar_rows.add_theme_constant_override("separation", 2)
 	_toolbar_rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_toolbar_panel.add_child(_toolbar_rows)
-	var title := Label.new()
-	title.text = "Command Pallet"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title.add_theme_color_override("font_color", Color(0.85, 0.85, 0.85))
-	title.add_theme_font_size_override("font_size", 18)
-	_toolbar_rows.add_child(title)
-	var defs := _action_defs()
-	var grid := GridContainer.new()
-	grid.columns = _toolbar_cols if _toolbar_cols > 0 else 7
-	grid.add_theme_constant_override("h_separation", 2)
-	grid.add_theme_constant_override("v_separation", 2)
-	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_toolbar_panel.set_meta("grid", grid)
-	_toolbar_rows.add_child(grid)
-	for group_v in _toolbar_groups_def():
+	_toolbar_title = Label.new()
+	_toolbar_title.text = "Command Pallet"
+	_toolbar_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toolbar_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toolbar_title.add_theme_color_override("font_color", Color(0.85, 0.85, 0.85))
+	_toolbar_title.add_theme_font_size_override("font_size", _ui_size())
+	_toolbar_rows.add_child(_toolbar_title)
+	_refresh_toolbar()
+	_toolbar_panel.gui_input.connect(_on_toolbar_input)
+	_toolbar_panel.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+			_toolbar_panel.move_to_front()
+			_toolbar_moved = true)
+
+
+func _refresh_toolbar() -> void:
+	if _toolbar_rows == null:
+		return
+	for child in _toolbar_rows.get_children():
+		if child != _toolbar_title:
+			_toolbar_rows.remove_child(child)
+			child.queue_free()
+	_toolbar_buttons.clear()
+	var px := _toolbar_button_px()
+	if _toolbar_title != null:
+		_toolbar_title.add_theme_font_size_override("font_size", _ui_size())
+	var groups := _toolbar_groups_def()
+	if _toolbar_cols > 0:
+		var flat: Array = []
+		for group_v in groups:
+			flat.append_array(group_v)
+		groups = []
+		var i := 0
+		while i < flat.size():
+			groups.append(flat.slice(i, mini(i + _toolbar_cols, flat.size())))
+			i += _toolbar_cols
+	for group_v in groups:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 2)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_toolbar_rows.add_child(row)
 		for action_v in group_v:
 			var action := String(action_v)
 			var btn := Button.new()
-			UiStyle.apply_metal_button(btn)
-			var icon: Variant = _button_icon(action)
+			_apply_pallet_button(btn)
+			var icon: Variant = _button_icon_sized(action, maxi(px - 4, 16))
 			if icon != null:
 				btn.icon = icon
 				btn.expand_icon = true
 				btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 			else:
-				btn.text = _toolbar_caption(action, String((defs[action] as Array)[0]))
-			btn.tooltip_text = String((defs[action] as Array)[0])
+				btn.text = _toolbar_caption(action, _action_caption(action))
+			btn.tooltip_text = _action_hint(action)
 			btn.focus_mode = Control.FOCUS_NONE
-			btn.custom_minimum_size = Vector2(_palette_icon_size, _palette_icon_size)
+			btn.custom_minimum_size = Vector2(px, px if icon != null else _ui_size() + 12)
 			btn.clip_text = true
-			btn.add_theme_font_size_override("font_size", 13)
-			if action in ["Loud", "PlayBGM", "LogAutoSave"]:
-				btn.toggle_mode = true
+			btn.add_theme_font_size_override("font_size", _ui_size())
+			btn.toggle_mode = action in ["Loud", "PlayBGM", "LogAutoSave"]
+			btn.disabled = not PhiActions.enabled_when(action, _online)
 			btn.set_meta("action", action)
 			btn.pressed.connect(_do_action.bind(action))
-			grid.add_child(btn)
+			row.add_child(btn)
 			_toolbar_buttons.append(btn)
-	_toolbar_panel.gui_input.connect(_on_toolbar_input)
 	_refresh_toolbar_states()
+	if _toolbar_panel != null:
+		_toolbar_panel.reset_size()
 
 
 func _refresh_toolbar_states() -> void:
 	for btn_v in _toolbar_buttons:
 		var btn := btn_v as Button
-		match String(btn.get_meta("action")):
-			"Loud":
-				btn.button_pressed = _loud
-			"PlayBGM":
-				btn.button_pressed = _bgm_enabled
-			"LogAutoSave":
-				btn.button_pressed = _log_autosave
+		var action := String(btn.get_meta("action"))
+		btn.disabled = not PhiActions.enabled_when(action, _online)
+		match action:
+			"Loud": btn.button_pressed = _loud
+			"PlayBGM": btn.button_pressed = _bgm_enabled
+			"LogAutoSave": btn.button_pressed = _log_autosave
 
 
 func _on_toolbar_input(event: InputEvent) -> void:
@@ -9733,13 +10076,15 @@ func _confirm(text: String, fn: Callable) -> void:
 
 
 func _do_action(action: String) -> void:
-	var defs := _action_defs()
-	if not defs.has(action):
+	if not PhiActions.ACTIONS.has(action):
 		return
-	var def: Array = defs[action]
-	var kind := String(def[1])
+	var def: Dictionary = PhiActions.ACTIONS[action]
+	var kind := String(def.get("kind", ""))
 	match kind:
 		"send":
+			if action == "M21x15" or action == "M11x11":
+				_set_view_size(315 if action == "M21x15" else 121)
+				return
 			if action.begins_with("Cast") and action != "Cast":
 				_suppress_lists = 1
 			if action in ["WizardEye", "PartyEye", "EagleEye", "Identify",
@@ -9749,204 +10094,199 @@ func _do_action(action: String) -> void:
 				_suppress_lists = 1
 			if action == "Call":
 				_confirm("現在の位置を call します。\nReturn や死んでしまって再接続するときはこの位置になります。\nよろしいですか？",
-					func() -> void: _send_command(String(def[2])))
+					func() -> void: _send_command(String(def["send"])))
 			elif action == "Return":
 				_confirm("call 位置に帰還します。\n持っているアイテムを失う可能性があります。\nよろしいですか？",
-					func() -> void: _send_command(String(def[2])))
+					func() -> void: _send_command(String(def["send"])))
 			else:
-				_send_command(String(def[2]))
+				_send_command(String(def["send"]))
 		"ask":
-			var template := String(def[2])
-			_ask(String(def[0]), String(def[3]), func(a: String, _b: String) -> void:
+			var template := String(def["template"])
+			_ask(String(def.get("title", _action_caption(action))), String(def.get("label", "")), func(a: String, _b: String) -> void:
 				_suppress_lists = 1
 				_send_command(template % a))
 		"ask2":
-			var template2 := String(def[2])
-			_ask(String(def[0]), String(def[3]), func(a: String, b: String) -> void:
-				_send_command(template2 % [a, b]), String(def[4]))
+			var template2 := String(def["template"])
+			_ask(String(def.get("title", _action_caption(action))), String(def.get("label", "")), func(a: String, b: String) -> void:
+				_send_command(template2 % [a, b]), String(def.get("label2", "")))
 		"connect":
-			var tab := _ensure_tab()
-			var net: PhiNet = tab.get("net")
-			_show_connect_dialog(int(tab["id"]) if net == null or not net.is_open() else -1)
+			_open_action()
 		"disconnect":
 			_disconnect_active()
-		"force":
+		"force-disconnect":
 			_force_disconnect_active()
-		"connect_all":
+		"connect-all":
 			_connect_all_tabs()
-		"disconnect_all":
+		"disconnect-all":
 			_disconnect_all_tabs(false)
-		"force_all":
+		"force-disconnect-all":
 			_disconnect_all_tabs(true)
-		"reload_config":
+		"reload-config":
 			_choose_config_load()
-		"save_config":
-			_choose_config_save()
-		"load_character":
-			_choose_character_load(false)
-		"save_character":
-			_choose_character_save()
-		"graphics_dir":
-			_choose_graphics_dir()
-		"reset_config":
+		"reset-config":
 			_confirm("初期設定に戻しますか？", func() -> void:
 				DirAccess.remove_absolute(_global_path(_config_file_path))
-				_log("初期設定に戻しました（再起動で反映）"))
-		"clear_cache":
+				_log_message("system", "初期設定に戻しました（再起動で反映）"))
+		"clear-cache":
 			_reload_graphics()
 		"exit":
+			_flush_log_autosave()
 			get_tree().quit()
-		"priv":
+		"priv-window":
 			_show_priv_window()
-		"loud":
+		"loud-toggle":
 			_set_loud(not _loud)
-		"talk_add":
+		"talk-add":
 			_ask("追加発言", "発言の前に追加する言葉（空で解除）",
 				func(a: String, _b: String) -> void:
-					_talk_add = a
-					_log("追加発言: " + (a if a != "" else "（なし）")))
-		"shortcut":
+					_talk_add = a)
+		"shortcut-config":
 			_show_shortcut_config()
-		"unew":
+		"unew-panel":
 			_show_unew()
-		"sound_test":
+		"sound-test":
 			_show_sound_test_window()
-		"chara_viewer":
+		"chara-viewer":
 			_show_chara_viewer()
-		"chip_viewer":
+		"chip-viewer":
 			_show_chip_viewer()
-		"map_size_setting":
+		"map-size-dialog":
 			_show_map_size_setting()
-		"display_size_setting":
+		"display-size-dialog":
 			_show_display_size_setting()
-		"detect_list":
+		"detect-list":
 			_show_appraisal("item")
-		"analyze_list":
+		"analyze-list":
 			_show_appraisal("magic")
-		"say_all":
+		"say-all-tabs":
 			_ask("全タブ発言", "すべてのタブに送る発言",
 				func(a: String, _b: String) -> void:
 					for tab_v in _tabs:
 						var net: PhiNet = (tab_v as Dictionary)["net"]
 						if net != null and net.is_open():
-							net.send_line(a)
-					_log("> [全タブ] " + a))
-		"log_autosave":
+							net.send_line(a))
+		"autosave-toggle":
 			_log_autosave = not _log_autosave
-			_log("ログ自動保存: " + ("ON" if _log_autosave else "OFF"))
+			if not _log_autosave:
+				_flush_log_autosave()
 			_refresh_toolbar_states()
 			_save_config()
-		"log_save":
-			_save_log()
-		"log_dir":
+		"log-save":
+			_save_log_format(_log_html)
+		"log-save-dir":
 			_choose_log_dir()
-		"log_html":
+		"log-html-toggle":
 			_log_html = not _log_html
-			_log("ログ保存形式: " + ("HTML" if _log_html else "テキスト"))
 			_save_config()
-		"log_filter":
+		"delete-filter-toggle":
 			_log_filter_on = not _log_filter_on
-			_log("削除フィルタ: " + ("ON" if _log_filter_on else "OFF"))
 			_save_config()
-		"image_list":
+		"image-window":
 			_show_image_list()
-		"map315":
-			if _view_size != 315:
-				_cycle_view_size()
-		"map121":
-			if _view_size != 121:
-				_cycle_view_size()
 		"screenshot":
 			_save_screenshot()
-		"scroll_stop":
+		"scroll-toggle":
 			_log_scroll = not _log_scroll
-			_log_label.scroll_following = _log_scroll
-			_log("ログスクロール停止: " + ("ON" if not _log_scroll else "OFF"))
 			_save_config()
-		"automap":
+		"automap-toggle":
 			_automap_enabled = not _automap_enabled
-			_automap_panel.visible = _automap_enabled
+			_layout_neophi_chrome()
 			_save_config()
-		"automap_size":
-			_ask("オートマッピングのサイズ", "縮小マップの一辺 px (128〜512)",
-				func(a: String, _b: String) -> void:
-					var px := clampi(int(a), 128, 512)
-					_automap_rect.custom_minimum_size = Vector2(px, px)
-					_config["automap_size"] = px)
-		"automap_list":
+		"automap-size-dialog":
+			_show_automap_size_dialog()
+		"automap-list":
 			_show_automap_list()
-		"disp_magic":
+		"disp-magic-toggle":
 			_disp_magic_enabled = not _disp_magic_enabled
 			if _online and _net != null:
 				_net.send_line("#ex-switch ex-disp-magic=" + ("true" if _disp_magic_enabled else "false"))
 			_save_config()
-		"layout_all":
+		"layout-to-all-tabs":
 			_log_rect_cfg = Rect2(_log_panel.position, _log_panel.size)
 			_chat_rect_cfg = Rect2(_chat_panel.position, _chat_panel.size)
 			_save_config()
-			_log("窓配置を全タブにそろえました")
-		"log_image":
+		"image-toggle":
 			_log_image_enabled = not _log_image_enabled
 			_save_config()
-		"bgm":
+		"bgm-toggle":
 			_bgm_enabled = not _bgm_enabled
 			_refresh_bgm()
 			_refresh_toolbar_states()
 			_save_config()
-		"se":
+		"se-toggle":
 			_se_enabled = not _se_enabled
+			if _sound_engine != null:
+				_sound_engine.se_enabled = _se_enabled
 			_save_config()
-		"master_always":
+		"master-magic-toggle":
 			_master_always = not _master_always
-			_log("超魔法メニューを常に出す: " + ("ON" if _master_always else "OFF"))
 			_update_master_magic_visibility()
 			_save_config()
-		"master_magic":
-			_show_master_magic()
-		"paths":
-			_show_paths_panel()
-		"neophi_settings":
-			_choose_neophi_settings()
-		"config_folder":
+		"open-config-folder":
 			OS.shell_open(_global_path(_config_file_path).get_base_dir())
-			_log("設定フォルダ: " + _global_path(_config_file_path).get_base_dir())
-		"update":
+		"update-check":
 			_check_update(true)
 		"about":
 			_show_about()
-		"camera_reset":
+		"camera-reset":
 			_reset_camera()
-		"camera_fix":
+		"camera-fix":
 			_set_camera_fixed(not _camera_fixed)
-		"roof":
+		"roof-toggle":
 			_cycle_roof()
-		"shadow":
+		"shadow-toggle":
 			_toggle_shadow()
-		"fast":
+		"fast-cycle":
 			_cycle_fast()
-		"tod":
-			_tod_enabled = not _tod_enabled
-			_log("時間帯色調: " + ("ON" if _tod_enabled else "OFF"))
-			_save_config()
-		"palette":
-			_show_palette()
+	_refresh_menu_checks()
+	_refresh_menu_states()
 
 
-func _all_palette_actions() -> Array:
-	var out: Array = []
-	var defs := _action_defs()
-	for action in defs:
-		out.append([String((defs[action] as Array)[0]), action])
-	out.sort_custom(func(a: Array, b: Array) -> bool: return String(a[0]) < String(b[0]))
-	return out
+func _set_view_size(wanted: int) -> void:
+	if wanted == _view_size and _online:
+		# Still re-request once, as NeoPHI sends the size line.
+		if _net != null:
+			_net.send_line("#ex-map style=solid")
+			_net.send_line("#ex-map size=%d" % wanted)
+		return
+	_view_size = wanted
+	_camera_focus_valid = false
+	if _online and _net != null:
+		_net.desired_map_size = _view_size
+		_upgrade_requested = _view_size == 315
+		_newmap_fell_back = false
+		_bigmap_attempts = 1
+		_bigmap_pending_since = Time.get_ticks_msec() - 800 + 1500
+		_net.send_line("#ex-map style=solid")
+		_net.send_line("#ex-map size=%d" % _view_size)
+	_save_config()
+
+
+func _tab_can_reconnect(tab: Dictionary) -> bool:
+	var net: PhiNet = tab.get("net")
+	if net != null and net.is_open():
+		return false
+	return String(tab.get("host", "")) != "" and int(tab.get("port", 0)) > 0 and String(tab.get("char_id", "")) != ""
+
+
+func _open_action() -> void:
+	# NeoPHI File/Open: reconnect directly when the active tab
+	# can; only otherwise show the connect dialog.
+	var tab := _ensure_tab()
+	if _tab_can_reconnect(tab):
+		_host_edit.text = String(tab["host"])
+		_port_edit.text = str(int(tab["port"]))
+		_id_edit.text = String(tab["char_id"])
+		_connect_target_tab_id = int(tab["id"])
+		_on_connect_pressed()
+	else:
+		_show_connect_dialog(int(tab["id"]))
 
 
 func _force_disconnect_active() -> void:
 	if _net != null and _net.is_open():
 		_net.disconnect_force()
-		_online = false
-		_log("強制切断しました")
-		_update_status()
+		_on_net_closed(true)
 
 
 func _connect_all_tabs() -> void:
@@ -9956,8 +10296,7 @@ func _connect_all_tabs() -> void:
 		if (net == null or not net.is_open()) and String(tab.get("host", "")) != "":
 			_switch_tab(i)
 			_on_connect_pressed()
-	_log("全キャラ接続を試みました")
-
+	
 
 func _disconnect_all_tabs(force: bool) -> void:
 	for tab_v in _tabs:
@@ -9968,7 +10307,8 @@ func _disconnect_all_tabs(force: bool) -> void:
 			else:
 				net.disconnect_graceful()
 	_online = false
-	_log("全キャラを切断しました")
+	_connecting = false
+	_refresh_connection_chrome()
 	_update_status()
 
 
@@ -9982,7 +10322,6 @@ func _set_loud(on: bool) -> void:
 	_chat_edit.add_theme_color_override("caret_color", Color.BLACK if on else Color.WHITE)
 	_chat_edit.add_theme_color_override("font_placeholder_color",
 		Color(0.25, 0.25, 0.25) if on else Color(0.75, 0.75, 0.75))
-	_log("大声: " + ("ON" if on else "OFF"))
 	_refresh_toolbar_states()
 
 
@@ -10044,116 +10383,109 @@ func _show_shortcut_config() -> void:
 
 # ------------------------------------------------------------ chat / log
 func _strip_phi_tags(text: String) -> String:
-	var re := RegEx.new()
-	re.compile("/\\*[^*]*\\*/")
-	return re.sub(text, "", true)
+	return PhiTags.plain_text(text)
 
 
 func _log_bbcode(text: String) -> String:
-	# Escape, then apply PHI tags (color/size/style/font/br) with an
-	# open-tag stack so a stray /*.*/ never leaks literal closers,
-	# and linkify URLs in NeoPHI's link colour.
-	var out := ""
-	var stack: Array = []
-	var re := RegEx.new()
-	re.compile("/\\*([^*]*)\\*/")
-	var pos := 0
-	for m in re.search_all(text):
-		out += _bb_escape(text.substr(pos, m.get_start() - pos))
-		var tag := m.get_string(1)
-		if tag == "." or tag == "":
-			while not stack.is_empty():
-				out += "[/" + String(stack.pop_back()) + "]"
-		elif tag.begins_with("color="):
-			out += "[color=" + tag.trim_prefix("color=") + "]"
-			stack.append("color")
-		elif tag == "size=large":
-			out += "[font_size=24]"
-			stack.append("font_size")
-		elif tag == "size=small":
-			out += "[font_size=12]"
-			stack.append("font_size")
-		elif tag == "style=bold":
-			out += "[b]"
-			stack.append("b")
-		elif tag == "style=italic":
-			out += "[i]"
-			stack.append("i")
-		elif tag == "style=strike":
-			out += "[s]"
-			stack.append("s")
-		elif tag == "style=under":
-			out += "[u]"
-			stack.append("u")
-		elif tag == "br":
-			out += "\n"
-		pos = m.get_end()
-	out += _bb_escape(text.substr(pos))
-	while not stack.is_empty():
-		out += "[/" + String(stack.pop_back()) + "]"
+	var fs := _log_label.get_theme_font_size("normal_font_size") if _log_label != null else 16
+	if fs <= 0:
+		fs = 16
+	var out := PhiTags.to_bbcode(PhiTags.tagged_text(text), fs, _log_tag_colors)
 	var url_re := RegEx.new()
 	url_re.compile("(https?://[^\\s<>\"']+)")
-	out = url_re.sub(out, "[url=$1][color=#5599ff][u]$1[/u][/color][/url]", true)
-	return out
+	return url_re.sub(out, "[url=$1][color=#5599ff][u]$1[/u][/color][/url]", true)
 
 
 func _bb_escape(text: String) -> String:
-	return text.replace("[", "[lb]").replace("]", "[rb]")
+	return text.replace("[", "\u0001").replace("]", "[rb]").replace("\u0001", "[lb]")
+
+func _load_config_text(file_name: String, fallback: String = "") -> String:
+	var candidates: Array = []
+	for root_v in _asset_bases():
+		var root := String(root_v)
+		candidates.append(root.path_join("Config").path_join(file_name))
+		candidates.append(root.path_join(file_name))
+	candidates.append(_app_dir().path_join("Config").path_join(file_name))
+	candidates.append("user://Config/" + file_name)
+	candidates.append("user://" + file_name)
+	for path_v in candidates:
+		var path := String(path_v)
+		var global := _global_path(path)
+		if FileAccess.file_exists(global):
+			return SkinFiles.decode_text_file(FileAccess.get_file_as_bytes(global))
+	return fallback
+
 
 func _load_log_filter() -> void:
+	_load_log_css()
+	var text := _load_config_text("LogDeleteRegexp.ini", "")
+	if text.is_empty():
+		_log_filter_obj = PhiLogFilter.default_filter()
+	else:
+		_log_filter_obj = PhiLogFilter.new()
+		_log_filter_obj.load_text(text)
 	_log_filter_res.clear()
-	var patterns: Array = []
-	var path := "user://LogDeleteRegexp.ini"
-	if FileAccess.file_exists(path):
-		patterns = PhiaFeatures.log_filter_patterns(
-			FileAccess.get_file_as_string(path))
-	if patterns.is_empty():
-		patterns = PhiaFeatures.LOG_FILTER_DEFAULTS.duplicate()
-	for pat_v in patterns:
-		var re := RegEx.new()
-		if re.compile(String(pat_v)) == OK:
-			_log_filter_res.append(re)
 
 
 func _log_filtered(plain: String) -> bool:
-	for re_v in _log_filter_res:
-		if (re_v as RegEx).search(plain) != null:
-			return true
-	return false
+	return _log_filter_obj != null and _log_filter_obj.matches(plain)
+
+
+func _log_save_body(entry: Dictionary) -> String:
+	var body := String(entry.get("plain", "")) if _log_delete_tag else String(entry.get("raw", ""))
+	return String(entry.get("prefix", "")) + body
+
+
+func _log_char_name() -> String:
+	if _self_name != "":
+		return _self_name
+	var tab := _ensure_tab() if not _tabs.is_empty() else {}
+	var host := String(tab.get("host", ""))
+	if host != "":
+		return host + "_" + str(int(tab.get("port", 0)))
+	return "character"
+
+
+func _autosave_log_entry(entry: Dictionary) -> void:
+	var line := _log_save_body(entry)
+	if not _log_html:
+		line = PhiLogFile.format_text_line(line, _log_save_time, String(entry.get("save_time", "")))
+	_log_autosave_buffer.append(line)
+	if _log_autosave_buffer.size() < 20:
+		return
+	_flush_log_autosave()
+
+
+func _flush_log_autosave() -> void:
+	if _log_autosave_buffer.is_empty():
+		return
+	var lines := _log_autosave_buffer.duplicate()
+	_log_autosave_buffer.clear()
+	if not PhiLogFile.append_lines(_log_dir_path, _log_char_name(), _log_html, lines) and not _log_save_failed_once:
+		_log_save_failed_once = true
+		if _log_label != null:
+			_log_label.append_text("[color=#ff0000][lb]お知らせ[rb] ログを保存できませんでした[/color]
+")
 
 
 func _autosave_log_line(plain: String) -> void:
-	DirAccess.make_dir_recursive_absolute("user://logs")
-	var dt := Time.get_datetime_dict_from_system()
-	var path := "user://logs/phia_%04d%02d%02d.log" % [int(dt.year), int(dt.month), int(dt.day)]
-	var f := FileAccess.open(path, FileAccess.READ_WRITE)
-	if f == null:
-		f = FileAccess.open(path, FileAccess.WRITE)
-	if f != null:
-		f.seek_end()
-		f.store_line(plain)
-		f.close()
+	_autosave_log_entry({"channel": "log", "prefix": "", "plain": plain, "raw": plain, "save_time": Time.get_time_string_from_system()})
 
 
 func _save_log_format(html: bool) -> void:
-	var dir_path := _log_dir_path
-	DirAccess.make_dir_recursive_absolute(
-		ProjectSettings.globalize_path(dir_path) if dir_path.begins_with("user://") else dir_path)
-	var dt := Time.get_datetime_dict_from_system()
-	var ext := "html" if html else "log"
-	var path := dir_path.path_join("phia_%04d%02d%02d_%02d%02d%02d.%s" % [
-		int(dt.year), int(dt.month), int(dt.day), int(dt.hour),
-		int(dt.minute), int(dt.second), ext])
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f == null:
-		_log("ログを保存できませんでした: " + path)
-		return
-	if html:
-		f.store_string(PhiaFeatures.log_html("PHIA log", _log_lines))
+	_flush_log_autosave()
+	var lines: Array = []
+	for entry_v in _log_entries:
+		var entry: Dictionary = entry_v
+		var line := _log_save_body(entry)
+		if not html:
+			line = PhiLogFile.format_text_line(line, _log_save_time, String(entry.get("save_time", "")))
+		lines.append(line)
+	var path := PhiLogFile.save_buffer(_log_dir_path, _log_char_name(), html, lines)
+	if path == "":
+		_log_message("error", "ログを保存できませんでした")
 	else:
-		f.store_string("\n".join(_log_lines))
-	f.close()
-	_log("ログを保存しました: " + path)
+		_log_message("system", "ログを保存しました: " + path)
 
 
 func _on_log_gui_input(event: InputEvent) -> void:
@@ -10164,9 +10496,43 @@ func _on_log_gui_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 
+func _log_copy_text(mode: int) -> String:
+	var selected := _log_label.get_selected_text() if _log_label != null else ""
+	# NeoPHI copy variants operate on stored entries so raw PHI
+	# tags survive; a partial selection cannot recover tags that
+	# were not selected, so entry modes use the whole buffer when
+	# the selection is not an exact stored display line.
+	var lines: Array = []
+	for entry_v in _log_entries:
+		var entry: Dictionary = entry_v
+		var prefix := String(entry.get("prefix", ""))
+		var plain := String(entry.get("plain", ""))
+		var raw := String(entry.get("raw", ""))
+		var time := String(entry.get("time", ""))
+		match mode:
+			0: lines.append(prefix + raw)
+			1: lines.append(prefix + plain)
+			2: lines.append(prefix + plain)
+			3:
+				var body := plain
+				var re := RegEx.new()
+				re.compile("^[^>\n]+ > ")
+				body = re.sub(body, "")
+				lines.append(prefix + body)
+			4: lines.append((prefix + raw).replace("/*", "/ *"))
+			6, 7: lines.append(plain)
+	if mode == 2 and _log_time:
+		# 時刻削除: stored display has no time in body; nothing to add.
+		pass
+	if selected != "" and mode in [6, 7]:
+		return selected
+	return "
+".join(lines)
+
+
 func _show_log_copy_popup() -> void:
 	var popup := PopupMenu.new()
-	popup.add_theme_font_size_override("font_size", 18)
+	popup.add_theme_font_size_override("font_size", _menu_font_size)
 	var items := ["タグ付きでコピー", "タグ無しでコピー", "時刻を削除してコピー",
 		"名前を削除してコピー", "タグを無効化してコピー", "-", "発言欄にコピー", "発言する"]
 	for i in items.size():
@@ -10175,26 +10541,16 @@ func _show_log_copy_popup() -> void:
 		else:
 			popup.add_item(items[i], i)
 	popup.id_pressed.connect(func(id: int) -> void:
-		var selected := _log_label.get_selected_text()
-		var text := selected if selected != "" else "\n".join(_log_lines)
-		if id in [0, 1]:
-			DisplayServer.clipboard_set(_strip_phi_tags(text))
-		elif id == 2:
-			var re := RegEx.new()
-			re.compile("^\\[\\d\\d:\\d\\d\\] ", true)
-			DisplayServer.clipboard_set(re.sub(text, "", true))
-		elif id == 3:
-			var re2 := RegEx.new()
-			re2.compile("^[^>\\n]+ > ", true)
-			DisplayServer.clipboard_set(re2.sub(text, "", true))
-		elif id == 4:
-			DisplayServer.clipboard_set(text.replace("/*", "/ *"))
+		var text := _log_copy_text(id)
+		if id in [0, 1, 2, 3, 4]:
+			DisplayServer.clipboard_set(text)
 		elif id == 6:
 			_chat_edit.text = text
 			_history_boundary = 0
 			_chat_edit.grab_focus()
 		elif id == 7:
-			for line in text.split("\n"):
+			for line in text.split("
+"):
 				if line.strip_edges() != "":
 					_send_command(line)
 	)
@@ -10217,7 +10573,6 @@ func _submit_chat_text(text: String, party: bool) -> void:
 		pass
 	if _online and _net != null:
 		_net.send_line(out)
-	_log("> " + out)
 	_advance_chat_history()
 
 
@@ -10373,6 +10728,10 @@ func _key_code_name(k: InputEventKey) -> String:
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
+		if _panel_drag != null and is_instance_valid(_panel_drag):
+			_panel_drag.position = mm.global_position - _panel_offset
+			get_viewport().set_input_as_handled()
+			return
 		if _float_drag != null:
 			_float_drag.position = mm.global_position - _float_offset
 			_clamp_float(_float_drag)
@@ -10390,7 +10749,7 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if _toolbar_resizing:
-			_toolbar_cols = clampi(int((_toolbar_start_w + mm.global_position.x - _toolbar_start_mouse.x) / 62.0), 1, 9)
+			_toolbar_cols = clampi(int((_toolbar_start_w + mm.global_position.x - _toolbar_start_mouse.x) / float(_toolbar_button_px() + 2)), 1, 9)
 			if _toolbar_panel.has_meta("grid"):
 				(_toolbar_panel.get_meta("grid") as GridContainer).columns = _toolbar_cols
 			get_viewport().set_input_as_handled()
@@ -10399,6 +10758,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			_panel_drag = null
 			_end_float_drag()
 			_toolbar_dragging = false
 			_toolbar_resizing = false
@@ -10446,9 +10806,6 @@ func _handle_key(k: InputEventKey) -> bool:
 	if code == "F1" and shift and not ctrl and not alt and k.unicode == 0:
 		_force_disconnect_active()
 		return true
-	if ctrl and not shift and not alt and code == "KeyK":
-		_show_palette()
-		return true
 	# PHIA camera keys. Shift+arrows / Shift+cardinal numpad are
 	# NeoPHI movement, so camera uses Shift+WASD (direction cluster),
 	# free Shift+numpad keys, and Ctrl+Shift+arrows. Text input
@@ -10482,8 +10839,6 @@ func _handle_key(k: InputEventKey) -> bool:
 			_send_list_answer(".")
 		elif _generic_panel.visible:
 			_generic_panel.visible = false
-		elif _palette_panel.visible:
-			_palette_panel.visible = false
 		return true
 	if code == "Tab":
 		if _chat_edit.has_focus():
@@ -10577,7 +10932,7 @@ func _camera_key(code: String, shift: bool, ctrl: bool, alt: bool, meta: bool) -
 			"KeyC":
 				_cycle_roof()
 			"KeyM":
-				_menu_panel.visible = not _menu_panel.visible
+				return false
 			_:
 				return false
 		return true
@@ -10598,8 +10953,6 @@ func _camera_key(code: String, shift: bool, ctrl: bool, alt: bool, meta: bool) -
 			_reset_camera()
 		"KeyC":
 			_cycle_roof()
-		"KeyM":
-			_menu_panel.visible = not _menu_panel.visible
 		_:
 			return false
 	return true
@@ -11123,14 +11476,10 @@ func _show_priv_window() -> void:
 
 
 func _show_master_magic() -> void:
-	if not _master_always and _self_name == "":
-		_log("超魔法メニュー（マスター以外は表示メニューで常時表示にできます）")
-	_show_generic("超魔法メニュー")
-	var vb := _generic_scroll()
-	for item_v in PhiaFeatures.master_magic_items():
-		var item: Array = item_v
-		_scroll_button(vb, String(item[0]), _run_master_steps.bind(item[1], 0, "", ""))
-	_generic_close_button()
+	# NeoPHI has no separate master-magic window; the menu is it.
+	_update_master_magic_visibility()
+	if _master_menu_button != null and _master_menu_button.visible:
+		_master_menu_button.show_popup()
 
 
 func _run_master_steps(steps: Array, index: int, int_value: String, string_value: String) -> void:
@@ -11501,72 +11850,16 @@ func _scan_sound_files() -> Dictionary:
 
 
 func _show_sound_test_window() -> void:
-	_show_generic("サウンドテスト")
-	if not _bgm_enabled:
-		var lab := Label.new()
-		lab.text = "BGMはOFFです（表示メニューでON）"
-		_generic_box.add_child(lab)
-	if not _se_enabled:
-		var lab2 := Label.new()
-		lab2.text = "SEはOFFです（表示メニューでON）"
-		_generic_box.add_child(lab2)
-	var found := _scan_sound_files()
-	var cols := HBoxContainer.new()
-	cols.add_theme_constant_override("separation", 10)
-	_generic_box.add_child(cols)
-	for kind in ["bgm", "se"]:
-		var col := VBoxContainer.new()
-		col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		cols.add_child(col)
-		var title := Label.new()
-		title.text = "BGM" if kind == "bgm" else "SE"
-		col.add_child(title)
-		var scroll := ScrollContainer.new()
-		scroll.custom_minimum_size = Vector2(290, 380)
-		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		col.add_child(scroll)
-		var vb := VBoxContainer.new()
-		vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		scroll.add_child(vb)
-		var files: Array = found[kind]
-		if files.is_empty():
-			var none := Label.new()
-			none.text = "見つかりません"
-			vb.add_child(none)
-		for path_v in files.slice(0, 300):
-			var path := String(path_v)
-			var btn := Button.new()
-			UiStyle.apply_metal_button(btn)
-			btn.text = path.get_file()
-			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-			btn.custom_minimum_size.x = 280
-			btn.clip_text = true
-			if kind == "bgm":
-				btn.pressed.connect(func() -> void:
-					_bgm_override = path.get_file()
-					_play_bgm_path(path))
-			else:
-				btn.pressed.connect(_play_se_path.bind(path))
-			vb.add_child(btn)
-	_generic_button("BGM停止", func() -> void:
-		_bgm_override = ""
-		_stop_bgm())
-	_generic_close_button()
+	_show_sound_test()
 
 
 func _play_se_path(path: String) -> void:
-	if not _se_enabled:
-		return
-	var stream := _load_audio(path)
-	if stream == null:
-		return
-	var player: AudioStreamPlayer = _se_players[_se_next]
-	_se_next = (_se_next + 1) % _se_players.size()
-	player.stream = stream
-	player.play()
+	# Sound-test audition: plays even when the SE setting is off,
+	# like NeoPHI's sound test window.
+	_ensure_assets_sound()
+	_sound_engine.play_se_entry(path, true)
 
 
-# ------------------------------------------------------------ unew / update
 func _data_root() -> String:
 	# unew extraction root: user:// by default so chara_*/chip_*/
 	# sound packs land where runtime search already looks
@@ -11576,41 +11869,21 @@ func _data_root() -> String:
 	return _unew_root_path
 
 
-func _unew_dest_root(item: Dictionary) -> String:
-	var dest := String(item.get("dest_dir", "")).to_lower()
-	if dest.begins_with("chara") or dest.begins_with("chip"):
-		return _unew_root_path.path_join("graphics")
-	return _data_root()
+func _unew_dest_root(_item: Dictionary) -> String:
+	return _unew_root_path
 
 
 func _show_unew() -> void:
-	_show_generic("キャラグラとマップチップを取得する (unew)")
-	var lab := Label.new()
-	lab.text = "取得先: chara_*/chip_* は " + _global_path(_unew_root_path.path_join("graphics")) + " 配下、sound は " + _global_path(_unew_root_path) + " 配下へ展開します。"
-	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_generic_box.add_child(lab)
-	_generic_button("展開先フォルダを選ぶ", func() -> void:
-		_show_file_dialog("unew展開先フォルダを選択", FileDialog.FILE_MODE_OPEN_DIR,
-			_unew_root_path, "", [],
-			func(path: String) -> void:
-				_unew_root_path = path
-				_save_config()
-				_reload_graphics()
-				_show_unew()))
-	_generic_button("一覧を取得", func() -> void: _fetch_unew_ini())
-	var vb := _generic_scroll()
-	if _unew_items.is_empty():
-		var none := Label.new()
-		none.text = "「一覧を取得」を押してください。"
-		vb.add_child(none)
-	var record := PhiaFeatures.unew_load_record()
-	for item_v in _unew_items:
-		var item: Dictionary = item_v
-		var status := PhiaFeatures.unew_status(item, record)
-		_scroll_button(vb, "%s  %s  %s" % [String(item.get("title", "")),
-			String(item.get("date", "")), status],
-			_download_unew_item.bind(item))
-	_generic_close_button()
+	_ensure_assets_sound()
+	if _unew_window == null:
+		_unew_window = PhiUnewPanel.new(_asset_bases())
+		_unew_window.transparent = true
+		_unew_window.title_font = ThemeDB.fallback_font
+		add_child(_unew_window)
+	else:
+		_unew_window.set_roots(_asset_bases())
+	_unew_window.body_size = _menu_font_size
+	_unew_window.show_window()
 
 
 func _fetch_unew_ini() -> void:
@@ -11760,6 +12033,18 @@ func _automap_segments(cells: Dictionary) -> Array:
 	return segments
 
 
+func _show_automap_size_dialog() -> void:
+	_show_generic("オートマッピングのサイズ")
+	var spin := _spin_row("縮小マップの一辺 px", _automap_size_px, 128, 512)
+	_generic_button("適用して保存", func() -> void:
+		_automap_size_px = clampi(int(spin.value), 128, 512)
+		_layout_neophi_chrome()
+		_update_automap_image()
+		_save_config()
+		_generic_panel.visible = false)
+	_generic_close_button()
+
+
 func _show_automap_list() -> void:
 	_show_generic("マッピング一覧")
 	var vb := _generic_scroll()
@@ -11822,30 +12107,18 @@ func _spin_row(label_text: String, value: int, min_v: int, max_v: int) -> SpinBo
 
 
 func _apply_display_sizes() -> void:
-	_refresh_tab_bar()
-	for btn_v in _toolbar_buttons:
-		(btn_v as Button).custom_minimum_size = Vector2(
-			_palette_icon_size, _palette_icon_size)
-	if _generic_title != null:
-		_generic_title.add_theme_font_size_override("font_size", _menu_font_size + 2)
-	_log("フォント・アイコン: メニュー%d / タブ%d / パレット%dpx" % [
-		_menu_font_size, _tab_font_size, _palette_icon_size])
+	_apply_chrome_size()
 
 
 func _show_display_size_setting() -> void:
-	# NeoPHI DisplaySizeSetting: menu/tab font, command pallet
-	# icon size and the movement repeat interval.
 	_show_generic("フォント・アイコンのサイズ")
-	var menu_spin := _spin_row("メニューのフォントサイズ", _menu_font_size, 12, 32)
-	var tab_spin := _spin_row("タブのフォントサイズ", _tab_font_size, 12, 32)
-	var icon_spin := _spin_row("コマンドパレットのアイコンサイズ px",
-		_palette_icon_size, 28, 80)
+	var menu_spin := _spin_row("メニュー・タブのフォントサイズ", _menu_font_size, 10, 48)
+	var icon_spin := _spin_row("コマンドパレットのアイコンサイズ px (0 = 自動)", _palette_icon_size, 0, 64)
 	var repeat_spin := _spin_row("移動の繰り返し間隔 ms", _move_repeat_ms, 0, 500)
-	var start_spin := _spin_row("移動リピート開始待ち ms",
-		_move_repeat_start_ms, 0, 1000)
+	var start_spin := _spin_row("移動リピート開始待ち ms", _move_repeat_start_ms, 0, 1000)
 	_generic_button("適用して保存", func() -> void:
 		_menu_font_size = int(menu_spin.value)
-		_tab_font_size = int(tab_spin.value)
+		_tab_font_size = _menu_font_size
 		_palette_icon_size = int(icon_spin.value)
 		_move_repeat_ms = int(repeat_spin.value)
 		_move_repeat_start_ms = int(start_spin.value)
@@ -11919,89 +12192,23 @@ func _scan_chip_sheets() -> Array:
 
 
 func _show_chip_viewer() -> void:
-	# NeoPHI ChipViewer equivalent for PHIA: the sheet (read at
-	# runtime, never bundled) with chip number, terrain byte and
-	# the 3D part it maps to, so the correspondence table can be
-	# checked against the real picture.
-	_show_generic("マップチップ確認")
-	var sheets := _scan_chip_sheets()
-	var status := Label.new()
-	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_generic_box.add_child(status)
-	var option := OptionButton.new()
-	for entry_v in sheets:
-		option.add_item(String((entry_v as Array)[0]))
-	_generic_box.add_child(option)
-	var vb := _generic_scroll()
-	var terrain_by_index := {
-		0: [" ", 0], 1: [":", 17], 2: ["+", 18], 3: ["T", 13],
-		4: ["_", 15], 5: ["o", 1], 6: ["@", 14], 7: ["#", 2],
-		8: ["H", 3], 9: ["I", 10], 10: ["=", 5], 11: ["[", 6],
-		12: ["{", 7], 13: ["|", 4], 14: ["x", 19], 15: ["%", 20],
-		16: ["/", 22], 17: [">/<", 27], 18: ["看板", -1],
-		19: ["アイテム", -1], 20: ["硬い看板", -1], 31: ["?", 25]}
-	var refresh := func() -> void:
-		for child in vb.get_children():
-			child.queue_free()
-		if sheets.is_empty():
-			status.text = "マップチップが見つかりません。グラフィックスフォルダに chip_* を置くか、unew取得で入手してください。"
-			return
-		var entry: Array = sheets[clampi(option.selected, 0, sheets.size() - 1)]
-		var sheet_name := String(entry[0])
-		var cls := _mapset_style(sheet_name)
-		var mapping := _load_json("res://data/chip_parts.json")
-		var table: Dictionary = (mapping.get("mapsets", {}) as Dictionary).get(
-			String(cls["mapset"]), {})
-		status.text = "%s（%s）: 番号 / 地形 / 3Dパーツ" % [sheet_name, String(cls["mapset"])]
-		var img := _load_bmp_image(String(entry[1]), false)
-		var tex: Texture2D = null
-		if img != null and img.get_width() >= 512:
-			img.convert(Image.FORMAT_RGBA8)
-			# Teal key to transparent for display only; the file
-			# itself is read, never modified or bundled.
-			for yy in img.get_height():
-				for xx in img.get_width():
-					var c := img.get_pixel(xx, yy)
-					if absf(c.r - KEY_COLOR.r) < 0.02 \
-							and absf(c.g - KEY_COLOR.g) < 0.02 \
-							and absf(c.b - KEY_COLOR.b) < 0.02:
-						img.set_pixel(xx, yy, Color(0, 0, 0, 0))
-			tex = ImageTexture.create_from_image(img)
-		var grid := GridContainer.new()
-		grid.columns = 4
-		grid.add_theme_constant_override("h_separation", 8)
-		grid.add_theme_constant_override("v_separation", 8)
-		vb.add_child(grid)
-		for idx in 32:
-			var cell_box := VBoxContainer.new()
-			grid.add_child(cell_box)
-			if tex != null:
-				var rect := TextureRect.new()
-				var atlas := AtlasTexture.new()
-				atlas.atlas = tex
-				atlas.region = Rect2((idx % 16) * 32, (idx / 16) * 48, 32, 48)
-				rect.texture = atlas
-				rect.custom_minimum_size = Vector2(64, 96)
-				rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-				rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-				rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-				cell_box.add_child(rect)
-			var info: Array = terrain_by_index.get(idx, ["-", -1])
-			var part := "-"
-			if int(info[1]) >= 0:
-				part = String((table.get(str(int(info[1])), {}) as Dictionary).get("part", "-"))
-				if int(info[1]) == 27:
-					part = "stairs_up / stairs_down"
-			var lab := Label.new()
-			lab.text = "%d  %s  %s" % [idx, String(info[0]), part]
-			lab.add_theme_font_size_override("font_size", 14)
-			cell_box.add_child(lab)
-	option.item_selected.connect(func(_i: int) -> void: refresh.call())
-	refresh.call()
-	_generic_close_button()
+	_ensure_assets_sound()
+	if _chip_window == null:
+		_chip_window = PhiChipViewer.new()
+		_chip_window.transparent = true
+		_chip_window.title_font = ThemeDB.fallback_font
+		_chip_window.body_font = ThemeDB.fallback_font
+		add_child(_chip_window)
+	_chip_window.title_size = _menu_font_size
+	var names: Array = []
+	for entry_v in _scan_chip_sheets():
+		names.append(String((entry_v as Array)[0]))
+	if not names.has(_mapset) and _mapset != "":
+		names.insert(0, _mapset)
+	_chip_window.setup(_assets, names, _mapset)
+	_chip_window.show_viewer()
 
 
-# ------------------------------------------------------------ chara viewer / images
 func _scan_chara_graphics() -> Array:
 	var found: Dictionary = {}
 	for dir_v in _graphics_candidates():
@@ -12024,36 +12231,19 @@ func _scan_chara_graphics() -> Array:
 
 
 func _show_chara_viewer() -> void:
-	_show_generic("キャラグラ確認")
-	var search := LineEdit.new()
-	search.placeholder_text = "検索"
-	_generic_box.add_child(search)
-	var status := Label.new()
-	status.text = _graphics_status()
-	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_generic_box.add_child(status)
-	var vb := _generic_scroll()
-	var all := _scan_chara_graphics()
-	var refresh := func() -> void:
-		for child in vb.get_children():
-			child.queue_free()
-		var q := search.text.strip_edges().to_lower()
-		var shown := 0
-		for entry_v in all:
-			var entry: Array = entry_v
-			if q != "" and not String(entry[0]).to_lower().contains(q):
-				continue
-			_scroll_button(vb, String(entry[0]), _preview_chara.bind(String(entry[0])))
-			shown += 1
-			if shown >= 400:
-				break
-		if all.is_empty():
-			var lab := Label.new()
-			lab.text = _graphics_status() + "\nunew取得でも入手できます。"
-			vb.add_child(lab)
-	search.text_changed.connect(func(_t: String) -> void: refresh.call())
-	refresh.call()
-	_generic_close_button()
+	_ensure_assets_sound()
+	if _chara_window == null:
+		_chara_window = PhiCharaViewer.new()
+		_chara_window.transparent = true
+		_chara_window.title_font = ThemeDB.fallback_font
+		_chara_window.body_font = ThemeDB.fallback_font
+		add_child(_chara_window)
+	_chara_window.title_size = _menu_font_size
+	var names: Array = []
+	for entry_v in _scan_chara_graphics():
+		names.append(String((entry_v as Array)[0]))
+	_chara_window.setup(_assets, names)
+	_chara_window.show_viewer()
 
 
 func _preview_chara(graphic: String) -> void:
@@ -12088,6 +12278,8 @@ func _show_image_list() -> void:
 func _run_test_v012() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
+	_chrome_visible = true
+	_refresh_connection_chrome()
 	_log_rect_cfg = Rect2()
 	_chat_rect_cfg = Rect2()
 	_place_log_chat()
@@ -12097,7 +12289,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.6")
+	check.call("version", VERSION == "0.1.8")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -12106,7 +12298,7 @@ func _run_test_v012() -> void:
 	check.call("command pallet", _toolbar_panel != null and _toolbar_panel.visible
 		and _toolbar_buttons.size() >= 30)
 	check.call("talk button", _talk_button != null and _talk_button.visible
-		and _talk_button.text == "TALK")
+		and _talk_button.icon != null)
 	check.call("camera guide hidden", _camera_guide != null
 		and not _camera_guide.visible and _camera_guide.text.contains("Shift+WASD"))
 	# Camera: north default, Shift+WASD rotates, Shift+arrows stay
@@ -12153,7 +12345,7 @@ func _run_test_v012() -> void:
 		"[Schedule1]\nTitle=T\nURL=https://example.invalid/chara_x.lzh\nexOption=chara_x\\\nDate=20261222\n").size() == 1)
 	check.call("unew zip twin", PhiaFeatures.unew_zip_twin(
 		"https://example.invalid/a.lzh").ends_with("a.zip"))
-	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.6", "0.1.5")
+	check.call("update compare", PhiaFeatures.version_is_newer("v0.1.8", "0.1.7")
 		and not PhiaFeatures.version_is_newer("v0.1.5", "0.1.5"))
 	check.call("log html", PhiaFeatures.log_html("t", ["<x>"]).contains("&lt;x&gt;"))
 	check.call("log filter", PhiaFeatures.log_filter_patterns("desc\n/priv/\n").size() == 1)
@@ -12192,9 +12384,9 @@ func _run_test_v012() -> void:
 	check.call("display size dialog", _generic_panel.visible
 		and _generic_title.text == "フォント・アイコンのサイズ")
 	_show_chip_viewer()
-	check.call("chip viewer", _generic_panel.visible
-		and _generic_title.text == "マップチップ確認")
-	_generic_panel.visible = false
+	check.call("chip viewer", _chip_window != null and _chip_window.visible)
+	if _chip_window != null:
+		_chip_window.hide()
 	# NeoPHI chrome: menu order, character menu, connect dialog.
 	var menu_names: Array = []
 	for menu_v in _menu_defs():
@@ -12263,8 +12455,72 @@ func _run_test_v012() -> void:
 	await get_tree().process_frame
 	check.call("file dialog opens", _file_dialog != null and _file_dialog.visible)
 	_file_dialog.hide()
+	# v0.1.7 NeoPHI parity checks.
+	check.call("no command search action", not _action_defs().has("PaletteSearch"))
+	_users = [{"name": "Guest", "no": 1}]
+	check.call("log classify talk", String(_classify_server_line("Guest > hi")["channel"]) == "talk")
+	check.call("log classify priv", String(_classify_server_line("[Guest] > hi")["channel"]) == "priv")
+	check.call("log classify dm", String(_classify_server_line("DM > hello")["channel"]) == "log")
+	check.call("log prefixes", _log_prefix("talk") == "[発言] " and _log_prefix("priv") == "[priv] " and _log_prefix("system") == "[お知らせ] " and _log_prefix("log") == "")
+	var before_entries := _log_entries.size()
+	_send_command("go S")
+	check.call("no movement echo", _log_entries.size() == before_entries)
+	_menu_font_size = 26
+	_apply_chrome_size()
+	check.call("menu font applies", _menu_buttons.size() > 0 and (_menu_buttons[0] as Button).get_theme_font_size("font_size") == 26)
+	_menu_font_size = 20
+	_apply_chrome_size()
+	_layout_neophi_chrome()
+	check.call("automap top right", _automap_panel != null
+		and _automap_panel.position.x > get_viewport().get_visible_rect().size.x * 0.5
+		and _automap_panel.position.y < 200.0)
+	var pallet_btn := _toolbar_buttons[0] as Button
+	var pallet_bg := pallet_btn.get_theme_stylebox("normal") as StyleBoxFlat
+	check.call("pallet button dark", pallet_bg != null and pallet_bg.bg_color.r < 0.3)
+	check.call("pallet button size", pallet_btn.custom_minimum_size.x >= 28.0)
+	_automap_size_px = 384
+	_layout_neophi_chrome()
+	check.call("automap frame size", _automap_panel != null and absf(_automap_panel.size.x - 384.0) < 2.0)
+	_automap_size_px = 256
+	_layout_neophi_chrome()
+	_master_always = false
+	_current_exp = 0
+	_update_master_magic_visibility()
+	check.call("master hidden", _master_menu_button != null and not _master_menu_button.visible)
+	_current_exp = 99999999
+	_update_master_magic_visibility()
+	check.call("master shown for master", _master_menu_button.visible)
+	_current_exp = 0
+	_shadow_enabled = false
+	_apply_shadow()
+	check.call("shadow off", _sun == null or not _sun.shadow_enabled)
+	_shadow_enabled = true
+	_apply_shadow()
+	check.call("shadow on", _sun == null or _sun.shadow_enabled or _fast_mode)
+	_dist_target = 24.0
+	_yaw_target = 90.0
+	_reset_camera()
+	check.call("camera reset keeps zoom", _dist_target == 24.0 and _yaw_target == 0.0)
+	# Dead zone: focus stays inside central 7x7.
+	_origin = Vector2i(100, 100)
+	_player_cell = Vector2i(10, 7)
+	_camera_focus_valid = false
+	_update_camera_focus(21, 15)
+	var focus0 := _camera_focus_abs
+	_player_cell = Vector2i(12, 7)
+	_update_camera_focus(21, 15)
+	check.call("dead zone holds", _camera_focus_abs == focus0)
+	for step_x in [13, 14, 15]:
+		_player_cell = Vector2i(step_x, 7)
+		_update_camera_focus(21, 15)
+	check.call("dead zone follows axis", _camera_focus_abs.x == focus0.x + 2 and _camera_focus_abs.y == focus0.y)
+	var pet_node := _pet_node("bird")
+	check.call("pet inflated mesh", pet_node.get_child_count() >= 1 and pet_node.get_child(0) is MeshInstance3D)
+	pet_node.free()
+	check.call("status panel", _status_view != null)
+	check.call("sound engine", _sound_engine != null)
 	_show_connect_dialog(-1)
-	_log("PHIA v0.1.5 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
+	_log_message("system", "PHIA v0.1.8 テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
 	if _shot_path != "":
 		await RenderingServer.frame_post_draw

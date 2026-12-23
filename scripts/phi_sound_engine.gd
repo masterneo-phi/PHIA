@@ -1,0 +1,113 @@
+class_name PhiSoundEngine
+extends Node
+## PHIA側の音声入口。NeoPHIと同じく効果音4ch・-12dB、
+## SoundRegexp.ini/SoundFile.ini の最初の一致だけを鳴らす。
+## BGM本体はPHIA既存のMIDI/通常再生へ委譲し、互いに止めない。
+
+signal se_started(path: String)
+signal se_finished(path: String)
+
+const SE_VOLUME_DB := -12.0
+
+var roots: Array = []
+var se_enabled := true
+var bgm_enabled := true
+var bgm_play_callback: Callable
+var bgm_stop_callback: Callable
+var bgm_current_callback: Callable
+var config_text_loader: Callable
+
+var _rules := PhiSeRules.new()
+var _players: Array[AudioStreamPlayer] = []
+var _next := 0
+var _stream_cache: Dictionary = {}
+var _playing_paths: Dictionary = {}
+
+
+func setup(p_roots: Array) -> void:
+	roots = p_roots.duplicate()
+	while _players.size() < 4:
+		var player := AudioStreamPlayer.new()
+		player.volume_db = SE_VOLUME_DB
+		player.finished.connect(_on_player_finished.bind(player))
+		add_child(player)
+		_players.append(player)
+	reload_rules()
+
+
+func reload_rules() -> void:
+	var regexp_text := PhiSeRules.DEFAULT_REGEXP_TEXT
+	var file_text := PhiSeRules.DEFAULT_FILE_TEXT
+	if config_text_loader.is_valid():
+		var r := String(config_text_loader.call("SoundRegexp.ini", ""))
+		var f := String(config_text_loader.call("SoundFile.ini", ""))
+		if not r.is_empty() and not f.is_empty():
+			regexp_text = r
+			file_text = f
+	_rules.load_texts(regexp_text, file_text)
+
+
+func play_for_line(line: String) -> void:
+	if not se_enabled:
+		return
+	var hit := _rules.match_entry(line)
+	if hit.is_empty() or bool(hit.get("flash", false)):
+		return
+	play_se_entry(String(hit.get("file", "")), false)
+
+
+func play_se_entry(entry: String, audition: bool = true) -> bool:
+	# サウンドテストの試聴は設定OFFでも鳴らす。ログ連動だけ
+	# se_enabled に従う（play_for_line側で判定）。
+	if entry.is_empty() or _players.is_empty():
+		return false
+	var path := PhiSoundPaths.resolve_se(entry, roots)
+	if path.is_empty():
+		# SoundFile.iniの相対表記が sound/se/... でない環境や、
+		# 試聴一覧のファイル名だけが渡る場合の救済。
+		path = PhiSoundPaths.resolve_se("sound/se/" + entry.get_file(), roots)
+	if path.is_empty():
+		push_warning("PHIA SE file not found: " + entry)
+		return false
+	var stream: AudioStream = _stream_cache.get(path)
+	if stream == null:
+		stream = PhiWav.load_audio_file(path)
+		if stream == null:
+			push_warning("PHIA SE decode failed: " + path)
+			return false
+		_stream_cache[path] = stream
+	var player := _players[_next]
+	_next = (_next + 1) % _players.size()
+	player.stream = stream
+	player.volume_db = SE_VOLUME_DB
+	_playing_paths[player] = path
+	player.play()
+	se_started.emit(path)
+	return true
+
+
+func _on_player_finished(player: AudioStreamPlayer) -> void:
+	var path := String(_playing_paths.get(player, ""))
+	_playing_paths.erase(player)
+	if not path.is_empty():
+		se_finished.emit(path)
+
+
+func bgm_play(path: String) -> void:
+	if bgm_play_callback.is_valid():
+		bgm_play_callback.call(path)
+
+
+func bgm_stop() -> void:
+	if bgm_stop_callback.is_valid():
+		bgm_stop_callback.call()
+
+
+func bgm_current_path() -> String:
+	if bgm_current_callback.is_valid():
+		return String(bgm_current_callback.call())
+	return ""
+
+
+func bgm_state() -> String:
+	return "stop" if bgm_current_path().is_empty() else "play"

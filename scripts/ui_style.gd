@@ -28,6 +28,17 @@ static func metal_texture() -> Texture2D:
 	return _metal_tex
 
 
+static func metal_panel() -> StyleBox:
+	var sb := StyleBoxTexture.new()
+	sb.texture = metal_texture()
+	sb.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+	sb.content_margin_left = 6
+	sb.content_margin_right = 6
+	sb.content_margin_top = 2
+	sb.content_margin_bottom = 2
+	return sb
+
+
 static func round_box(box: StyleBoxFlat, radius: int = CORNER_RADIUS) -> StyleBoxFlat:
 	## StyleBoxFlat の四隅を丸める。半径は既定で共通の値。
 	box.set_corner_radius_all(radius)
