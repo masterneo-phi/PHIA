@@ -585,6 +585,7 @@ var _appr_bound_name := ""
 var _detect_list_window: PhiAppraisalWindow
 var _analyze_list_window: PhiAppraisalWindow
 var _bubbles: Dictionary = {}
+var _bubble_faced_anchor: Node3D = null
 var _name_plates: Array = []
 var _search_hint_name := true  # NeoPHI [Map] SearchHintName
 var _hover_hint: PanelContainer
@@ -16217,6 +16218,13 @@ func _maybe_bubble(plain: String) -> void:
 		if on != "" and on not in names:
 			names.append(on)
 	var found: Variant = PhiBubbles.bubble_from_log_line(plain, names)
+	if found == null and plain.strip_edges().begins_with("DM > "):
+		# Switch speech "名前 > 本文" arrives wrapped as
+		# "DM > 名前 > 本文" (Murder Club staff).  Unwrap one
+		# DM layer and parse the inner speech line; ordinary
+		# DM lines have no second " > " and stay bubble-less.
+		found = PhiBubbles.bubble_from_object_speech_line(
+			plain.strip_edges().substr(5))
 	if found == null:
 		found = PhiBubbles.bubble_from_object_speech_line(plain)
 	if found == null:
@@ -16243,6 +16251,21 @@ func _show_bubble(speaker: String, body: String) -> void:
 				if String(entry.get("name", "")) == speaker:
 					root = entry.get("anchor")
 					break
+	if root == null and _player_cell.x >= 0:
+		# Unnamed placed-object NPCs (Murder Club staff: the
+		# object name is empty, the speech line carries the
+		# name) have no anchor by name.  NeoPHI anchors such
+		# object speech to the faced cell; do the same, or
+		# their bubbles never show (NEO actors are named, so
+		# they worked).  2026-12-23 live report.
+		var d: Vector2i = {"N": Vector2i(0, -1), "S": Vector2i(0, 1),
+			"E": Vector2i(1, 0), "W": Vector2i(-1, 0)}.get(_player_dir, Vector2i(0, 1))
+		var faced := _player_cell + d
+		if _bubble_faced_anchor == null or not is_instance_valid(_bubble_faced_anchor):
+			_bubble_faced_anchor = Node3D.new()
+			add_child(_bubble_faced_anchor)
+		_bubble_faced_anchor.position = _cell_pos(faced.x, faced.y)
+		root = _bubble_faced_anchor
 	if root == null or not is_instance_valid(root):
 		return
 	if _bubbles.has(speaker):
@@ -17279,7 +17302,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.72")
+	check.call("version", VERSION == "0.1.73")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -17677,6 +17700,10 @@ func _run_test_v012() -> void:
 	_bubbles.erase("Guest")
 	_maybe_bubble("Guest > hello")
 	check.call("talk bubble again", _bubbles.has("Guest"))
+	_maybe_bubble("DM > 緑川 > ようこそ")
+	check.call("unnamed object npc bubble", _bubbles.has("緑川"))
+	_maybe_bubble("コック > いらっしゃい")
+	check.call("object speech bubble", _bubbles.has("コック"))
 	_apply_pet({"self": true, "pet_type": "bird", "name": "こんぶ", "mp": 100, "st": 100, "mpMax": 100, "stMax": 100, "active": true})
 	check.call("pet mp/st kept", int(_self_pet.get("mp", 0)) == 100 and int(_self_pet.get("st", 0)) == 100)
 	_online = false
