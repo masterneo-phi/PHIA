@@ -17234,7 +17234,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.70")
+	check.call("version", VERSION == "0.1.71")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -17343,6 +17343,48 @@ func _run_test_v012() -> void:
 	_rebuild_character_menu()
 	check.call("character menu", _character_menu_popup.get_item_text(0) == "新規キャラクター作成..."
 		and _character_menu_popup.get_item_text(1) == "キャラデータを読み込む...")
+	# Character import must copy dotfiles (.phirc/.phidomain)
+	# and repair a destination left without .phirc by the old
+	# import, which reported success but left the menu empty.
+	var imp_base := ProjectSettings.globalize_path(
+		"user://phia_import_test_%d" % Time.get_ticks_msec())
+	var imp_src := imp_base.path_join("src/01_Test.chara")
+	var imp_dest_root := imp_base.path_join("dest")
+	var imp_dest := imp_dest_root.path_join("01_Test.chara")
+	DirAccess.make_dir_recursive_absolute(imp_src)
+	DirAccess.make_dir_recursive_absolute(imp_dest)
+	var imp_f := FileAccess.open(imp_src.path_join(".phirc"), FileAccess.WRITE)
+	imp_f.store_string("testid\n127.0.0.1:20017\n")
+	imp_f.close()
+	imp_f = FileAccess.open(imp_src.path_join(".phidomain"), FileAccess.WRITE)
+	imp_f.store_string("Domain=example.invalid\nPair=127.0.0.1:20017\n")
+	imp_f.close()
+	imp_f = FileAccess.open(imp_dest.path_join("visible.txt"), FileAccess.WRITE)
+	imp_f.store_string("old")
+	imp_f.close()
+	var imp_result := _import_characters_from(
+		imp_base.path_join("src"), imp_dest_root)
+	var imp_again := _import_characters_from(
+		imp_base.path_join("src"), imp_dest_root)
+	var imp_scan: Array = []
+	_scan_character_root(imp_dest_root, imp_scan, {})
+	check.call("character import dotfiles+repair",
+		int(imp_result["found"]) == 1
+		and int(imp_result["imported"]) == 1
+		and int(imp_result["failed"]) == 0
+		and FileAccess.file_exists(imp_dest.path_join(".phirc"))
+		and FileAccess.file_exists(imp_dest.path_join(".phidomain"))
+		and imp_scan.size() == 1
+		and int(imp_again["skipped"]) == 1)
+	for imp_path in [imp_src.path_join(".phirc"),
+			imp_src.path_join(".phidomain"),
+			imp_dest.path_join(".phirc"),
+			imp_dest.path_join(".phidomain"),
+			imp_dest.path_join("visible.txt")]:
+		DirAccess.remove_absolute(imp_path)
+	for imp_dir in [imp_src, imp_base.path_join("src"), imp_dest,
+			imp_dest_root, imp_base]:
+		DirAccess.remove_absolute(imp_dir)
 	_show_connect_dialog(-1)
 	check.call("connect dialog", _connect_panel.visible and _id_edit.text == ""
 		and _char_option.get_item_text(0) == "（手入力）")
@@ -17933,43 +17975,99 @@ func _choose_character_save() -> void:
 				if saved != "" else "キャラデータを保存できませんでした"))
 
 
+func _copy_character_tree(src: String, dest: String, depth: int = 0) -> bool:
+	# .phirc / .phidomain are dotfiles. DirAccess.get_files()
+	# omits hidden files by default, so the old import copied
+	# only visible files and reported success while the menu
+	# scan found no .phirc at all (2026-12-23 live report:
+	# "21 件読み込みました" but no registered characters).
+	# Copy hidden files too, recursively, and never overwrite
+	# a file that is already at the destination: re-importing
+	# repairs a folder left broken by the old import.
+	if depth > 8:
+		return false
+	if DirAccess.make_dir_recursive_absolute(dest) != OK:
+		return false
+	var dir := DirAccess.open(src)
+	if dir == null:
+		return false
+	dir.include_hidden = true
+	var ok := true
+	for file_name in dir.get_files():
+		var target := dest.path_join(file_name)
+		if FileAccess.file_exists(target):
+			continue
+		if DirAccess.copy_absolute(src.path_join(file_name), target) != OK:
+			ok = false
+	for sub in dir.get_directories():
+		if sub == "." or sub == "..":
+			continue
+		if not _copy_character_tree(src.path_join(sub),
+				dest.path_join(sub), depth + 1):
+			ok = false
+	return ok
+
+
+func _import_characters_from(src_root: String, dest_root: String) -> Dictionary:
+	var found := 0
+	var imported := 0
+	var skipped := 0
+	var failed := 0
+	DirAccess.make_dir_recursive_absolute(dest_root)
+	var dir := DirAccess.open(src_root)
+	if dir != null:
+		dir.include_hidden = true
+		for sub in dir.get_directories():
+			if not sub.to_lower().ends_with(".chara"):
+				continue
+			var src := src_root.path_join(sub)
+			if not FileAccess.file_exists(src.path_join(".phirc")):
+				continue
+			found += 1
+			var dest := dest_root.path_join(sub)
+			if FileAccess.file_exists(dest.path_join(".phirc")):
+				skipped += 1
+				continue
+			# A destination folder without .phirc is the broken
+			# remnant of the old import; fill in what is missing.
+			var display := sub.substr(0, sub.length() - 6)
+			if _copy_character_tree(src, dest) \
+					and not _parse_phirc(dest.path_join(".phirc"),
+						display).is_empty():
+				imported += 1
+			else:
+				failed += 1
+	return {"found": found, "imported": imported,
+		"skipped": skipped, "failed": failed}
+
+
 func _choose_character_import() -> void:
 	# NeoPHI: choose the Philly folder; *.chara under it are
 	# imported into the character folder without overwriting.
 	_show_file_dialog("Philly のフォルダを選択", FileDialog.FILE_MODE_OPEN_DIR,
 		_character_dir_path, "", [],
 		func(path: String) -> void:
-			var found := 0
-			var imported := 0
-			var skipped := 0
-			DirAccess.make_dir_recursive_absolute(_global_path(_character_dir_path))
-			var dir := DirAccess.open(path)
-			if dir != null:
-				for sub in dir.get_directories():
-					if not sub.ends_with(".chara"):
-						continue
-					if not FileAccess.file_exists(path.path_join(sub).path_join(".phirc")):
-						continue
-					found += 1
-					var dest := _global_path(_character_dir_path).path_join(sub)
-					if DirAccess.open(dest) != null:
-						skipped += 1
-						continue
-					DirAccess.make_dir_recursive_absolute(dest)
-					var src_dir := DirAccess.open(path.path_join(sub))
-					if src_dir != null:
-						for file_name in src_dir.get_files():
-							DirAccess.copy_absolute(
-								path.path_join(sub).path_join(file_name),
-								dest.path_join(file_name))
-					imported += 1
+			var result := _import_characters_from(path,
+				_global_path(_character_dir_path))
+			var found := int(result["found"])
+			var imported := int(result["imported"])
+			var skipped := int(result["skipped"])
+			var failed := int(result["failed"])
 			_refresh_characters()
 			_rebuild_character_menu()
 			if found == 0:
 				_log("選択したフォルダにキャラクターデータ (*.chara) が見つかりませんでした。")
 			elif imported > 0:
+				var notes: Array = []
+				if skipped > 0:
+					notes.append("%d 件は既に登録済みのためスキップしました。" % skipped)
+				if failed > 0:
+					notes.append("%d 件はコピーできませんでした（保存先に書き込めるか確認してください）。" % failed)
 				_log("%d 件のキャラクターを読み込みました。%s" % [imported,
-					"%d 件は既に登録済みのためスキップしました。" % skipped if skipped > 0 else ""])
+					" ".join(notes)])
+			elif failed > 0:
+				_log("キャラクターを読み込めませんでした。保存先に書き込めるか確認してください: "
+					+ _global_path(_character_dir_path))
 			else:
 				_log("見つかった %d 件はすべて既に登録済みでした。" % found))
 
