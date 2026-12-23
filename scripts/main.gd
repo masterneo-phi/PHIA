@@ -2079,23 +2079,49 @@ func _detect_buildings() -> void:
 			# many-doored pocket, or a big pocket cut by the board
 			# edge, gets no roof.  Missing a roof is the lesser
 			# error than roofing the town square.
+			# Strict form (2026-12-23 user: roofs are hard; prefer
+			# no roof over a wrong roof).  Ambiguous inference gets
+			# no roof at all: only a small, fully enclosed, mostly
+			# rectangular floor pocket with at most two door
+			# openings, not cut by the board edge, and ringed by
+			# a continuous wall on every perimeter side may
+			# carry one (user proposal 2026-12-23: no continuous
+			# wall enclosure, no roof).
 			var door_n := 0
 			var edge_touch := false
+			var perim := 0
+			var perim_wall := 0
+			var pmin_x := _map_w
+			var pmax_x := -1
+			var pmin_y := _map_h
+			var pmax_y := -1
 			for cidx2 in cells:
 				var px := int(cidx2) % _map_w
 				var py := int(cidx2) / _map_w
+				pmin_x = mini(pmin_x, px); pmax_x = maxi(pmax_x, px)
+				pmin_y = mini(pmin_y, py); pmax_y = maxi(pmax_y, py)
 				if px <= 0 or py <= 0 or px >= _map_w - 1 or py >= _map_h - 1:
 					edge_touch = true
 				for d3 in [[1, 0], [-1, 0], [0, 1], [0, -1]]:
-					if _part_at(px + d3[0], py + d3[1]) in ["door", "locked_door"]:
+					var nx3: int = px + int(d3[0])
+					var ny3: int = py + int(d3[1])
+					if _part_at(nx3, ny3) in ["door", "locked_door"]:
 						door_n += 1
-			var roofable := key in ["interior", "atrium", "rooftop"] \
-				and cells.size() <= 64 and door_n <= 3 \
-				and (not edge_touch or cells.size() <= 40)
+					if not cells.has(ny3 * _map_w + nx3):
+						perim += 1
+						if _part_at(nx3, ny3) in WALL_PARTS:
+							perim_wall += 1
+			var bbox_area := maxi((pmax_x - pmin_x + 1) * (pmax_y - pmin_y + 1), 1)
+			var roofable := key in ["interior", "rooftop"] \
+				and cells.size() >= 4 and cells.size() <= 36 \
+				and door_n >= 1 and door_n <= 2 \
+				and not edge_touch \
+				and floors >= cells.size() * 3 / 4 \
+				and float(cells.size()) / float(bbox_area) >= 0.55 \
+				and perim > 0 and perim_wall == perim
 			for idx in cells:
 				(b[key] as Dictionary)[idx] = true
-				if roofable and (key != "atrium" \
-						or _part_at(int(idx) % _map_w, int(idx) / _map_w) in FLOOR_PARTS):
+				if roofable:
 					(b["roofable"] as Dictionary)[idx] = true
 				_cell_building[idx] = best
 				if key in ["interior", "atrium", "rooftop"]:
@@ -14543,7 +14569,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.35")
+	check.call("version", VERSION == "0.1.36")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
