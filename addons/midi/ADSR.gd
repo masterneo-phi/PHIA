@@ -201,7 +201,9 @@ func _update_adsr( delta:float ) -> void:
 	else:
 		if self.request_release and not self.releasing:
 			self.request_release_second -= delta
-			if self.request_release_second <= 0.0:
+			# PHIA: 発音待ちの間にリリースが発火してタイマーが
+			# 0へ戻ると、無音ゲートが早く開いてしまう。
+			if self.request_release_second <= 0.0 and self.timer >= 0.0:
 				self.releasing = true
 				self.current_volume_db = self.release_state[0].volume_db
 				self.timer = 0.0

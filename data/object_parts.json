@@ -330,9 +330,17 @@
   "t_gate": {
    "part": "magic_circle",
    "color": "#7a5fd0"
+  },
+  "bm_kaidan": {
+   "part": "stairs_obj"
   }
  },
  "patterns": [
+  {
+   "match": "*gate*",
+   "part": "magic_circle",
+   "color": "#7a5fd0"
+  },
   {
    "match": "hune*",
    "part": "ship"

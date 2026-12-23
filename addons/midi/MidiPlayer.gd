@@ -302,6 +302,16 @@ var _dispatch_delay_second:float = 0.0
 var _dispatch_tick:float = 0.0
 ## PHIA: 先行発行で見つけた将来のテンポ変更 {tick, bpm}
 var _pending_tempos:Array[Dictionary] = []
+## PHIA: 先読みしたイベントの実行待ち行列。ノートオンだけは
+## サンプル先頭無音の中で発音を待たせるため早めに実行し、
+## プログラムチェンジ／コントロールチェンジ／ピッチベンド等の
+## 状態変更は、データ上の到達時刻まで適用を遅らせる。以前は
+## 状態変更も 0.55 秒早く効いていて、現在鳴っている音の
+## 音量・ピッチ・ペダルまで先に変わってしまっていた。
+var _pending_events:Array[Dictionary] = []
+## PHIA: 先読み位置でのチャンネル状態（影）。早めに実行する
+## ノートオンの音色・ペダル・ベンドは、到達時刻の状態で決める。
+var _shadow:Array[Dictionary] = []
 
 # -----------------------------------------------------------------------------
 # シグナル
@@ -541,6 +551,8 @@ func _init_channel( ) -> void:
 func play( from_position:float = 0.0 ) -> void:
 	self._previous_time = 0.0
 	self._pending_tempos.clear( )
+	self._pending_events.clear( )
+	self._last_process_usec = 0
 	if not self._prepare_to_play( ):
 		self.playing = false
 		return
@@ -548,6 +560,7 @@ func play( from_position:float = 0.0 ) -> void:
 	if from_position == 0.0:
 		self.position = 0.0
 		self.track_status.event_pointer = 0
+		self._sync_shadow_from_live( )
 	else:
 		self.seek( from_position )
 
@@ -556,6 +569,9 @@ func play( from_position:float = 0.0 ) -> void:
 func seek( to_position:float ) -> void:
 	self._previous_time = 0.0
 	self._pending_tempos.clear( )
+	self._pending_events.clear( )
+	self._dispatch_delay_second = 0.0
+	self._last_process_usec = 0
 	self._stop_all_notes( )
 	self.position = to_position
 
@@ -584,11 +600,14 @@ func seek( to_position:float ) -> void:
 				pass
 		pointer += 1
 	self.track_status.event_pointer = pointer
+	self._sync_shadow_from_live( )
 
 ## 停止
 func stop( ) -> void:
 	self._previous_time = 0.0
 	self._pending_tempos.clear( )
+	self._pending_events.clear( )
+	self._last_process_usec = 0
 	self._stop_all_notes( )
 	self.playing = false
 
@@ -664,8 +683,13 @@ func set_volume_db( vdb:float ) -> void:
 	AudioServer.set_bus_volume_db( AudioServer.get_bus_index( self.midi_master_bus_name ), self.volume_db )
 
 ## 全音を止める
-func _stop_all_notes( ) -> void:
+func _stop_all_notes( keep_future:bool = false ) -> void:
 	for audio_stream_player in self.audio_stream_players:
+		# PHIA: データ上のリセット／全音停止は到達時刻に実行する。
+		# その後に発音する先行スケジュール済みの音まで止めると
+		# リセット直後の音が欠けるので、未来の音は残す。
+		if keep_future and audio_stream_player.timer < 0.0:
+			continue
 		audio_stream_player.hold = false
 		audio_stream_player.note_stop( )
 
@@ -683,7 +707,7 @@ func _process( delta:float ) -> void:
 	var now_usec:int = Time.get_ticks_usec( )
 	var wall_delta:float = delta
 	if self._last_process_usec > 0:
-		wall_delta = clampf( float( now_usec - self._last_process_usec ) / 1000000.0, 0.0, 1.0 )
+		wall_delta = clampf( float( now_usec - self._last_process_usec ) / 1000000.0, 0.0, 0.25 )
 	self._last_process_usec = now_usec
 	if self.smf_data != null:
 		if self.playing:
@@ -692,7 +716,9 @@ func _process( delta:float ) -> void:
 			self._process_track( )
 
 	for asp in self.audio_stream_players:
-		asp._update_adsr( delta )
+		# PHIA: エンベロープ／リリースも音楽時間と同じ壁時計で
+		# 進める。フレーム delta とずれると発音・消音がずれる。
+		asp._update_adsr( wall_delta )
 
 ## PHIA: 予約したテンポ変更のうち、現在位置に達したものを適用する
 func _apply_due_tempos( ) -> void:
@@ -726,58 +752,138 @@ func _seconds_until_tick( target_tick:float ) -> float:
 	seconds += ( target_tick - cursor ) / ( timebase * ( bpm / 60.0 ) * self.play_speed )
 	return seconds
 
-## トラック処理
-## @return	実行イベント数
-func _process_track( ) -> int:
-	var track:GodotMIDIPlayerTrackStatus = self.track_status
-	if track.events == null:
-		return 0
+## PHIA: 影状態を現在のチャンネル状態へ合わせる
+func _sync_shadow_from_live( ) -> void:
+	self._shadow.clear( )
+	for channel in self.channel_status:
+		self._shadow.append( {
+			"program": channel.program, "bank": channel.bank,
+			"hold": channel.hold, "pitch_bend": channel.pitch_bend,
+			"modulation": channel.modulation,
+			"pbs": channel.rpn.pitch_bend_sensitivity,
+			"pbs_msb": channel.rpn.pitch_bend_sensitivity_msb,
+			"pbs_lsb": channel.rpn.pitch_bend_sensitivity_lsb,
+			"ms": channel.rpn.modulation_sensitivity,
+			"ms_msb": channel.rpn.modulation_sensitivity_msb,
+			"ms_lsb": channel.rpn.modulation_sensitivity_lsb,
+			"rpn_msb": channel.rpn.selected_msb,
+			"rpn_lsb": channel.rpn.selected_lsb,
+		} )
 
-	var length:int = len( track.events )
+## PHIA: 先読みした状態変更を影へだけ反映する（実適用は到達時）
+func _shadow_apply( channel_number:int, event:SMF.MIDIEvent ) -> void:
+	if channel_number < 0 or self._shadow.size( ) <= channel_number:
+		return
+	var sh:Dictionary = self._shadow[channel_number]
+	match event.type:
+		SMF.MIDIEventType.program_change:
+			sh["program"] = ( event as SMF.MIDIEventProgramChange ).number
+		SMF.MIDIEventType.pitch_bend:
+			sh["pitch_bend"] = float( ( event as SMF.MIDIEventPitchBend ).value ) / 8192.0 - 1.0
+		SMF.MIDIEventType.control_change:
+			var cc:SMF.MIDIEventControlChange = event as SMF.MIDIEventControlChange
+			var drum:bool = channel_number == drum_track_channel
+			match cc.number:
+				SMF.control_number_hold:
+					sh["hold"] = 64 <= cc.value
+				SMF.control_number_modulation:
+					sh["modulation"] = float( cc.value ) / 127.0
+				SMF.control_number_bank_select_msb:
+					if drum:
+						sh["bank"] = Bank.drum_track_bank
+					else:
+						var v:int = cc.value
+						if v == 1: v = 0
+						sh["bank"] = ( int( sh["bank"] ) & 0x7F ) | ( v << 7 )
+				SMF.control_number_bank_select_lsb:
+					if drum:
+						sh["bank"] = Bank.drum_track_bank
+					else:
+						sh["bank"] = ( int( sh["bank"] ) & 0x3F80 ) | ( cc.value & 0x7F )
+				SMF.control_number_rpn_lsb:
+					sh["rpn_lsb"] = cc.value
+				SMF.control_number_rpn_msb:
+					sh["rpn_msb"] = cc.value
+				SMF.control_number_data_entry_msb:
+					if int( sh["rpn_msb"] ) == 0 and int( sh["rpn_lsb"] ) == SMF.rpn_control_number_pitch_bend_sensitivity:
+						sh["pbs_msb"] = minf( float( cc.value ), 12.0 )
+						sh["pbs"] = float( sh["pbs_msb"] ) + float( sh["pbs_lsb"] ) / 100.0
+					elif int( sh["rpn_msb"] ) == 0 and int( sh["rpn_lsb"] ) == SMF.rpn_control_number_modulation_sensitivity:
+						sh["ms_msb"] = float( cc.value )
+						sh["ms"] = float( sh["ms_msb"] ) + float( sh["ms_lsb"] ) / 100.0
+				SMF.control_number_data_entry_lsb:
+					if int( sh["rpn_msb"] ) == 0 and int( sh["rpn_lsb"] ) == SMF.rpn_control_number_pitch_bend_sensitivity:
+						sh["pbs_lsb"] = float( cc.value )
+						sh["pbs"] = float( sh["pbs_msb"] ) + float( sh["pbs_lsb"] ) / 100.0
+					elif int( sh["rpn_msb"] ) == 0 and int( sh["rpn_lsb"] ) == SMF.rpn_control_number_modulation_sensitivity:
+						sh["ms_lsb"] = float( cc.value )
+						sh["ms"] = float( sh["ms_msb"] ) + float( sh["ms_lsb"] ) / 100.0
+				_:
+					pass
+		SMF.MIDIEventType.system_event:
+			var se:SMF.MIDIEventSystemEvent = event as SMF.MIDIEventSystemEvent
+			if se.args.type == SMF.MIDISystemEventType.sys_ex or se.args.type == SMF.MIDISystemEventType.divided_sys_ex:
+				# リセット系は到達時に全チャンネル初期化される。
+				# 影も同じ初期値へ（バンクは initialize() 同様保持）。
+				for other in self._shadow:
+					other["program"] = 0
+					other["hold"] = false
+					other["pitch_bend"] = 0.0
+					other["modulation"] = 0.0
+					other["pbs"] = 2.0
+					other["pbs_msb"] = 2.0
+					other["pbs_lsb"] = 0.0
+					other["ms"] = 0.25
+					other["ms_msb"] = 0.25
+					other["ms_lsb"] = 0.0
+					other["rpn_msb"] = 0
+					other["rpn_lsb"] = 0
+		_:
+			pass
 
-	if length <= track.event_pointer:
-		# PHIA: with look-ahead dispatch the pointer can reach the
-		# end before the musical position does; wait for the
-		# position so loop/finish do not fire early and scheduled
-		# notes are not cut off.
-		if self.position < float( track.events[length - 1].time ):
-			return 0
-		if self.loop:
-			var diff:float = self.position - track.events[len( track.events ) - 1].time
-			self.seek( self.loop_start )
-			self.emit_signal( "looped" )
-			self.position += diff
-		else:
-			self.playing = false
-			self.emit_signal( "finished" )
-			return 0
+## PHIA: ノートオンを何秒前から実行してよいか。サンプル先頭の
+## 無音は再生速度（ピッチ）で消費されるため、高い音ほど
+## 先行できる秒数は短い。無音を超えて先行するとアタックが
+## 無音ゲートの中で過ぎてしまい、音が欠けたり痩せたりする。
+func _note_lead_second( channel_number:int, note:int, snapshot:Dictionary ) -> float:
+	if self.bank == null:
+		return 0.03
+	var key_number:int = note + ( self.key_shift if channel_number != drum_track_channel else 0 )
+	if key_number < 0 or 128 <= key_number:
+		return 0.03
+	var preset:Bank.Preset = self.bank.get_preset( int( snapshot.get( "program", 0 ) ), int( snapshot.get( "bank", 0 ) ) )
+	if preset == null or preset.instruments.size( ) <= key_number or preset.instruments[key_number] == null:
+		return 0.03
+	var max_pitch_scale:float = 1.0
+	for instrument in preset.instruments[key_number]:
+		for bp in instrument.array_base_pitch:
+			max_pitch_scale = maxf( max_pitch_scale, pow( 2.0, float( bp ) ) )
+	var supportable:float = Bank.head_silent_second / max_pitch_scale - 0.04
+	return clampf( minf( self.schedule_ahead_second, supportable ), 0.03, self.schedule_ahead_second )
 
-	var execute_event_count:int = 0
-	# PHIA: dispatch up to schedule_ahead_second into the future;
-	# each event carries its delay so notes sound on time even
-	# when the next rendered frame is late.
-	var horizon:float = self.position + float( self.smf_data.timebase ) * self.seconds_to_timebase * self.play_speed * self.schedule_ahead_second
-
-	while track.event_pointer < length:
-		var event_chunk:SMF.MIDIEventChunk = track.events[track.event_pointer]
-		if horizon < float( event_chunk.time ):
-			break
-		self._dispatch_tick = float( event_chunk.time )
-		self._dispatch_delay_second = clampf( self._seconds_until_tick( self._dispatch_tick ), 0.0, self.schedule_ahead_second )
-		track.event_pointer += 1
-		execute_event_count += 1
-
-		var channel:GodotMIDIPlayerChannelStatus = self.channel_status[event_chunk.channel_number]
-		var event:SMF.MIDIEvent = event_chunk.event
-
+## PHIA: 実行待ち行列のうち、実行してよいものを実行する
+func _execute_pending_events( ) -> int:
+	var executed:int = 0
+	var i:int = 0
+	while i < self._pending_events.size( ):
+		var item:Dictionary = self._pending_events[i]
+		var tick:float = float( item["tick"] )
+		if self._seconds_until_tick( tick ) > float( item["lead"] ):
+			i += 1
+			continue
+		self._pending_events.remove_at( i )
+		executed += 1
+		var channel:GodotMIDIPlayerChannelStatus = self.channel_status[int( item["channel"] )]
+		var event:SMF.MIDIEvent = item["event"]
+		self._dispatch_tick = tick
+		self._dispatch_delay_second = clampf( self._seconds_until_tick( tick ), 0.0, self.schedule_ahead_second )
 		self.emit_signal( "midi_event", channel, event )
-
 		match event.type:
 			SMF.MIDIEventType.note_off:
 				self._process_track_event_note_off( channel, ( event as SMF.MIDIEventNoteOff ).note )
 			SMF.MIDIEventType.note_on:
 				var event_note_on:SMF.MIDIEventNoteOn = event as SMF.MIDIEventNoteOn
-				self._process_track_event_note_on( channel, event_note_on.note, event_note_on.velocity )
+				self._process_track_event_note_on( channel, event_note_on.note, event_note_on.velocity, item.get( "snapshot", {} ) )
 			SMF.MIDIEventType.program_change:
 				channel.program = ( event as SMF.MIDIEventProgramChange ).number
 			SMF.MIDIEventType.control_change:
@@ -788,10 +894,77 @@ func _process_track( ) -> int:
 			SMF.MIDIEventType.system_event:
 				self._process_track_system_event( channel, event as SMF.MIDIEventSystemEvent )
 			_:
-				# 無視
 				pass
-
 	self._dispatch_delay_second = 0.0
+	return executed
+
+## トラック処理
+## @return	実行イベント数
+func _process_track( ) -> int:
+	var track:GodotMIDIPlayerTrackStatus = self.track_status
+	if track.events == null:
+		return 0
+
+	var length:int = len( track.events )
+	if length == 0:
+		return 0
+
+	# PHIA: schedule_ahead_second 先まで先読みして実行待ちへ。
+	# ノートオン／オフだけ先行実行を許し、状態変更は到達時に
+	# 適用する（_execute_pending_events の lead で制御）。
+	if track.event_pointer < length:
+		var horizon:float = self.position + float( self.smf_data.timebase ) * self.seconds_to_timebase * self.play_speed * self.schedule_ahead_second
+		while track.event_pointer < length:
+			var event_chunk:SMF.MIDIEventChunk = track.events[track.event_pointer]
+			if horizon < float( event_chunk.time ):
+				break
+			track.event_pointer += 1
+			var event:SMF.MIDIEvent = event_chunk.event
+			var item:Dictionary = {
+				"tick": float( event_chunk.time ),
+				"channel": event_chunk.channel_number,
+				"event": event,
+				"lead": 0.0,
+			}
+			match event.type:
+				SMF.MIDIEventType.note_on:
+					var snapshot:Dictionary = {}
+					if event_chunk.channel_number < self._shadow.size( ):
+						snapshot = self._shadow[event_chunk.channel_number].duplicate( )
+					item["snapshot"] = snapshot
+					item["lead"] = self._note_lead_second( event_chunk.channel_number, ( event as SMF.MIDIEventNoteOn ).note, snapshot )
+				SMF.MIDIEventType.note_off:
+					item["lead"] = self.schedule_ahead_second
+				SMF.MIDIEventType.system_event:
+					var se:SMF.MIDIEventSystemEvent = event as SMF.MIDIEventSystemEvent
+					if se.args.type == SMF.MIDISystemEventType.set_tempo:
+						# テンポは到達時に適用するが、先読み中の
+						# 秒数換算には将来テンポとして先に登録する。
+						self._pending_tempos.append( { "tick": float( event_chunk.time ), "bpm": 60000000.0 / float( se.args.bpm ) } )
+						self._pending_tempos.sort_custom( func(a:Dictionary, b:Dictionary) -> bool: return float( a["tick"] ) < float( b["tick"] ) )
+						continue
+					self._shadow_apply( event_chunk.channel_number, event )
+				_:
+					self._shadow_apply( event_chunk.channel_number, event )
+			self._pending_events.append( item )
+
+	var execute_event_count:int = self._execute_pending_events( )
+
+	if length <= track.event_pointer and self._pending_events.is_empty( ):
+		# 先読みでポインタが先に末尾へ達しても、音楽位置が
+		# 末尾へ来るまでループ／終了を発火させない。
+		if self.position < float( track.events[length - 1].time ):
+			return execute_event_count
+		if self.loop:
+			var diff:float = self.position - track.events[len( track.events ) - 1].time
+			self.seek( self.loop_start )
+			self.emit_signal( "looped" )
+			self.position += diff
+		else:
+			self.playing = false
+			self.emit_signal( "finished" )
+			return execute_event_count
+
 	return execute_event_count
 
 ## 生MIDIメッセージ処理
@@ -855,13 +1028,16 @@ func _process_track_event_note_off( channel:GodotMIDIPlayerChannelStatus, note:i
 ## @param	channel				チャンネルステータス
 ## @param	note				ノート番号
 ## @param	velocity			ベロシティ
-func _process_track_event_note_on( channel:GodotMIDIPlayerChannelStatus, note:int, velocity:int ) -> void:
+func _process_track_event_note_on( channel:GodotMIDIPlayerChannelStatus, note:int, velocity:int, snapshot:Dictionary = {} ) -> void:
 	if channel.mute: return
 	if self.bank == null: return
 
 	var track_key_shift:int = self.key_shift if not channel.drum_track else 0
 	var key_number:int = note + track_key_shift
-	var preset:Bank.Preset = self.bank.get_preset( channel.program, channel.bank )
+	# PHIA: 先行実行する音は、到達時刻の影状態で音色を決める。
+	var use_program:int = int( snapshot.get( "program", channel.program ) )
+	var use_bank:int = int( snapshot.get( "bank", channel.bank ) )
+	var preset:Bank.Preset = self.bank.get_preset( use_program, use_bank )
 	if preset.instruments[key_number] == null:
 		return
 	var instruments:Array = preset.instruments[key_number] # Bank.Instrument
@@ -872,10 +1048,10 @@ func _process_track_event_note_on( channel:GodotMIDIPlayerChannelStatus, note:in
 			assign_group = self.drum_assign_groups[key_number]
 
 	if channel.note_on.has( assign_group ):
-		var saved_delay:float = self._dispatch_delay_second
-		self._dispatch_delay_second = 0.0
+		# PHIA: 同音の再発音で前の音を止めるのは、新しい音の
+		# 発音時刻。以前は遅延0で止めていて、前の音が最大
+		# 0.55秒早くブツっと切れていた。
 		self._process_track_event_note_off( channel, note, true )
-		self._dispatch_delay_second = saved_delay
 
 	var polyphony_count:int = 0
 	# まずカウントを先にする
@@ -892,15 +1068,15 @@ func _process_track_event_note_on( channel:GodotMIDIPlayerChannelStatus, note:in
 				note_player.key_number = key_number
 				note_player.bus = self.midi_channel_bus_name % channel.number
 				note_player.velocity = velocity
-				note_player.pitch_bend = channel.pitch_bend
-				note_player.pitch_bend_sensitivity = channel.rpn.pitch_bend_sensitivity
-				note_player.modulation = channel.modulation
-				note_player.modulation_sensitivity = channel.rpn.modulation_sensitivity
+				note_player.pitch_bend = float( snapshot.get( "pitch_bend", channel.pitch_bend ) )
+				note_player.pitch_bend_sensitivity = float( snapshot.get( "pbs", channel.rpn.pitch_bend_sensitivity ) )
+				note_player.modulation = float( snapshot.get( "modulation", channel.modulation ) )
+				note_player.modulation_sensitivity = float( snapshot.get( "ms", channel.rpn.modulation_sensitivity ) )
 				note_player.auto_release_mode = channel.drum_track
 				note_player.polyphony_count = float( polyphony_count )
 				note_player.note_stop( )
 				note_player.set_instrument( instrument )
-				note_player.hold = channel.hold
+				note_player.hold = bool( snapshot.get( "hold", channel.hold ) )
 				note_player.note_play( 0.0, self._dispatch_delay_second )
 
 	channel.note_on[ assign_group ] = true
@@ -966,10 +1142,10 @@ func _process_track_event_control_change( channel:GodotMIDIPlayerChannelStatus, 
 		SMF.control_number_data_entry_lsb:
 			self._process_track_event_control_change_rpn_data_entry_lsb( channel, value )
 		SMF.control_number_all_sound_off:
-			self._stop_all_notes( )
+			self._stop_all_notes( true )
 		SMF.control_number_all_note_off:
 			for asp in self.audio_stream_players:
-				if asp.channel_number == channel.number:
+				if asp.channel_number == channel.number and asp.timer >= 0.0:
 					asp.hold = false
 					asp.start_release( )
 					if channel.note_on.erase( asp.key_number ):
@@ -1000,7 +1176,9 @@ func _apply_channel_pitch_bend( channel:GodotMIDIPlayerChannelStatus ) -> void:
 	var pbs:float = channel.rpn.pitch_bend_sensitivity
 	var pb:float = channel.pitch_bend
 	for asp in self.audio_stream_players:
-		if asp.channel_number == channel.number and ( not asp.request_release ):
+		# PHIA: 発音待ちの音は到達時刻の影状態を持っているので、
+		# それより前の状態変更で上書きしない。
+		if asp.channel_number == channel.number and ( not asp.request_release ) and asp.timer >= 0.0:
 			asp.pitch_bend_sensitivity = pbs
 			asp.pitch_bend = pb
 
@@ -1025,7 +1203,7 @@ func _apply_channel_modulation( channel:GodotMIDIPlayerChannelStatus ) -> void:
 	var ms:float = channel.rpn.modulation_sensitivity
 	var m:float = channel.modulation
 	for asp in self.audio_stream_players:
-		if asp.channel_number == channel.number and ( not asp.request_release ):
+		if asp.channel_number == channel.number and ( not asp.request_release ) and asp.timer >= 0.0:
 			asp.modulation_sensitivity = ms
 			asp.modulation = m
 
@@ -1034,7 +1212,7 @@ func _apply_channel_modulation( channel:GodotMIDIPlayerChannelStatus ) -> void:
 func _apply_channel_hold( channel:GodotMIDIPlayerChannelStatus ) -> void:
 	var hold:bool = channel.hold
 	for asp in self.audio_stream_players:
-		if asp.channel_number == channel.number:
+		if asp.channel_number == channel.number and asp.timer >= 0.0:
 			asp.hold = hold and ( not asp.request_release )
 
 ## トラックイベント：RPNデータのMSBを設定
@@ -1143,6 +1321,8 @@ func _process_track_sys_ex( channel:GodotMIDIPlayerChannelStatus, event_args ) -
 ## MIDIシステムイベント：リセット
 func _process_track_sys_ex_reset_all_channels( ) -> void:
 	for audio_stream_player in self.audio_stream_players:
+		if audio_stream_player.timer < 0.0:
+			continue
 		audio_stream_player.hold = false
 		audio_stream_player.start_release( )
 
@@ -1167,12 +1347,23 @@ func _get_idle_player( ) -> AudioStreamPlayerADSR:
 	for audio_stream_player in self.audio_stream_players:
 		if not audio_stream_player.playing:
 			return audio_stream_player
+		# PHIA: 発音待ち（先行スケジュール済み）の音を奪うと
+		# その音が丸ごと欠けるので、奪取候補から外す。
+		if audio_stream_player.timer < 0.0:
+			continue
 		if audio_stream_player.releasing and audio_stream_player.volume_db < minimum_volume_db:
 			released_audio_stream_player = audio_stream_player
 			minimum_volume_db = audio_stream_player.volume_db
 		if oldest < audio_stream_player.using_timer:
 			oldest_audio_stream_player = audio_stream_player
 			oldest = audio_stream_player.using_timer
+	if oldest_audio_stream_player == null:
+		# 全て発音待ちなら、最も発音の遠いものを最後の手段で使う。
+		var farthest:float = 0.0
+		for audio_stream_player in self.audio_stream_players:
+			if audio_stream_player.timer < farthest:
+				farthest = audio_stream_player.timer
+				oldest_audio_stream_player = audio_stream_player
 
 	if released_audio_stream_player != null:
 		return released_audio_stream_player

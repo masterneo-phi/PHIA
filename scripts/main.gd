@@ -77,11 +77,14 @@ var _cell_palette_grid: Array = []  # sampled palette per cell (multi-mapset)
 var _cell_space_part_grid: Array = []
 var _cell_sheet_grid: Array = []
 var _stairs_dir_grid: Array = []  # "up" / "down" / "" per cell
+var _gate_cells: Dictionary = {}  # cell index -> magic-circle gate object
 var _lava_nodes: Array = []
 var _tab_drag_id := -1
 var _tab_drag_start_x := 0.0
 var _tab_dragging := false
 var _menu_font_size := 20
+var _window_width := 1280
+var _window_height := 1024
 var _tab_font_size := 20
 var _palette_icon_size := 0
 # NeoPHI map zoom (map_view.gd): integer zoom 1..8.  Mode 0 fits
@@ -559,6 +562,7 @@ func _ready() -> void:
 	_config_file_path = _initial_config_path()
 	_apply_default_paths()
 	_load_config(_config_file_path)
+	_apply_saved_window_size()
 	var last_cfg := String(_config.get("last_config_path", ""))
 	if last_cfg != "" and last_cfg != "user://phia.ini" and last_cfg != _config_file_path and FileAccess.file_exists(last_cfg):
 		_load_config(last_cfg)
@@ -1539,6 +1543,18 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 		# orange representative colour) is lava in 3D too.  Plain
 		# and deep water share the same sampled palette here, so
 		# the two stay indistinguishable from each other.
+		if part in ["bars", "fence"]:
+			# Some sheets paint the bars chip as sky (e.g.
+			# Stairs_Heaven idx9 is bright blue cloud): the
+			# impassable cell is open sky beside the platform,
+			# not iron bars (2026-12-23 live report).  Judge by
+			# the visual chip colour in this cell's own sheet.
+			var bentry: Dictionary = cell_palette.get("10", {})
+			var bbase: Array = bentry.get("base", [])
+			if bbase.size() >= 3 and float(bbase[2]) > 0.55 \
+					and float(bbase[2]) - float(bbase[0]) > 0.18 \
+					and float(bbase[1]) > float(bbase[0]):
+				part = "sky_void"
 		if part in ["water", "deep_water"]:
 			var wentry: Dictionary = cell_palette.get("15", {})
 			var wbase: Array = wentry.get("base", [])
@@ -1734,6 +1750,25 @@ func _corner_h(x: int, y: int, cx: int, cy: int) -> float:
 	return sum / float(n)
 
 
+func _terrain_h_smooth(fx: float, fy: float) -> float:
+	# Continuous height at a fractional cell position: smoothstep
+	# bilinear over cell-centre heights.  Per-cell plateau heights
+	# (only corners averaged) read as tiled steps with seams as
+	# soon as the camera tilts (2026-12-23 live report); a shared
+	# continuous field meets exactly at every cell boundary.
+	var x0 := int(floor(fx))
+	var y0 := int(floor(fy))
+	var tx := fx - float(x0)
+	var ty := fy - float(y0)
+	tx = tx * tx * (3.0 - 2.0 * tx)
+	ty = ty * ty * (3.0 - 2.0 * ty)
+	var h00 := _terrain_h_at(x0, y0)
+	var h10 := _terrain_h_at(x0 + 1, y0)
+	var h01 := _terrain_h_at(x0, y0 + 1)
+	var h11 := _terrain_h_at(x0 + 1, y0 + 1)
+	return lerpf(lerpf(h00, h10, tx), lerpf(h01, h11, tx), ty)
+
+
 func _neighbor_ground_color(x: int, y: int) -> Color:
 	# Base ground colour of a neighbouring cell for edge blending.
 	# Alpha 0 = do not blend (walls, water, objects...).  Barrier /
@@ -1803,12 +1838,15 @@ func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 						var amt := 0.42 if absf(off) > 0.49 else 0.16
 						vcol = vcol.lerp(Color(ncol.r * f, ncol.g * f,
 							ncol.b * f), amt)
-				quad.append([Vector3(fx, _corner_h(x, y,
-					1 if fx > 0.0 else -1, 1 if fz > 0.0 else -1)
-					if absf(fx) == 0.5 and absf(fz) == 0.5
-					else _terrain_h_at(x, y), fz), vcol])
+				var vh := _terrain_h_smooth(float(x) + fx, float(y) + fz)
+				var gx := _terrain_h_smooth(float(x) + fx + 0.08, float(y) + fz) \
+					- _terrain_h_smooth(float(x) + fx - 0.08, float(y) + fz)
+				var gz := _terrain_h_smooth(float(x) + fx, float(y) + fz + 0.08) \
+					- _terrain_h_smooth(float(x) + fx, float(y) + fz - 0.08)
+				var vn := Vector3(-gx / 0.16, 1.0, -gz / 0.16).normalized()
+				quad.append([Vector3(fx, vh, fz), vcol, vn])
 			for idx in [0, 2, 1, 0, 3, 2]:
-				st.set_normal(Vector3.UP)
+				st.set_normal(quad[idx][2])
 				st.set_color(quad[idx][1])
 				st.add_vertex(quad[idx][0])
 	var mi := MeshInstance3D.new()
@@ -1822,13 +1860,15 @@ func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 	mat.roughness = 1.0
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.set_meta("no_fade", true)
 	add_child(mi)
-	var lowest := _terrain_h_at(x, y)
 	var edge := x <= 0 or y <= 0 or x >= _map_w - 1 or y >= _map_h - 1
-	var skirt_col := Color(0.03, 0.05, 0.10) if edge else color.darkened(0.07)
-	var skirt := _box(self, p + Vector3(0, lowest - 0.14, 0),
-		Vector3(1.0, 0.28, 1.0), skirt_col)
-	skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if edge:
+		var lowest := _terrain_h_at(x, y)
+		var skirt := _box(self, p + Vector3(0, lowest - 0.30, 0),
+			Vector3(1.0, 0.60, 1.0), Color(0.03, 0.05, 0.10))
+		skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		skirt.set_meta("no_fade", true)
 
 # ------------------------------------------------------------- buildings
 ## Building inference from the flat board alone (the server map has
@@ -2161,6 +2201,8 @@ func _set_alpha(node_v: Variant, alpha: float) -> void:
 	if not is_instance_valid(node_v):
 		return
 	var node := node_v as Node
+	if node.has_meta("no_fade"):
+		return
 	# GeometryInstance3D.transparency alone does not fade the opaque
 	# shared materials here, so swap in a cached alpha duplicate of
 	# the original material (quantised, so fades reuse a few copies).
@@ -2268,9 +2310,9 @@ func _update_roofs(delta: float) -> void:
 				target = 1.0
 			elif _roof_mode in ["eaves", "auto"] \
 					and int(b["id"]) == player_b and facing and near_player:
-				target = 0.14
+				target = 0.34
 			elif _roof_mode == "cutaway" and has_interior and facing:
-				target = 0.12
+				target = 0.26
 			var cur := float((b["wall_alpha"] as Dictionary).get(idx, 1.0))
 			cur = lerpf(cur, target, k)
 			(b["wall_alpha"] as Dictionary)[idx] = cur
@@ -2305,7 +2347,7 @@ func _update_roofs(delta: float) -> void:
 			var target := 1.0
 			if dist > 0.01 and dist <= 5.5 \
 					and rel.normalized().dot(to_cam) > 0.35:
-				target = 0.14
+				target = 0.34
 			var cur := float(_occl_alpha.get(key, 1.0))
 			if absf(cur - target) < 0.01 and target >= 0.99:
 				continue
@@ -2558,6 +2600,18 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 		"bars":
 			_ground_tile(p, _vary(_pal_ground(Color(0.50, 0.48, 0.45)), x, y, 0.05))
 			_bars_cell(p, x, y)
+		"sky_void":
+			# Open sky beside a floating platform: a low cloud
+			# surface in the chip's sky colour, nothing standing.
+			var sky_col := _pal(x, y, Color(0.45, 0.65, 0.95), 10)
+			var cloud := _box(self, p + Vector3(0, -0.42, 0),
+				Vector3(1.0, 0.24, 1.0), sky_col)
+			cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			cloud.set_meta("no_fade", true)
+			_sphere(self, p + Vector3(-0.22, -0.30, 0.10), 0.30,
+				sky_col.lightened(0.18), Vector3(1.2, 0.45, 1.0))
+			_sphere(self, p + Vector3(0.24, -0.32, -0.14), 0.26,
+				sky_col.lightened(0.10), Vector3(1.2, 0.45, 1.0))
 		"plate":
 			# Pressure plate (o): a square plate set flush into the
 			# ground, no seam around it (user decision 2026-12-22).
@@ -2617,8 +2671,9 @@ func _ground_tile(p: Vector3, color: Color) -> void:
 	# blocks (tile seams). Tone drift comes from _vary (smooth in
 	# world space) and the triplanar grain texture, both continuous
 	# across cell boundaries.
-	var slab := _box(self, p + Vector3(0, -0.09, 0), Vector3(1.0, 0.18, 1.0), color)
+	var slab := _box(self, p + Vector3(0, -0.25, 0), Vector3(1.0, 0.5, 1.0), color)
 	slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	slab.set_meta("no_fade", true)
 
 
 # ---------------------------------------------------------------- parts
@@ -5386,9 +5441,28 @@ func _find_graphic_uncached(name: String) -> String:
 	return ""
 
 
+const _DEFAULT_GRA_BY_CODE := {
+	0x00: "LANU_Swordman", 0x01: "LANU_Oyaji", 0x02: "LANU_WolfK",
+	0x03: "w_j_rakshasa", 0x04: "LANU_GolemJ", 0x05: "t_skeltonr",
+	0x06: "t_ghost2", 0x07: "LANU_Slime", 0x40: "LANU_Swordman",
+	0x80: "LANU_Oyaji", 0x81: "Defboardobj", 0x82: "Defmagicobj",
+}
+
+
 func _build_voxel_actor(root: Node3D, actor: Dictionary) -> bool:
 	var graphic := String(actor.get("graphic", ""))
 	var path := _find_graphic(graphic)
+	if path == "":
+		# No graphic set / not found: NeoPHI falls back to the
+		# type's default graphic (skin Chara/Index.txt), not a
+		# capsule doll (2026-12-23 live report: default was a
+		# kokeshi).  Bundled skin defaults, by #m57 type code.
+		var dgra := String(_DEFAULT_GRA_BY_CODE.get(
+			int(actor.get("default_code", 1)), "LANU_Oyaji"))
+		var dpath := _find_graphic(dgra)
+		if dpath != "":
+			graphic = dgra
+			path = dpath
 	if path == "":
 		if graphic != "":
 			push_warning("PHIA: graphic not found, capsule fallback: " + graphic)
@@ -6279,6 +6353,13 @@ func _check_bigmap_watchdog() -> void:
 	if _net.map_size not in [121, 315]:
 		return
 	var reached := (_map_w_now == 21 and _map_h_now == 15) if _net.map_size == 315 else (_map_w_now == 11 and _map_h_now == 11)
+	if _map_w_now == 7 and _map_h_now == 7 and _bigmap_attempts >= 1:
+		# 7-cell world (World Mediation): the board stays 7x7
+		# however often 121/315 is requested.  Without this the
+		# watchdog re-sent #ex-map size forever and the repeated
+		# map renegotiation ate movement steps -- facing turned
+		# but the character never moved (2026-12-23 report).
+		reached = true
 	if reached:
 		_bigmap_attempts = 0
 		return
@@ -6294,6 +6375,9 @@ func _check_bigmap_watchdog() -> void:
 			_bigmap_attempts += 1
 			_net.send_line("#ex-map size=%d" % _net.map_size)
 			_bigmap_pending_since = now - 800 + 1500
+		else:
+			_bigmap_attempts = 0
+			_bigmap_pending_since = 0
 
 func _on_net_event(event: Dictionary) -> void:
 	_net_events_this_frame += 1
@@ -6411,6 +6495,13 @@ func _on_net_event(event: Dictionary) -> void:
 			_bgm_busy_until = Time.get_ticks_msec() + BGM_SETTLE_MSEC
 			_online = false
 			_connecting = true
+			_login_announced_name = ""
+			_bigmap_attempts = 0
+			_bigmap_pending_since = 0
+			_newmap_fell_back = false
+			_held_moves.clear()
+			if _chat_edit != null and _chat_edit.has_focus():
+				_chat_edit.release_focus()
 			_camera_focus_valid = false
 			_reset_pet_trails()
 			_refresh_connection_chrome()
@@ -6537,9 +6628,15 @@ func _sample_palette(sheet: String) -> Dictionary:
 
 
 func _clear_world() -> void:
+	# Keep the non-world service nodes: audio players and HTTP
+	# requests are direct children too, and freeing them here
+	# left freed references that crashed on reconnect
+	# (2026-12-23 live report: disconnect -> reconnect fell).
+	var keep: Array = [_camera, _env_node, _sun, _fill, _ui_layer,
+		_bgm_player, _midi_player, _image_http, _http, _update_http]
+	keep.append_array(_se_players)
 	for child in get_children().duplicate():
-		if child == _camera or child == _env_node or child == _sun \
-				or child == _fill or child == _ui_layer:
+		if child in keep:
 			continue
 		(child as Node).free()
 	_water_nodes.clear()
@@ -6795,6 +6892,24 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	if _chip_mapping_cache.is_empty():
 		_chip_mapping_cache = _load_json("res://data/chip_parts.json")
 	_setup_board(board, _chip_mapping_cache)
+	# A gate (magic-circle object) standing on stairs terrain
+	# read as plain stairs, hiding the gate (2026-12-23 report,
+	# still unfixed after the object mapping was corrected).
+	# The gate cell itself is flat plaza under the circle.
+	if _object_table.is_empty():
+		_object_table = _load_json("res://data/object_parts.json")
+	_gate_cells.clear()
+	for obj_v in objects:
+		var go: Dictionary = obj_v
+		var gdir := String(go.get("dir", "F")).substr(0, 1)
+		var gvariant: String = {"N": "B", "E": "R", "S": "F", "W": "L"}.get(gdir, gdir)
+		if String(_object_entry(String(go.get("gra", "")), gvariant).get("part", "")) == "magic_circle":
+			var gx := int(go.get("x", -1))
+			var gy := int(go.get("y", -1))
+			if gx >= 0 and gy >= 0 and gx < w and gy < h:
+				_gate_cells[gy * w + gx] = true
+				if String(_part_grid[gy * w + gx]) in ["stairs", "stairs_down", "stairs_up"]:
+					_part_grid[gy * w + gx] = "cobble"
 	_pt = _prof_add("setup", _pt)
 	# Slab: persistent, resized only when the board size changes.
 	if _slab_nodes.is_empty() or not is_instance_valid(_slab_nodes[0]):
@@ -6813,6 +6928,8 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			var abs_key := "%d,%d" % [_origin.x + x, _origin.y + y]
 			seen_cells[abs_key] = true
 			var sig := _cell_sig(chip_ids, w, h, x, y, heights, sheet)
+			if _gate_cells.has(y * w + x):
+				sig += "|gate"
 			var entry: Dictionary = _cell_holders.get(abs_key, {})
 			if not entry.is_empty() and String(entry.get("sig", "")) == sig \
 					and is_instance_valid(entry.get("holder")):
@@ -7113,6 +7230,7 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 		else:
 			var actor := {"x": cx, "y": cy, "name": name, "dir": dir,
 				"graphic": String(ch.get("gra", "")),
+				"default_code": int(ch.get("default", 0)),
 				"debu": String(ch.get("gigant", "")) in ["*", "B"],
 				"big": big,
 				"lying": _is_corpse_name(String(ch.get("gra", ""))) \
@@ -7965,6 +8083,27 @@ func _choose_unew_root() -> void:
 			_log("unew展開先: " + path))
 
 
+func _apply_saved_window_size() -> void:
+	# NeoPHI restores the saved window size at startup
+	# ([Disp] WindowWidth/WindowHeight, default 1280x1024) and
+	# caps it at the largest screen.  PHIA never read it, so it
+	# stayed at the small initial window (2026-12-23 report).
+	if DisplayServer.get_name() == "headless":
+		return
+	var max_w := 0
+	var max_h := 0
+	for i in DisplayServer.get_screen_count():
+		var sc := DisplayServer.screen_get_size(i)
+		max_w = maxi(max_w, sc.x)
+		max_h = maxi(max_h, sc.y)
+	if max_w > 0 and max_h > 0:
+		get_window().max_size = Vector2i(max_w, max_h)
+		get_window().size = Vector2i(mini(_window_width, max_w),
+			mini(_window_height, max_h))
+	else:
+		get_window().size = Vector2i(_window_width, _window_height)
+
+
 func _load_neophi_ini_common() -> void:
 	# NeoPHI.ini common keys are read first; phia.ini [phia]
 	# values then override them. PHIA-only settings never rewrite
@@ -7999,6 +8138,10 @@ func _load_neophi_ini_common() -> void:
 		_move_repeat_ms = clampi(int(cfg.get_value("Disp", "MoveRepeatMs", 60)), 0, 500)
 		_move_repeat_start_ms = clampi(int(cfg.get_value("Disp", "MoveRepeatStartMs", 200)), 0, 1000)
 		_menu_font_size = clampi(int(cfg.get_value("Disp", "MenuFontSize", _menu_font_size)), 10, 48)
+		var ww := int(cfg.get_value("Disp", "WindowWidth", 1280))
+		_window_width = ww if ww >= 320 else 1280
+		var wh := int(cfg.get_value("Disp", "WindowHeight", 1024))
+		_window_height = wh if wh >= 240 else 1024
 		var icon_size := int(cfg.get_value("Disp", "ToolbarIconSize", 0))
 		if icon_size > 0:
 			_palette_icon_size = clampi(icon_size, 0, 64)
@@ -8077,6 +8220,12 @@ func _load_config(path: String = "") -> bool:
 		_palette_icon_size = clampi(int(cfg.get_value("phia", "palette_icon", _palette_icon_size)), 0, 64)
 	_tab_font_size = _menu_font_size
 	_automap_size_px = clampi(int(cfg.get_value("phia", "automap_size", 256)), 128, 512)
+	if cfg.has_section_key("phia", "window_w"):
+		var pww := int(cfg.get_value("phia", "window_w", 1280))
+		_window_width = pww if pww >= 320 else 1280
+	if cfg.has_section_key("phia", "window_h"):
+		var pwh := int(cfg.get_value("phia", "window_h", 1024))
+		_window_height = pwh if pwh >= 240 else 1024
 	_shadow_enabled = bool(cfg.get_value("phia", "shadow", true))
 	_log_delete_tag = bool(cfg.get_value("phia", "log_delete_tag", false))
 	_log_save_time = bool(cfg.get_value("phia", "log_save_time", true))
@@ -8170,6 +8319,11 @@ func _save_config() -> void:
 	cfg.set_value("phia", "menu_font", _menu_font_size)
 	cfg.set_value("phia", "tab_font", _menu_font_size)
 	cfg.set_value("phia", "automap_size", _automap_size_px)
+	if DisplayServer.get_name() != "headless" and get_window().size.x >= 320 and get_window().size.y >= 240:
+		_window_width = get_window().size.x
+		_window_height = get_window().size.y
+	cfg.set_value("phia", "window_w", _window_width)
+	cfg.set_value("phia", "window_h", _window_height)
 	cfg.set_value("phia", "shadow", _shadow_enabled)
 	cfg.set_value("phia", "log_delete_tag", _log_delete_tag)
 	cfg.set_value("phia", "log_save_time", _log_save_time)
@@ -8215,6 +8369,8 @@ func _save_config() -> void:
 	cfg.set_value("Disp", "MoveRepeatMs", _move_repeat_ms)
 	cfg.set_value("Disp", "MoveRepeatStartMs", _move_repeat_start_ms)
 	cfg.set_value("Disp", "MenuFontSize", _menu_font_size)
+	cfg.set_value("Disp", "WindowWidth", _window_width)
+	cfg.set_value("Disp", "WindowHeight", _window_height)
 	cfg.set_value("Disp", "ToolbarIconSize", _palette_icon_size)
 	cfg.set_value("Disp", "ToolbarCols", _toolbar_cols)
 	cfg.set_value("Disp", "LogFontSize", _log_font_manual)
@@ -8521,7 +8677,12 @@ func _bgm_gate_tick() -> void:
 		return
 	# NeoPHI: a flowing receive burst extends the settle wait;
 	# a few lines (speech echo) do not.
-	if _net_events_this_frame > BGM_BUSY_EVENTS or _connecting:
+	# NeoPHIの判定は「受信が溜まっている量」で、処理した件数
+	# ではない。PHIAは処理件数で判定していたため、通常プレイ
+	# 中の受信バーストでもゲートが閉じて曲がブツっと止まり、
+	# 1.2秒後にシーク再開していた。接続・世界移動の間だけ
+	# 伸ばし、終わってから BGM_SETTLE_MSEC 後に鳴らす。
+	if _connecting:
 		_bgm_busy_until = Time.get_ticks_msec() + BGM_SETTLE_MSEC
 	_net_events_this_frame = 0
 	if _bgm_suspended():
@@ -9850,9 +10011,10 @@ func _build_title_overlay() -> void:
 	hint.offset_bottom = -32
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_overlay.add_child(hint)
-	_title_overlay.gui_input.connect(func(event: InputEvent) -> void:
-		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
-			_open_action())
+	# NeoPHI: clicking the title does nothing.  The second click
+	# of the launch double-click used to land here and pop the
+	# connect dialog open at startup (2026-12-23 live report).
+	_title_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ui_layer.add_child(_title_overlay)
 
 
@@ -13078,9 +13240,9 @@ func _soundfont_path() -> String:
 func _stop_bgm() -> void:
 	_bgm_focus_paused = false
 	_bgm_gate_paused = false
-	if _midi_player != null:
+	if _midi_player != null and is_instance_valid(_midi_player):
 		_midi_player.stop()
-	if _bgm_player != null:
+	if _bgm_player != null and is_instance_valid(_bgm_player):
 		_bgm_player.stop()
 	_bgm_current = ""
 	_bgm_path = ""
@@ -13107,10 +13269,13 @@ func _play_bgm_path(path: String, label: String = "") -> bool:
 		if sf == "":
 			_log("MIDI用サウンドフォントが見つかりません")
 			return false
-		if _midi_player == null:
+		if _midi_player == null or not is_instance_valid(_midi_player):
 			_midi_player = MidiPlayer.new()
 			_midi_player.load_all_voices_from_soundfont = true
-			_midi_player.max_polyphony = 64
+			# 先行スケジュール分（発音待ちの音）もプレイヤーを
+			# 占有するので、NeoPHIの64より余裕を持たせる。
+			# 足りないと鳴っている音を奪ってブツっと切れる。
+			_midi_player.max_polyphony = 128
 			_midi_player.volume_db = -10.0
 			_midi_player.loop = true
 			_midi_player.schedule_ahead_second = 0.55
@@ -13236,7 +13401,7 @@ func _check_update(manual: bool) -> void:
 		if manual:
 			_log("更新を確認中です")
 		return
-	if _update_http == null:
+	if _update_http == null or not is_instance_valid(_update_http):
 		_update_http = HTTPRequest.new()
 		_update_http.timeout = 15.0
 		_update_http.request_completed.connect(_on_update_completed)
@@ -13553,7 +13718,17 @@ func _apply_map_zoom_distance() -> void:
 	# cells double instead of the board merely shrinking.
 	if _eagle_active:
 		return
-	_dist_target = clampf(24.0 / float(maxi(_map_zoom, 1)) \
+	var eff_zoom := float(maxi(_map_zoom, 1))
+	if _map_zoom_mode == 0 and _map_w_now > 0 and _map_w_now <= 11 \
+			and _map_h_now <= 11:
+		# 11x11 / 7-cell worlds: NeoPHI fit zoom rises to 2 / 3
+		# (cells 2x / 3x the 21x15 zoom-1 size), which in 3D put
+		# the camera at distance 12 / 8 and read as far too
+		# large (2026-12-23 live reports, both sizes).  Cap the
+		# fit zoom at 1.5 there (distance 16).  Fixed-zoom mode
+		# is the user's explicit choice and is untouched.
+		eff_zoom = minf(eff_zoom, 1.5)
+	_dist_target = clampf(24.0 / eff_zoom \
 			/ _camera_zoom_factor, 3.0, 64.0)
 
 
@@ -13915,7 +14090,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.31")
+	check.call("version", VERSION == "0.1.32")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -14117,6 +14292,9 @@ func _run_test_v012() -> void:
 	# early-dispatched notes clamp and sound early (tempo wobble).
 	check.call("midi head silence", Bank.head_silent_second
 		> _midi_player.schedule_ahead_second)
+	check.call("midi pending queue", _midi_player.has_method("_execute_pending_events")
+		and _midi_player.has_method("_shadow_apply")
+		and _midi_player.max_polyphony >= 128)
 	# NeoPHI BGM gate: suspended while connecting / settling.
 	var saved_online := _online
 	var saved_connecting := _connecting
