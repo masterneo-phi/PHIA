@@ -416,6 +416,10 @@ func _dispatch(text: String) -> void:
 		var pet := _parse_pet(text)
 		if not pet.is_empty():
 			_emit(pet)
+	elif text.begins_with("#ex-job "):
+		var job := _parse_ex_job(text)
+		if not job.is_empty():
+			_emit(job)
 	elif text.begins_with("#cond "):
 		_emit({"type": "cond", "text": text.substr(6)})
 	elif text == "#m-edit":
@@ -454,15 +458,35 @@ func answer_transfer(yes: bool) -> void:
 
 
 func _begin_transfer(server: String) -> void:
+	# NeoPHI parser form: "#ch-srv <host> [port]" (space separated,
+	# port omitted = default 20017).  A "host:port" form is also
+	# accepted.  Reading only host:port made every gate fail with
+	# 転送先の世界が見つかりません (2026-12-23 live report).
 	if _transfer_stage != "":
 		return
-	var idx := server.rfind(":")
-	if idx <= 0 or not server.substr(idx + 1).is_valid_int():
+	var parts := server.split(" ", false)
+	if parts.is_empty():
 		_send_queue.append("#no-srv")
 		_emit({"type": "message", "text": "転送先の世界が見つかりません"})
 		return
-	_transfer_host = server.substr(0, idx)
-	_transfer_port = int(server.substr(idx + 1))
+	if parts.size() == 1 and parts[0].contains(":"):
+		var idx := parts[0].rfind(":")
+		if idx <= 0 or not parts[0].substr(idx + 1).is_valid_int():
+			_send_queue.append("#no-srv")
+			_emit({"type": "message", "text": "転送先の世界が見つかりません"})
+			return
+		_transfer_host = parts[0].substr(0, idx)
+		_transfer_port = int(parts[0].substr(idx + 1))
+	else:
+		_transfer_host = parts[0]
+		_transfer_port = 20017
+		if parts.size() >= 2:
+			if not parts[1].is_valid_int():
+				_send_queue.append("#no-srv")
+				_emit({"type": "message",
+					"text": "転送先の世界が見つかりません"})
+				return
+			_transfer_port = int(parts[1])
 	if _transfer_host.to_lower() != host.to_lower():
 		_transfer_stage = "confirm"
 		_transfer_deadline = Time.get_ticks_msec() / 1000.0 + CONNECT_TIMEOUT
@@ -478,12 +502,12 @@ func _start_gate(p_host: String, p_port: int) -> void:
 	_dst_tcp = StreamPeerTCP.new()
 	_dst_in = PackedByteArray()
 	_dst_out = PackedByteArray()
+	_emit({"type": "message", "text": "転送先世界へゲート接続開始..."})
 	if _dst_tcp.connect_to_host(p_host, p_port) != OK:
 		_fail_stay("転送先の世界が見つかりません", "#no-srv")
 		return
 	_transfer_stage = "connecting"
 	_transfer_deadline = Time.get_ticks_msec() / 1000.0 + CONNECT_TIMEOUT
-	_emit({"type": "message", "text": "転送先世界へゲート接続開始..."})
 
 
 func _close_dst() -> void:
@@ -915,6 +939,30 @@ func _parse_eagle_row(raw: PackedByteArray) -> void:
 			break
 		_eagle_cells[row * _eagle_w + x] = {"chip": raw[i],
 			"attr": raw[i + 1]}
+
+
+static func _parse_ex_job(text: String) -> Dictionary:
+	# NeoPHI phi_parser._parse_ex_job, same shape:
+	# #ex-job self "<job>" "<sex>"
+	# #ex-job chr "<name>" "<job>" "<sex>"
+	var quoted: Array = []
+	var i := 0
+	while i < text.length():
+		var q1 := text.find("\"", i)
+		if q1 < 0:
+			break
+		var q2 := text.find("\"", q1 + 1)
+		if q2 < 0:
+			break
+		quoted.append(text.substr(q1 + 1, q2 - q1 - 1))
+		i = q2 + 1
+	if text.begins_with("#ex-job self") and quoted.size() >= 2:
+		return {"type": "jobSelf", "job": String(quoted[0]),
+			"sex": String(quoted[1])}
+	if text.begins_with("#ex-job chr") and quoted.size() >= 3:
+		return {"type": "jobChr", "chr": String(quoted[0]),
+			"job": String(quoted[1]), "sex": String(quoted[2])}
+	return {}
 
 
 func _parse_pet(text: String) -> Dictionary:

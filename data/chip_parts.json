@@ -69,6 +69,39 @@
     "part": "wall",
     "stories": 2,
     "roof_color": "#5c70a0"
+   },
+   "21": {
+    "part": "storehouse"
+   },
+   "22": {
+    "part": "mist"
+   },
+   "23": {
+    "part": "antimagic"
+   },
+   "24": {
+    "part": "barrier_astral"
+   },
+   "25": {
+    "part": "invisible"
+   },
+   "26": {
+    "part": "lava"
+   },
+   "27": {
+    "part": "stairs"
+   },
+   "28": {
+    "part": "bridge"
+   },
+   "29": {
+    "part": "wood_floor"
+   },
+   "30": {
+    "part": "door_open"
+   },
+   "31": {
+    "part": "stairs_down"
    }
   },
   "RealTown": {

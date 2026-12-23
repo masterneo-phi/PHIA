@@ -227,7 +227,7 @@ class GodotMIDIPlayerChannelStatusRPN:
 ## PHIA: 先行スケジュール秒数。イベントをこの秒数だけ早めに
 ## 発行し、サンプル先頭の無音の中で発音時刻を待たせる。
 ## 3D描画の重いフレームが発音を遅らせるのを防ぐ。
-@export_range (0.0, 0.5) var schedule_ahead_second:float = 0.35
+@export_range (0.0, 0.8) var schedule_ahead_second:float = 0.55
 ## 全ての音をサウンドフォントから読むか？
 @export var load_all_voices_from_soundfont:bool = true
 ## サウンドフォント
@@ -674,11 +674,21 @@ func _stop_all_notes( ) -> void:
 
 ## 毎フレーム処理
 ## @param	delta
+var _last_process_usec:int = 0
+
 func _process( delta:float ) -> void:
+	# PHIA: advance musical time by the wall clock, not the frame
+	# delta.  Engine delta is capped/smoothed, so a long 3D frame
+	# stretched the tempo (notes dispatched late, then bunched).
+	var now_usec:int = Time.get_ticks_usec( )
+	var wall_delta:float = delta
+	if self._last_process_usec > 0:
+		wall_delta = clampf( float( now_usec - self._last_process_usec ) / 1000000.0, 0.0, 1.0 )
+	self._last_process_usec = now_usec
 	if self.smf_data != null:
 		if self.playing:
 			self._apply_due_tempos( )
-			self.position += float( self.smf_data.timebase ) * delta * self.seconds_to_timebase * self.play_speed
+			self.position += float( self.smf_data.timebase ) * wall_delta * self.seconds_to_timebase * self.play_speed
 			self._process_track( )
 
 	for asp in self.audio_stream_players:

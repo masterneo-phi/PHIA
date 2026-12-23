@@ -1,6 +1,7 @@
 extends Node3D
 
 const VERSION := PhiVersion.VERSION
+const PhiCombatFx := preload("res://scripts/combat_fx.gd")
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -27,7 +28,7 @@ var _camera: Camera3D
 var _yaw := 0.0                   # degrees, 0 = camera south, looking north (NeoPHI north-fix)
 var _yaw_target := 0.0
 var _camera_fixed := false        # menu option: lock to north view
-var _auto_camera_returning := false  # non-FIX: ease back north on move start
+var _auto_camera_returning := false  # FIX only: ease back north on move start
 var _camera_guide: Label
 var _camera_fix_menu_items: Array = []
 const BASE_PITCH := 40.0  # user choice 2026-12-23: base pitch 40 degrees
@@ -211,6 +212,15 @@ var _bgm_enabled := true
 var _bgm_deactivate := false
 var _bgm_focus_paused := false
 var _bgm_paused_position := 0.0
+# NeoPHI BGM gate (stage 74/80): while receive activity is flowing
+# (connect/login/transfer flood) BGM stays paused, and only starts
+# BGM_SETTLE_MSEC after the flow stops, so the first note is not
+# stretched into a long tone by the login processing.
+const BGM_BUSY_EVENTS := 30
+const BGM_SETTLE_MSEC := 1200
+var _bgm_busy_until := 0
+var _bgm_gate_paused := false
+var _net_events_this_frame := 0
 var _se_enabled := true
 var _automap_enabled := true
 var _log_image_enabled := true
@@ -338,6 +348,7 @@ var _layout_v := 0
 var _compass_panel: PanelContainer
 var _compass_view: Control
 var _title_overlay: Control
+var _title_logo: TextureRect
 var _explicit_map := false
 var _roof_cli := false
 var _list_lines_v012: Array = []
@@ -380,6 +391,7 @@ var _detect_list_window: PhiAppraisalWindow
 var _analyze_list_window: PhiAppraisalWindow
 var _bubbles: Dictionary = {}
 var _name_plates: Array = []
+var _door_metal_cache: Dictionary = {}  # abs cell -> bool, stable door material
 var _midi_player: MidiPlayer = null
 var _bgm_speed := 100
 var _bgm_path := ""
@@ -449,6 +461,8 @@ var _panel_drag: PanelContainer
 var _panel_offset := Vector2.ZERO
 var _self_pet: Dictionary = {}
 var _self_job := ""
+var _jobs_by_chr: Dictionary = {}
+var _caster_tracker = PhiCombatFx.CasterTracker.new()
 var _self_sex := ""
 var _cond_flags: Dictionary = {}
 var _mode_attack := false
@@ -663,6 +677,7 @@ func _process(delta: float) -> void:
 	_check_bigmap_watchdog()
 	if _online:
 		_update_fast_mode()
+	_bgm_gate_tick()
 	for tab_v in _tabs:
 		var tab_net: PhiNet = (tab_v as Dictionary)["net"]
 		if tab_net != null:
@@ -1715,6 +1730,32 @@ func _corner_h(x: int, y: int, cx: int, cy: int) -> float:
 	return sum / float(n)
 
 
+func _neighbor_ground_color(x: int, y: int) -> Color:
+	# Base ground colour of a neighbouring cell for edge blending.
+	# Alpha 0 = do not blend (walls, water, objects...).  Barrier /
+	# storehouse cells blend as the space ground they imitate, so
+	# blending never reveals them.
+	var part := _part_at(x, y)
+	match part:
+		"grass", "flower_grass", "tree", "rock", "fence", "signpost", \
+				"crate", "stairs", "stairs_up", "stairs_down":
+			return _pal_ground(Color(0.26, 0.56, 0.25))
+		"dirt":
+			return _pal(x, y, Color(0.62, 0.48, 0.34))
+		"sand":
+			return _pal(x, y, Color(0.86, 0.76, 0.55))
+		"cobble", "floor_stone":
+			return _pal(x, y, Color(0.50, 0.51, 0.56))
+		"snow":
+			return _pal(x, y, Color(0.92, 0.94, 0.97))
+		"mist_floor":
+			return _pal(x, y, Color(0.55, 0.58, 0.62))
+		"barrier_monster", "barrier_intelligent", "barrier_astral", \
+				"antimagic", "storehouse":
+			return _pal_entry(_space_pal_entry, Color(0.26, 0.56, 0.25))
+	return Color(0, 0, 0, 0)
+
+
 func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 	# Subdivided ground quad with vertex colours from smooth
 	# world-space noise, so tone drifts continuously across cell
@@ -1733,19 +1774,39 @@ func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 				var fz := -0.5 + float(c.y) / float(n)
 				var wx := float(x + _origin.x) + fx
 				var wy := float(y + _origin.y) + fz
-				var wave := sin(wx * 1.9 + wy * 1.3) * 0.5 \
-					+ sin(wy * 2.7 - wx * 0.9 + 1.7) * 0.35 \
-					+ sin((wx + wy) * 4.1) * 0.15
-				var f := 1.0 + wave * 0.055
+				var wave := sin(wx * 1.1 + wy * 0.8) * 0.5 \
+					+ sin(wy * 1.6 - wx * 0.6 + 1.7) * 0.35 \
+					+ sin((wx + wy) * 2.6) * 0.15
+				var f := 1.0 + wave * 0.038
+				# Fine mottling (world-space, continuous): small
+				# light/dark patches so natural ground has tooth
+				# without a per-cell pattern.
+				f *= 1.0 + 0.030 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
+					* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
+				# Edge blend: vertices near a different ground part
+				# lean toward that part's colour, so grass/flower/
+				# road boundaries grade instead of cutting a square.
+				var vcol := Color(color.r * f, color.g * f, color.b * f)
+				for axis in 2:
+					var off: float = fx if axis == 0 else fz
+					if absf(off) < 0.24:
+						continue
+					var step := 1 if off > 0.0 else -1
+					var ncol := _neighbor_ground_color(
+						x + (step if axis == 0 else 0),
+						y + (step if axis == 1 else 0))
+					if ncol.a > 0.0:
+						var amt := 0.42 if absf(off) > 0.49 else 0.16
+						vcol = vcol.lerp(Color(ncol.r * f, ncol.g * f,
+							ncol.b * f), amt)
 				quad.append([Vector3(fx, _corner_h(x, y,
 					1 if fx > 0.0 else -1, 1 if fz > 0.0 else -1)
 					if absf(fx) == 0.5 and absf(fz) == 0.5
-					else _terrain_h_at(x, y), fz),
-					Color(color.r * f, color.g * f, color.b * f)])
+					else _terrain_h_at(x, y), fz), vcol])
 			for idx in [0, 2, 1, 0, 3, 2]:
+				st.set_normal(Vector3.UP)
 				st.set_color(quad[idx][1])
 				st.add_vertex(quad[idx][0])
-	st.generate_normals()
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.position = p
@@ -1753,14 +1814,14 @@ func _terrain_tile(p: Vector3, x: int, y: int, color: Color) -> void:
 	mat.vertex_color_use_as_albedo = true
 	mat.albedo_texture = _grain_texture()
 	mat.uv1_triplanar = true
-	mat.uv1_scale = Vector3(0.32, 0.32, 0.32)
+	mat.uv1_scale = Vector3(0.55, 0.55, 0.55)
 	mat.roughness = 1.0
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 	var lowest := _terrain_h_at(x, y)
 	var edge := x <= 0 or y <= 0 or x >= _map_w - 1 or y >= _map_h - 1
-	var skirt_col := Color(0.03, 0.05, 0.10) if edge else color.darkened(0.18)
+	var skirt_col := Color(0.03, 0.05, 0.10) if edge else color.darkened(0.07)
 	var skirt := _box(self, p + Vector3(0, lowest - 0.14, 0),
 		Vector3(1.0, 0.28, 1.0), skirt_col)
 	skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -2112,6 +2173,7 @@ func _set_alpha(node_v: Variant, alpha: float) -> void:
 			if not _alpha_mats.has(key):
 				var dup := orig.duplicate() as StandardMaterial3D
 				dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				dup.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 				dup.albedo_color.a *= alpha
 				_alpha_mats[key] = dup
 			mi.material_override = _alpha_mats[key]
@@ -2197,9 +2259,12 @@ func _update_roofs(delta: float) -> void:
 					and (to_wall.length() < 0.01 \
 						or to_wall.normalized().dot(cam_dir) > 0.15)
 			var target := 1.0
-			if _roof_mode in ["eaves", "auto"] \
+			if _part_at(cx, cy) in ["bars", "fence", "glass_wall",
+					"window_wall"]:
+				target = 1.0
+			elif _roof_mode in ["eaves", "auto"] \
 					and int(b["id"]) == player_b and facing and near_player:
-				target = 0.32
+				target = 0.14
 			elif _roof_mode == "cutaway" and has_interior and facing:
 				target = 0.12
 			var cur := float((b["wall_alpha"] as Dictionary).get(idx, 1.0))
@@ -2226,6 +2291,8 @@ func _update_roofs(delta: float) -> void:
 			if cx < 0 or cy < 0 or cx >= _map_w or cy >= _map_h:
 				continue
 			var part := _part_at(cx, cy)
+			if part in ["bars", "fence", "glass_wall", "window_wall"]:
+				continue
 			if not (part in WALL_PARTS or part in ["tree", "rock", "cliff", "rock_wall"]):
 				continue
 			var rel := Vector2(float(cx - _player_cell.x),
@@ -2234,7 +2301,7 @@ func _update_roofs(delta: float) -> void:
 			var target := 1.0
 			if dist > 0.01 and dist <= 5.5 \
 					and rel.normalized().dot(to_cam) > 0.35:
-				target = 0.32
+				target = 0.14
 			var cur := float(_occl_alpha.get(key, 1.0))
 			if absf(cur - target) < 0.01 and target >= 0.99:
 				continue
@@ -2327,13 +2394,13 @@ func _joint_lines(p: Vector3, x: int, y: int, col: Color) -> void:
 	# offset so no joint falls on a cell boundary. The pattern is
 	# continuous across cells (period 0.5, staggered), so it reads
 	# as paving, not as the tile grid.
-	var soft := Color(col.r, col.g, col.b, 0.45)
+	var soft := Color(col.r, col.g, col.b, 0.16)
 	for off in [-0.25, 0.25]:
-		_box(self, p + Vector3(0, 0.006, off), Vector3(1.0, 0.012, 0.03), soft)
+		_box(self, p + Vector3(0, 0.006, off), Vector3(1.0, 0.012, 0.018), soft)
 	var stagger := 0.25 if y % 2 == 0 else -0.25
 	for off in [-0.25, 0.25]:
 		var vx: float = clampf(stagger + off, -0.48, 0.48)
-		_box(self, p + Vector3(vx, 0.006, 0), Vector3(0.03, 0.012, 1.0), soft)
+		_box(self, p + Vector3(vx, 0.006, 0), Vector3(0.018, 0.012, 1.0), soft)
 
 func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 	# Render exactly like the space terrain of this mapset.
@@ -2351,24 +2418,22 @@ func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 		space_pal = (_cell_palette_grid[sidx] as Dictionary).get("0", space_pal)
 	match space_part:
 		"cobble":
-			_ground_tile(p, _vary(_pal_entry(space_pal,
-				Color(0.50, 0.51, 0.56)), x, y, 0.05))
-			_joint_lines(p, x, y, _pal_entry(space_pal,
-				Color(0.34, 0.35, 0.40), -1))
+			_terrain_tile(p, x, y, _pal_entry(space_pal,
+				Color(0.50, 0.51, 0.56)))
 		"floor_stone":
-			_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
-				_vary(_pal_entry(space_pal, Color(0.48, 0.48, 0.52)), x, y, 0.06))
+			_terrain_tile(p, x, y, _pal_entry(space_pal,
+				Color(0.48, 0.48, 0.52)))
 			_joint_lines(p, x, y, _pal_entry(space_pal,
 				Color(0.30, 0.30, 0.34), -1))
 		"snow":
-			_ground_tile(p, _vary(_pal_entry(space_pal,
-				Color(0.92, 0.94, 0.97)), x, y, 0.03))
+			_terrain_tile(p, x, y, _pal_entry(space_pal,
+				Color(0.92, 0.94, 0.97)))
 		"sand":
-			_ground_tile(p, _vary(_pal_entry(space_pal,
-				Color(0.86, 0.76, 0.55)), x, y, 0.05))
+			_terrain_tile(p, x, y, _pal_entry(space_pal,
+				Color(0.86, 0.76, 0.55)))
 		_:
-			_ground_tile(p, _vary(_pal_entry(space_pal,
-				Color(0.26, 0.56, 0.25)), x, y, 0.07))
+			_terrain_tile(p, x, y, _pal_entry(space_pal,
+				Color(0.26, 0.56, 0.25)))
 			if _hash2(x, y, 11) % 3 == 0:
 				_grass_tuft(p, x, y)
 
@@ -2378,19 +2443,18 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 	var p := _cell_pos(x, y)
 	match part:
 		"grass":
-			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.26, 0.56, 0.25)), x, y, 0.07))
+			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
 			if _hash2(x, y, 11) % 3 == 0:
 				_grass_tuft(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"flower_grass":
-			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.29, 0.59, 0.27)), x, y, 0.07))
+			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
 			_flowers(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"dirt":
-			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.62, 0.48, 0.34)), x, y, 0.08))
+			_terrain_tile(p, x, y, _pal(x, y, Color(0.62, 0.48, 0.34)))
 		"sand":
-			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.86, 0.76, 0.55)), x, y, 0.05))
+			_terrain_tile(p, x, y, _pal(x, y, Color(0.86, 0.76, 0.55)))
 		"cobble":
-			_ground_tile(p, _vary(_pal(x, y, Color(0.50, 0.51, 0.56)), x, y, 0.05))
-			_joint_lines(p, x, y, _pal(x, y, Color(0.34, 0.35, 0.40), -1))
+			_terrain_tile(p, x, y, _pal(x, y, Color(0.50, 0.51, 0.56)))
 		"stone_floor":
 			_box(self, p + Vector3(0, 0.225, 0), Vector3(1.0, 0.45, 1.0),
 				_vary(Color(0.62, 0.60, 0.58), x, y, 0.05))
@@ -2414,7 +2478,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			if base > 0.0:
 				_box(self, p + Vector3(0, 0.225, 0), Vector3(1.0, 0.45, 1.0), Color(0.62, 0.60, 0.58))
 			else:
-				_terrain_tile(p, x, y, _vary(_pal_ground(Color(0.26, 0.56, 0.25)), x, y, 0.07))
+				_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
 				base = _terrain_h_at(x, y)
 			_tree(p + Vector3(0, base, 0), x, y)
 		"rock":
@@ -2428,15 +2492,15 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				_ground_tile(p, Color(0.40, 0.38, 0.36))
 				_rock_wall_cell(p, x, y, "cliff")
 			else:
-				_terrain_tile(p, x, y, _vary(_pal_ground(Color(0.30, 0.56, 0.27)), x, y, 0.07))
+				_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
 				_rock(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"fence":
-			_terrain_tile(p, x, y, _vary(_pal_ground(Color(0.26, 0.56, 0.25)), x, y, 0.07))
+			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
 			_fence(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"bridge":
 			_bridge_cell(p, x, y)
 		"stairs", "stairs_up", "stairs_down":
-			_ground_tile(p, _vary(_pal_ground(Color(0.28, 0.57, 0.26)), x, y, 0.07))
+			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
 			var sdir := "down" if part == "stairs_down" else "up"
 			var sdidx := y * _map_w + x
 			if sdidx < _stairs_dir_grid.size() and String(_stairs_dir_grid[sdidx]) != "":
@@ -2449,10 +2513,10 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_ground_tile(p, Color(0.46, 0.47, 0.52))
 			_lamp(p)
 		"signpost":
-			_terrain_tile(p, x, y, _vary(Color(0.28, 0.57, 0.26), x, y, 0.07))
+			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
 			_signpost(p + Vector3(0, _terrain_h_at(x, y), 0))
 		"crate":
-			_terrain_tile(p, x, y, _vary(Color(0.28, 0.57, 0.26), x, y, 0.07))
+			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)))
 			_crate(p + Vector3(0, _terrain_h_at(x, y), 0))
 		"wood_floor":
 			_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
@@ -2475,13 +2539,12 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 					frng.randf_range(-0.3, 0.3)), 0.045, 0.014,
 					_pal(x, y, Color(0.45, 0.32, 0.20), -1))
 		"floor_stone":
-			_box(self, p + Vector3(0, -0.05, 0), Vector3(1.0, 0.1, 1.0),
-				_vary(_pal(x, y, Color(0.48, 0.48, 0.52)), x, y, 0.06))
+			_terrain_tile(p, x, y, _pal(x, y, Color(0.48, 0.48, 0.52)))
 			_joint_lines(p, x, y, _pal(x, y, Color(0.30, 0.30, 0.34), -1))
 		"snow":
-			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.92, 0.94, 0.97)), x, y, 0.03))
+			_terrain_tile(p, x, y, _pal(x, y, Color(0.92, 0.94, 0.97)))
 		"mist_floor":
-			_terrain_tile(p, x, y, _vary(_pal(x, y, Color(0.55, 0.58, 0.62)), x, y, 0.06))
+			_terrain_tile(p, x, y, _pal(x, y, Color(0.55, 0.58, 0.62)))
 		"rock_wall", "cliff":
 			_ground_tile(p, Color(0.40, 0.38, 0.36))
 			_rock_wall_cell(p, x, y, part)
@@ -2556,21 +2619,55 @@ func _ground_tile(p: Vector3, color: Color) -> void:
 
 # ---------------------------------------------------------------- parts
 
-func _water_mat(col: Color) -> StandardMaterial3D:
-	# Smooth water material: no grain texture (its repeat lattice
-	# read as a grid on the flat surface) and no per-cell bobbing.
-	# One shared colour for every water cell, so neighbouring cells
-	# meet with no visible seam.
-	var key := "__water|" + col.to_html()
+func _water_mat(col: Color) -> ShaderMaterial:
+	# Animated water: fine world-space caustic noise + twinkling
+	# sparkle glints (TIME-driven), identical for water and deep
+	# water so the two stay indistinguishable.  World-space
+	# coordinates mean neighbouring cells share one continuous
+	# surface with no lattice.  No streak boxes any more.
+	var key := "__water|%s" % col.to_html()
 	if _mats.has(key):
 		return _mats[key]
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.albedo_texture = _grain_texture()
-	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.22, 0.22, 0.22)
-	m.roughness = 0.12
-	m.metallic = 0.25
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode specular_schlick_ggx;
+uniform vec4 base_color : source_color;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+		mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+void fragment() {
+	vec2 p = wp.xz;
+	float t = TIME;
+	float n1 = noise(p * 3.1 + vec2(t * 0.22, t * 0.13));
+	float n2 = noise(p * 6.7 - vec2(t * 0.31, -t * 0.19));
+	float n3 = noise(p * 13.0 + vec2(-t * 0.45, t * 0.36));
+	float caustic = pow(clamp(n1 * 0.55 + n2 * 0.35 + n3 * 0.25, 0.0, 1.15), 3.0);
+	vec3 deep = base_color.rgb * 0.72;
+	vec3 shallow = base_color.rgb * 1.18 + vec3(0.04, 0.07, 0.08);
+	vec3 col = mix(deep, shallow, clamp(n1 * 0.7 + n2 * 0.45, 0.0, 1.0));
+	col += vec3(0.55, 0.75, 0.95) * caustic * 0.38;
+	vec2 cell = floor(p * 9.0);
+	float h = hash(cell);
+	float twinkle = smoothstep(0.92, 1.0, sin(t * (2.0 + h * 3.0) + h * 40.0));
+	vec2 fpos = fract(p * 9.0) - 0.5;
+	float glint = twinkle * smoothstep(0.30, 0.0, length(fpos)) * step(0.55, h);
+	col += vec3(1.0) * glint * 0.85;
+	ALBEDO = col;
+	ROUGHNESS = 0.14;
+	SPECULAR = 0.65;
+	EMISSION = vec3(0.75, 0.88, 1.0) * glint * 0.35;
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	m.set_shader_parameter("base_color", col)
 	_mats[key] = m
 	return m
 
@@ -2597,16 +2694,6 @@ func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
 	mi.material_override = _water_mat(wcol)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
-	# Deterministic sparkle streaks (same for deep water).
-	for k in 2:
-		var h := _hash2(x, y, 71 + k * 13)
-		var sx := float(h % 60) / 100.0 - 0.3
-		var sz := float((h / 60) % 60) / 100.0 - 0.3
-		var streak := _box(self, p + Vector3(sx, -0.115, sz),
-			Vector3(0.34, 0.008, 0.045),
-			Color(0.75, 0.88, 1.0, 0.35))
-		streak.rotation_degrees.y = float(h % 50) - 25.0
-		streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if bank:
 		var wet := _vary(_pal_ground(Color(0.42, 0.38, 0.30)), x, y, 0.04)
 		for d_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
@@ -2753,9 +2840,12 @@ func _circle_item(holder: Node3D, item: Dictionary) -> void:
 			_cylinder(holder, Vector3(0, 0.75, 0), 0.065, 0.06,
 				Color(0.62, 0.48, 0.30))
 		"gem":
-			var gem := _cone(holder, Vector3(0, 0.56, 0), 0.17, 0.30,
-				Color(0.85, 0.30, 0.38) if not item.has("color") else col)
-			gem.rotation_degrees.x = 180
+			var gcol := Color(0.85, 0.30, 0.38) if not item.has("color") else col
+			_sphere(holder, Vector3(0, 0.52, 0), 0.16, gcol,
+				Vector3(1, 0.92, 1), 0.35)
+			_cone(holder, Vector3(0, 0.70, 0), 0.10, 0.20, gcol.lightened(0.15))
+			_sphere(holder, Vector3(-0.06, 0.60, 0.12), 0.045,
+				Color(1, 1, 1), Vector3.ONE, 0.8)
 		"coin":
 			for i in 5:
 				_cylinder(holder, Vector3(-0.14 + float(i % 3) * 0.14,
@@ -2787,16 +2877,36 @@ func _circle_item(holder: Node3D, item: Dictionary) -> void:
 				Color(0.55, 0.80, 0.95) if kind == "staff" else gold)
 		"sack":
 			# Tied sack (Items.bmp sprite 7): nuts / food / misc.
-			_sphere(holder, Vector3(0, 0.52, 0), 0.20,
-				Color(0.72, 0.56, 0.36), Vector3(1, 0.95, 1))
-			_cylinder(holder, Vector3(0, 0.72, 0), 0.07, 0.10,
-				Color(0.55, 0.40, 0.24))
-			_sphere(holder, Vector3(0.05, 0.79, 0), 0.07,
-				Color(0.62, 0.46, 0.28), Vector3(1.2, 0.7, 1))
+			# Bulging tan sack, pinched neck with a knot, and a few
+			# round nuts spilled beside it so it reads as nuts.
+			_sphere(holder, Vector3(0, 0.52, 0), 0.23,
+				Color(0.76, 0.59, 0.37), Vector3(1, 0.92, 1))
+			_sphere(holder, Vector3(0, 0.44, 0), 0.24,
+				Color(0.70, 0.53, 0.33), Vector3(1, 0.62, 1))
+			_cylinder(holder, Vector3(0, 0.74, 0), 0.085, 0.12,
+				Color(0.60, 0.44, 0.26))
+			var knot := _sphere(holder, Vector3(0.06, 0.83, 0), 0.085,
+				Color(0.66, 0.49, 0.29), Vector3(1.35, 0.65, 1))
+			knot.rotation_degrees.z = -24
+			var knot2 := _sphere(holder, Vector3(-0.07, 0.82, 0), 0.075,
+				Color(0.62, 0.46, 0.28), Vector3(1.3, 0.6, 1))
+			knot2.rotation_degrees.z = 28
+			for np in [Vector3(0.27, 0.40, 0.14), Vector3(0.33, 0.40, -0.05),
+					Vector3(0.20, 0.40, 0.28), Vector3(-0.28, 0.40, 0.16)]:
+				_sphere(holder, np, 0.055, Color(0.55, 0.38, 0.20),
+					Vector3(1, 0.85, 1))
 		"ring":
-			_sphere(holder, Vector3(0, 0.52, 0), 0.13, gold, Vector3(1, 1, 0.4))
-			_sphere(holder, Vector3(0, 0.64, 0.03), 0.055,
-				Color(0.85, 0.30, 0.38))
+			var torus := MeshInstance3D.new()
+			var tm := TorusMesh.new()
+			tm.inner_radius = 0.085
+			tm.outer_radius = 0.14
+			torus.mesh = tm
+			torus.material_override = _mat(gold)
+			torus.position = Vector3(0, 0.54, 0)
+			torus.rotation_degrees.x = 18
+			holder.add_child(torus)
+			_sphere(holder, Vector3(0, 0.68, 0.03), 0.06,
+				Color(0.85, 0.30, 0.38), Vector3.ONE, 0.4)
 		_:
 			# Unknown item: a wrapped parcel, distinct from empty.
 			var parcel := _box(holder, Vector3(0, 0.52, 0),
@@ -2838,18 +2948,30 @@ func _mist_cell(p: Vector3, x: int, y: int) -> void:
 func _grass_tuft(p: Vector3, x: int, y: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = _hash2(x, y, 21)
-	for i in 3:
-		var off := Vector3(rng.randf_range(-0.32, 0.32), 0.09, rng.randf_range(-0.32, 0.32))
-		_cone(self, p + off, 0.07, 0.2, _pal(x, y, Color(0.30, 0.58, 0.26), -1, 0.7))
+	for i in 8:
+		var off := Vector3(rng.randf_range(-0.38, 0.38),
+			rng.randf_range(0.05, 0.10), rng.randf_range(-0.38, 0.38))
+		var blade := _cone(self, p + off, rng.randf_range(0.025, 0.05),
+			rng.randf_range(0.14, 0.26),
+			_pal(x, y, Color(0.30, 0.58, 0.26), -1, 0.7).lightened(
+				rng.randf_range(-0.10, 0.14)))
+		blade.rotation_degrees = Vector3(rng.randf_range(-14.0, 14.0), 0,
+			rng.randf_range(-14.0, 14.0))
 
 
 func _flowers(p: Vector3, x: int, y: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = _hash2(x, y, 31)
 	var cols := [Color(0.95, 0.45, 0.55), Color(0.98, 0.85, 0.35), Color(0.95, 0.95, 0.95)]
-	for i in 6:
-		var off := Vector3(rng.randf_range(-0.36, 0.36), 0.07, rng.randf_range(-0.36, 0.36))
-		_sphere(self, p + off, 0.055, cols[i % cols.size()])
+	for i in 9:
+		var off := Vector3(rng.randf_range(-0.38, 0.38), 0.0,
+			rng.randf_range(-0.38, 0.38))
+		_cylinder(self, p + off + Vector3(0, 0.05, 0), 0.012, 0.10,
+			Color(0.25, 0.50, 0.24))
+		_sphere(self, p + off + Vector3(0, 0.11, 0), 0.045,
+			cols[i % cols.size()], Vector3(1.0, 0.65, 1.0))
+		_sphere(self, p + off + Vector3(0, 0.135, 0), 0.020,
+			Color(0.98, 0.85, 0.35))
 
 
 func _exposed_face(x: int, y: int, bid: int) -> float:
@@ -2872,6 +2994,26 @@ func _exposed_face(x: int, y: int, bid: int) -> float:
 			if want == "open":
 				return float(d[2])
 	return 0.0
+
+func _resolve_door_metal(x: int, y: int, metal_n: int, brick_n: int) -> bool:
+	# Stable per absolute cell: board-window shifts (entering a
+	# building, 57->315 promotion, dead-zone scroll) change which
+	# neighbours are visible, and a tie/flip rebuilt an iron door
+	# as brick for a moment / from inside (2026-12-23 live
+	# report).  First confident reading wins for that cell.
+	var key := "%d,%d" % [_origin.x + x, _origin.y + y]
+	if _door_metal_cache.has(key):
+		# A later unambiguous metal reading overrides an early
+		# brick guess (door first seen at board edge); never the
+		# reverse, so an iron door cannot flip back to brick.
+		if not bool(_door_metal_cache[key]) and metal_n > 0 and brick_n == 0:
+			_door_metal_cache[key] = true
+		return bool(_door_metal_cache[key])
+	var is_metal := metal_n > brick_n or (metal_n == brick_n and metal_n > 0)
+	if metal_n + brick_n > 0:
+		_door_metal_cache[key] = is_metal
+	return is_metal
+
 
 func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# One holder per wall cell, registered on its building so the
@@ -2912,13 +3054,33 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 		# in iron walls (and read as brick/iron swapped).
 		var metal_n := 0
 		var brick_n := 0
+		# Scan along both axes past other doors/windows: the wall
+		# material a few cells away still says what this door sits
+		# in, even when immediate neighbours are doors or off-board.
 		for dv in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-			var np := _part_at(x + dv.x, y + dv.y)
-			if np in ["metal_wall", "secret_door_metal"]:
-				metal_n += 1
-			elif np in ["wall", "secret_door_brick"]:
-				brick_n += 1
-		is_metal = metal_n > brick_n
+			for step in range(1, 5):
+				var np := _part_at(x + dv.x * step, y + dv.y * step)
+				if np in ["metal_wall", "secret_door_metal"]:
+					metal_n += 5 - step
+					break
+				elif np in ["wall", "secret_door_brick"]:
+					brick_n += 5 - step
+					break
+				elif np in ["door", "door_open", "locked_door", "window_wall"]:
+					continue
+				else:
+					break
+		is_metal = _resolve_door_metal(x, y, metal_n, brick_n)
+		if not is_metal and metal_n == 0:
+			# Grey stone wall sheets: the plain wall chip itself is
+			# grey (low saturation), so its doors are grey steel/
+			# stone too, not brown brick (2026-12-23 live report:
+			# all-grey iron wall, brick doors remained).
+			var wb: Array = (_wall_pal_entry.get("base", []) as Array)
+			if wb.size() == 3:
+				var wc := Color(float(wb[0]), float(wb[1]), float(wb[2]))
+				if wc.s < 0.20:
+					is_metal = true
 	# Non-metal walls are brick (user decision 2026-12-22): the
 	# body is pale mortar and individual bricks with staggered
 	# joints and colour variation sit on the exposed faces. The
@@ -3038,41 +3200,58 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# Plain wall cells get no invented windows: in real data the
 	# window terrain (|) is the window.
 	var face := _exposed_face(x, y, bid)
+	# Panels on every exposed face, not only the exterior one:
+	# from inside, the back of an iron door used to show the bare
+	# wall face and read as a brick door (2026-12-23 live report
+	# "outside iron, inside brick").  Iron doors get a steel leaf.
+	var faces: Array = []
+	for fd in [[0, 1, 0.0], [1, 0, 90.0], [0, -1, 180.0], [-1, 0, -90.0]]:
+		if not (_part_at(x + int(fd[0]), y + int(fd[1])) in WALL_PARTS):
+			faces.append(float(fd[2]))
+	if faces.is_empty():
+		faces.append(face)
 	if part in ["door", "door_open", "locked_door"]:
-		var dh := Node3D.new()
-		dh.position = p
-		dh.rotation_degrees.y = face
-		holder.add_child(dh)
-		var door_col := _pal(x, y, Color(0.45, 0.30, 0.18), 0, 0.6)
-		if part == "door_open":
-			var leaf := _box(dh, Vector3(-0.42, 0.62, 0.72),
-				Vector3(0.52, 1.24, 0.06), door_col)
-			leaf.rotation_degrees.y = 62.0
-			_box(dh, Vector3(0.05, 0.62, 0.5), Vector3(0.42, 1.24, 0.03),
-				Color(0.10, 0.08, 0.07))
-		else:
-			_box(dh, Vector3(0, 0.62, 0.5), Vector3(0.52, 1.24, 0.07), door_col)
-		_box(dh, Vector3(0, 1.28, 0.52), Vector3(0.66, 0.1, 0.06), timber)
-		for py in [0.32, 0.62, 0.92]:
-			_box(dh, Vector3(0, py, 0.545), Vector3(0.44, 0.03, 0.02),
-				door_col.darkened(0.30))
-		if part == "locked_door":
-			# Keyhole plate + padlock body so locked reads at a glance.
-			_box(dh, Vector3(0.17, 0.62, 0.55), Vector3(0.12, 0.20, 0.04),
-				Color(0.78, 0.64, 0.28))
-			_box(dh, Vector3(0.17, 0.50, 0.58), Vector3(0.16, 0.16, 0.07),
-				Color(0.42, 0.43, 0.47))
-			_sphere(dh, Vector3(0.17, 0.64, 0.58), 0.035, Color(0.10, 0.09, 0.08))
-		else:
-			_sphere(dh, Vector3(0.17, 0.62, 0.56), 0.045,
-				Color(0.85, 0.70, 0.30))
-		_box(dh, Vector3(0, 0.04, 0.62), Vector3(0.7, 0.08, 0.3), Color(0.62, 0.60, 0.58))
+		var door_col := _vary(Color(0.42, 0.46, 0.52), x, y, 0.03) if is_metal \
+			else _pal(x, y, Color(0.45, 0.30, 0.18), 0, 0.6)
+		for face_v in faces:
+			var dh := Node3D.new()
+			dh.position = p
+			dh.rotation_degrees.y = float(face_v)
+			holder.add_child(dh)
+			if part == "door_open":
+				var leaf := _box(dh, Vector3(-0.42, 0.62, 0.72),
+					Vector3(0.52, 1.24, 0.06), door_col)
+				leaf.rotation_degrees.y = 62.0
+				_box(dh, Vector3(0.05, 0.62, 0.5), Vector3(0.42, 1.24, 0.03),
+					Color(0.10, 0.08, 0.07))
+			else:
+				_box(dh, Vector3(0, 0.62, 0.5), Vector3(0.52, 1.24, 0.07), door_col)
+			_box(dh, Vector3(0, 1.28, 0.52), Vector3(0.66, 0.1, 0.06), timber)
+			for py in [0.32, 0.62, 0.92]:
+				_box(dh, Vector3(0, py, 0.545), Vector3(0.44, 0.03, 0.02),
+					door_col.darkened(0.30))
+			if is_metal:
+				for rx in [-0.18, 0.18]:
+					for ry in [0.22, 1.02]:
+						_sphere(dh, Vector3(rx, ry, 0.55), 0.028,
+							Color(0.62, 0.66, 0.72))
+			if part == "locked_door":
+				_box(dh, Vector3(0.17, 0.62, 0.55), Vector3(0.12, 0.20, 0.04),
+					Color(0.78, 0.64, 0.28))
+				_box(dh, Vector3(0.17, 0.50, 0.58), Vector3(0.16, 0.16, 0.07),
+					Color(0.42, 0.43, 0.47))
+				_sphere(dh, Vector3(0.17, 0.64, 0.58), 0.035, Color(0.10, 0.09, 0.08))
+			else:
+				_sphere(dh, Vector3(0.17, 0.62, 0.56), 0.045,
+					Color(0.85, 0.70, 0.30))
+			_box(dh, Vector3(0, 0.04, 0.62), Vector3(0.7, 0.08, 0.3), Color(0.62, 0.60, 0.58))
 	elif part == "window_wall":
-		var wh := Node3D.new()
-		wh.position = p
-		wh.rotation_degrees.y = face
-		holder.add_child(wh)
-		_window_panel(wh, Vector3(0, 0.95, 0.5), 0.0)
+		for face_v in faces:
+			var wh := Node3D.new()
+			wh.position = p
+			wh.rotation_degrees.y = float(face_v)
+			holder.add_child(wh)
+			_window_panel(wh, Vector3(0, 0.95, 0.5), 0.0)
 	# Secret doors also get the upper windows a plain wall would:
 	# any difference at all would be a clue.
 	if stories > 1 and not (part in ["door", "door_open", "locked_door"]):
@@ -3189,7 +3368,7 @@ func _rock_mat() -> StandardMaterial3D:
 	m.vertex_color_use_as_albedo = true
 	m.albedo_texture = _grain_texture()
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.32, 0.32, 0.32)
+	m.uv1_scale = Vector3(0.55, 0.55, 0.55)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	m.roughness = 1.0
 	_mats["__rock"] = m
@@ -3547,12 +3726,12 @@ func _tree(p: Vector3, x: int, y: int) -> void:
 	var g: Color = _pal(x, y, greens[_hash2(x, y, 53) % greens.size()], -1, 0.75)
 	# Rounded canopy from overlapping spheres of varied size and
 	# squash, never a cube of leaves.
-	for i in 9:
+	for i in 16:
 		var a := rng.randf_range(0.0, TAU)
-		var r := rng.randf_range(0.0, 0.34) * s
+		var r := rng.randf_range(0.0, 0.36) * s
 		var blob := _sphere(self,
 			p + off + Vector3(cos(a) * r, (1.08 + rng.randf_range(0.0, 0.34)) * s, sin(a) * r),
-			rng.randf_range(0.22, 0.42) * s,
+			rng.randf_range(0.15, 0.34) * s,
 			g.lightened(rng.randf_range(-0.14, 0.16)),
 			Vector3(rng.randf_range(0.9, 1.1), rng.randf_range(0.78, 0.95), rng.randf_range(0.9, 1.1)))
 		blob.rotation_degrees.y = rng.randf_range(0.0, 180.0)
@@ -4029,6 +4208,11 @@ func _build_object(obj: Dictionary) -> void:
 		root.scale = Vector3(1.85, 1.85, 1.85)
 	root.rotation_degrees.y = {"F": 0.0, "S": 0.0, "R": 90.0, "E": 90.0,
 		"B": 180.0, "N": 180.0, "L": -90.0, "W": -90.0}.get(letter, 0.0)
+	if part in ["scroll", "book_red", "crown", "flames"]:
+		# kb-set04 rows are item variants, not facings: the scroll /
+		# book / crown / flames face the viewer in 2D whatever row
+		# letter selected them, so do not turn them edge-on.
+		root.rotation_degrees.y = 0.0
 	add_child(root)
 	var obj_name := String(obj.get("name", "")).strip_edges()
 	if obj_name != "" and obj_name != graphic:
@@ -4065,6 +4249,7 @@ func _build_object(obj: Dictionary) -> void:
 		"chest": _obj_chest(root, col)
 		"stele": _obj_stele(root, col)
 		"statue": _obj_statue(root)
+		"spirit_statue": _obj_spirit_statue(root)
 		"rockpile": _rock_at(root)
 		"stairs_obj": _stairs_at(root)
 		"stove": _obj_stove(root)
@@ -4230,6 +4415,37 @@ func _obj_statue(r: Node3D) -> void:
 	_box(r, Vector3(0.3, 0.95, 0.1), Vector3(0.09, 0.6, 0.09), stone)
 
 
+func _obj_spirit_statue(r: Node3D) -> void:
+	# obje (debu frames, viewed whole-sheet): grey stone statue of a
+	# robed spirit on a pedestal, pouring a blue water fall from a
+	# raised arm/jug in front.  Inflating it gave a striped slab
+	# (front/back union of an asymmetric fountain), so it gets a
+	# dedicated part.  Local +z is the front (spout side).
+	var stone := Color(0.66, 0.67, 0.70)
+	var stone_d := Color(0.48, 0.49, 0.53)
+	# Pedestal + basin the fall lands in.
+	_box(r, Vector3(0, 0.10, 0), Vector3(0.78, 0.20, 0.78), stone_d)
+	_box(r, Vector3(0, 0.26, 0), Vector3(0.62, 0.14, 0.62), stone)
+	_cylinder(r, Vector3(0, 0.36, 0.30), 0.30, 0.10, stone_d)
+	_cylinder(r, Vector3(0, 0.42, 0.30), 0.25, 0.03, Color(0.35, 0.65, 0.95))
+	# Robed figure: flared robe, torso, head with long hair mass.
+	_cone(r, Vector3(0, 0.78, -0.05), 0.34, 0.90, stone)
+	_sphere(r, Vector3(0, 1.18, -0.05), 0.24, stone, Vector3(1.0, 1.15, 0.85))
+	_sphere(r, Vector3(0, 1.52, -0.03), 0.19, stone.lightened(0.08),
+		Vector3(0.92, 1.1, 0.92))
+	_box(r, Vector3(0, 1.28, -0.20), Vector3(0.34, 0.62, 0.12), stone_d)
+	# Raised arm + jug toward the front, water fall into the basin.
+	var arm := _cylinder(r, Vector3(0.20, 1.22, 0.14), 0.055, 0.42, stone)
+	arm.rotation_degrees.x = 55.0
+	_sphere(r, Vector3(0.20, 1.34, 0.30), 0.11, stone_d,
+		Vector3(1.0, 1.15, 1.0))
+	var fall := _cylinder(r, Vector3(0.20, 0.88, 0.32), 0.045, 0.85,
+		Color(0.45, 0.75, 1.0))
+	fall.material_override = _mat(Color(0.45, 0.75, 1.0), 0.35)
+	_sphere(r, Vector3(0.20, 0.46, 0.30), 0.10, Color(0.75, 0.90, 1.0),
+		Vector3(1.3, 0.45, 1.3), 0.25)
+
+
 func _rock_at(r: Node3D) -> void:
 	_sphere(r, Vector3(0, 0.2, 0), 0.42, Color(0.55, 0.56, 0.6), Vector3(1, 0.72, 0.85))
 	_sphere(r, Vector3(0.34, 0.1, 0.26), 0.2, Color(0.5, 0.51, 0.55), Vector3(1, 0.7, 0.9))
@@ -4304,10 +4520,36 @@ func _obj_fountain(r: Node3D) -> void:
 
 
 func _obj_magic_circle(r: Node3D, col: Color) -> void:
-	_cylinder(r, Vector3(0, 0.03, 0), 0.48, 0.05, col.darkened(0.25))
-	_cylinder(r, Vector3(0, 0.06, 0), 0.4, 0.02, col)
-	var glow := _cylinder(r, Vector3(0, 0.075, 0), 0.3, 0.015, col.lightened(0.35))
-	glow.material_override = _mat(col.lightened(0.35), 0.5)
+	# Gate = a flat glowing magic circle on the floor (bm_gate
+	# sheet viewed whole), never stacked tiers: concentric discs
+	# read as stairs (2026-12-23 live report).  Two flat rings, a
+	# hexagram of thin glowing lines, rune ticks around the rim.
+	var glow_col := col.lightened(0.25)
+	for spec in [[0.46, 0.035], [0.34, 0.025]]:
+		var ring := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = spec[0] - spec[1]
+		tm.outer_radius = spec[0] + spec[1]
+		ring.mesh = tm
+		ring.material_override = _mat(glow_col, 0.7)
+		ring.position = Vector3(0, 0.025, 0)
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		r.add_child(ring)
+	for i in 3:
+		var line := _box(r, Vector3(0, 0.02, 0),
+			Vector3(0.66, 0.012, 0.035), glow_col, 0.6)
+		line.rotation_degrees.y = float(i) * 60.0
+		line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 12:
+		var ang := TAU * float(i) / 12.0
+		var tick := _box(r, Vector3(cos(ang) * 0.40, 0.02, sin(ang) * 0.40),
+			Vector3(0.07, 0.012, 0.03), col.lightened(0.45), 0.6)
+		tick.rotation_degrees.y = -rad_to_deg(ang)
+		tick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var core := _cylinder(r, Vector3(0, 0.02, 0), 0.07, 0.015,
+		col.lightened(0.5))
+	core.material_override = _mat(col.lightened(0.5), 0.8)
+	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _obj_flag(r: Node3D) -> void:
@@ -4388,24 +4630,32 @@ func _obj_banner(r: Node3D, col: Color) -> void:
 
 
 func _obj_ship(r: Node3D, col: Color) -> void:
-	# Sailing ship (t_ship / t_gship sheets viewed whole: red-brown
-	# hull, cream sails, masts). Procedural hull + sails instead of
-	# the inflated-character fallback, which read as a tall doll.
+	# Sailing ship (t_ship / t_gship sheets viewed whole: B stern,
+	# R side with bow right, F bow front, L side with bow left).
+	# Local +z is the bow, matching the object facing rotation
+	# (F bow south/viewer, R bow east, B bow north, L bow west).
+	# Tapered bow + bowsprit make the heading readable; a plain
+	# box hull read as facing the wrong way (2026-12-23 report).
 	var hull := Color(0.48, 0.24, 0.16)
 	var trim := Color(0.78, 0.62, 0.34)
 	var sail := Color(0.93, 0.90, 0.82)
-	_box(r, Vector3(0, 0.22, 0), Vector3(0.62, 0.34, 1.5), hull)
-	_box(r, Vector3(0, 0.42, -0.55), Vector3(0.5, 0.22, 0.5), hull.darkened(0.12))
-	_box(r, Vector3(0, 0.40, 0.62), Vector3(0.34, 0.20, 0.34), hull)
-	_box(r, Vector3(0, 0.40, 0), Vector3(0.68, 0.07, 1.54), trim)
-	for mz in [-0.38, 0.28]:
+	_box(r, Vector3(0, 0.22, -0.1), Vector3(0.62, 0.34, 2.3), hull)
+	_box(r, Vector3(0, 0.42, -0.95), Vector3(0.5, 0.22, 0.55), hull.darkened(0.12))
+	var bow := _cone(r, Vector3(0, 0.24, 1.28), 0.30, 0.62, hull)
+	bow.rotation_degrees.x = 90.0
+	bow.scale = Vector3(1.0, 1.0, 0.62)
+	var sprit := _cylinder(r, Vector3(0, 0.52, 1.48), 0.025, 0.6,
+		Color(0.40, 0.28, 0.16))
+	sprit.rotation_degrees.x = 62.0
+	_box(r, Vector3(0, 0.40, -0.1), Vector3(0.68, 0.07, 2.34), trim)
+	for mz in [-0.62, 0.42]:
 		_cylinder(r, Vector3(0, 0.95, mz), 0.035, 1.25, Color(0.40, 0.28, 0.16))
 		for sy in [0.78, 1.12]:
 			var w := 0.62 if sy < 1.0 else 0.48
 			_box(r, Vector3(0, sy, mz + 0.05), Vector3(w, 0.30, 0.03), sail)
 			_box(r, Vector3(0, sy + 0.17, mz), Vector3(w + 0.08, 0.035, 0.035),
 				Color(0.40, 0.28, 0.16))
-	_box(r, Vector3(0.10, 1.62, 0.28), Vector3(0.20, 0.10, 0.02),
+	_box(r, Vector3(0.10, 1.62, 0.42), Vector3(0.20, 0.10, 0.02),
 		Color(0.80, 0.22, 0.20))
 
 
@@ -4571,13 +4821,21 @@ func _obj_book(r: Node3D) -> void:
 
 
 func _obj_scroll(r: Node3D) -> void:
-	# kb-set04 R: unrolled scroll with writing lines.
+	# kb-set04 R: unrolled scroll with writing lines, on a stand.
+	# Writing on both faces: from behind it must not read as a
+	# blank striped slab.
+	for dx in [-0.30, 0.30]:
+		_cylinder(r, Vector3(dx, 0.45, -0.05), 0.035, 0.90,
+			Color(0.45, 0.32, 0.20))
 	_box(r, Vector3(0, 0.55, 0), Vector3(0.62, 0.85, 0.04),
 		Color(0.94, 0.92, 0.86))
-	for i in 5:
-		_box(r, Vector3(0, 0.82 - float(i) * 0.13, 0.035),
-			Vector3(0.46 - 0.05 * float(i % 2), 0.035, 0.01),
-			Color(0.38, 0.36, 0.34))
+	for side in [1.0, -1.0]:
+		for i in 5:
+			_box(r, Vector3(0, 0.82 - float(i) * 0.13, 0.035 * side),
+				Vector3(0.46 - 0.05 * float(i % 2), 0.035, 0.01),
+				Color(0.38, 0.36, 0.34))
+		_box(r, Vector3(0.14, 0.20, 0.035 * side),
+			Vector3(0.10, 0.10, 0.01), Color(0.78, 0.22, 0.20))
 	for dy in [0.12, 0.98]:
 		var roll := _cylinder(r, Vector3(0, dy, 0), 0.07, 0.72,
 			Color(0.82, 0.78, 0.70))
@@ -4686,6 +4944,8 @@ func _actor_label(root: Node3D, actor: Dictionary) -> void:
 
 
 func _add_name_plate(root: Node3D, text: String, hover_only: bool = false) -> void:
+	if not _map_overlays_allowed():
+		return
 	# NeoPHI name plate: white text on a translucent grey rounded
 	# plate below the feet / object base, screen space.
 	var panel := PanelContainer.new()
@@ -4709,13 +4969,17 @@ func _add_name_plate(root: Node3D, text: String, hover_only: bool = false) -> vo
 
 
 func _update_name_plates() -> void:
+	if not _map_overlays_allowed():
+		if not _name_plates.is_empty():
+			_clear_transient_overlays()
+		return
 	var kept: Array = []
 	for entry_v in _name_plates:
 		var entry: Dictionary = entry_v
 		var root: Node3D = entry.get("root")
 		var panel: PanelContainer = entry.get("panel")
 		if root == null or not is_instance_valid(root) or panel == null \
-				or not is_instance_valid(panel):
+				or not is_instance_valid(panel) or not root.is_inside_tree():
 			if panel != null and is_instance_valid(panel):
 				panel.queue_free()
 			continue
@@ -5548,13 +5812,16 @@ func _grain_texture() -> ImageTexture:
 	# the same place always shows the same pattern.
 	if _mats.has("__grain"):
 		return _mats["__grain"]
-	var size := 128
+	var size := 256
 	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261222
 	var coarse: Array = []
 	for i in 16 * 16:
 		coarse.append(rng.randf())
+	var mid: Array = []
+	for i in 64 * 64:
+		mid.append(rng.randf())
 	for yy in size:
 		for xx in size:
 			var cx := float(xx) / size * 15.0
@@ -5568,8 +5835,18 @@ func _grain_texture() -> ImageTexture:
 			var v01: float = coarse[((y0 + 1) % 16) * 16 + x0]
 			var v11: float = coarse[((y0 + 1) % 16) * 16 + (x0 + 1) % 16]
 			var smooth: float = lerpf(lerpf(v00, v10, fx), lerpf(v01, v11, fx), fy)
+			var mx := float(xx) / size * 63.0
+			var my := float(yy) / size * 63.0
+			var mx0 := int(mx) % 64
+			var my0 := int(my) % 64
+			var mfx: float = mx - floor(mx)
+			var mfy: float = my - floor(my)
+			var msmooth: float = lerpf(
+				lerpf(mid[my0 * 64 + mx0], mid[my0 * 64 + (mx0 + 1) % 64], mfx),
+				lerpf(mid[((my0 + 1) % 64) * 64 + mx0],
+					mid[((my0 + 1) % 64) * 64 + (mx0 + 1) % 64], mfx), mfy)
 			var fine := float(_hash2(xx, yy, 167) % 100) / 100.0
-			var v: float = 0.80 + smooth * 0.17 + fine * 0.06
+			var v: float = 0.86 + smooth * 0.07 + msmooth * 0.05 + fine * 0.03
 			img.set_pixel(xx, yy, Color(v, v, v))
 	img.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(img)
@@ -5585,7 +5862,7 @@ func _mat(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 	m.albedo_color = color
 	m.albedo_texture = _grain_texture()
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.32, 0.32, 0.32)
+	m.uv1_scale = Vector3(0.55, 0.55, 0.55)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	m.roughness = 1.0
 	if color.a < 1.0:
@@ -5685,6 +5962,12 @@ const _BYTE_TO_CHIP_ID := {
 	0x7B: 7, 0x49: 10, 0x54: 13, 0x40: 14, 0x5F: 15, 0x3A: 17,
 	0x2B: 18, 0x78: 19, 0x25: 20, 0x73: 21, 0x2F: 22, 0x3E: 27,
 	0x3C: 31, 0x3F: 25,
+	# Every terrain byte has a model; nothing falls into the
+	# invisible/empty hole (2026-12-23 sweep).  Secret doors read
+	# as their wall, deep water as water, barriers/storehouse as
+	# plain ground, exactly as indistinguishable as the original.
+	0x24: 2, 0x5A: 3, 0x5E: 15, 0x2E: 11, 0x21: 12, 0x61: 23,
+	0x2A: 24, 0x7E: 22, 0x2D: 0, 0x5C: 0, 0x26: 0,
 }
 # Chip sheet index per terrain byte (wphi/NeoPHI table), for palette
 # sampling from a runtime chip BMP. Secret doors / barriers / deep
@@ -5772,6 +6055,16 @@ func _take_pristine_tab_index() -> int:
 			return i
 	return -1
 
+func _map_overlays_allowed() -> bool:
+	# Name plates / bubbles belong to the map area only.  The
+	# offline sample town is built behind the title screen, so
+	# without this gate its actor names (Master, Villager, ...)
+	# were added to the UI layer after the title and drew on
+	# top of it (2026-12-23 live report).
+	return _chrome_visible or _online or _connecting \
+		or _explicit_map or _test_features
+
+
 func _clear_transient_overlays() -> void:
 	for speaker in _bubbles:
 		var node: Variant = (_bubbles[speaker] as Dictionary).get("node")
@@ -5783,13 +6076,35 @@ func _clear_transient_overlays() -> void:
 		if panel != null and is_instance_valid(panel):
 			(panel as Node).queue_free()
 	_name_plates.clear()
+	for pair_v in _zzz_frames:
+		for node_v in (pair_v as Array):
+			if node_v != null and is_instance_valid(node_v):
+				(node_v as Node3D).visible = false
+	_zzz_frames.clear()
+	if _fx_rect != null:
+		_fx_rect.visible = false
+	if _fx_label != null:
+		_fx_label.visible = false
+	if _fx_image != null:
+		_fx_image.visible = false
+	_fx_until = 0.0
 
 
 func _on_net_closed(force: bool = false) -> void:
+	_self_job = ""
+	_self_sex = ""
+	_jobs_by_chr.clear()
+	_stop_bgm()
+	_bgm_area = ""
+	_bgm_override = ""
 	_clear_transient_overlays()
 	var was_online := _online or _connecting
 	_online = false
 	_connecting = false
+	# Back to the full-screen title (menu + tabs stay).  Without
+	# this _chrome_visible stayed true and the map-area floats
+	# and overlays survived the disconnect.
+	_chrome_visible = false
 	_login_announced_name = ""
 	_last_map_reply = 0
 	_upgrade_requested = false
@@ -5849,6 +6164,7 @@ func _check_bigmap_watchdog() -> void:
 			_bigmap_pending_since = now - 800 + 1500
 
 func _on_net_event(event: Dictionary) -> void:
+	_net_events_this_frame += 1
 	match String(event.get("type", "")):
 		"notice":
 			if event.has("name"):
@@ -5903,6 +6219,14 @@ func _on_net_event(event: Dictionary) -> void:
 				_sync_appraisal_context()
 		"map":
 			_apply_map(event)
+		"jobSelf":
+			_self_job = String(event.get("job", ""))
+			_self_sex = String(event.get("sex", ""))
+			_update_status_bars()
+		"jobChr":
+			_jobs_by_chr[String(event.get("chr", ""))] = {
+				"job": String(event.get("job", "")),
+				"sex": String(event.get("sex", ""))}
 		"message":
 			var _msg := String(event.get("text", ""))
 			if _msg.begins_with("#ex-job"):
@@ -5952,6 +6276,7 @@ func _on_net_event(event: Dictionary) -> void:
 			_ui_layer.add_child(dlg)
 			dlg.popup_centered()
 		"transferDone":
+			_bgm_busy_until = Time.get_ticks_msec() + BGM_SETTLE_MSEC
 			_online = false
 			_connecting = true
 			_camera_focus_valid = false
@@ -6098,7 +6423,8 @@ func _clear_world() -> void:
 	_slab_nodes.clear()
 	_fx_nodes.clear()
 	_pets.clear()
-	_bubbles.clear()
+	_door_metal_cache.clear()
+	_clear_transient_overlays()
 	_buildings.clear()
 	_roof_panels_cache.clear()
 	_lava_nodes.clear()
@@ -6259,7 +6585,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	for i in w * h:
 		var cell: Dictionary = cells[i]
 		var byte := int(cell.get("chip", 0x20))
-		chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 25)))
+		chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 0)))
 		stairs_dirs.append("up" if byte == 0x3E else ("down" if byte == 0x3C else ""))
 		heights.append(int(cell.get("height", 0)))
 		var attr := int(cell.get("attr", 0))
@@ -6548,7 +6874,8 @@ func _build_overlays(overlays: Array) -> void:
 		p.y += maxf(_terrain_h_at(int(o["x"]), int(o["y"])), 0.0)
 		if String(o["type"]) == "item":
 			var ih := Node3D.new()
-			ih.position = p + Vector3(0, -0.42, 0)
+			ih.position = p + Vector3(0, -0.34, 0)
+			ih.scale = Vector3.ONE * 1.30
 			holder.add_child(ih)
 			var it := {"name": "", "kind": String(o["kind"])}
 			if int(o.get("no", 0)) == 5:
@@ -7262,28 +7589,100 @@ func _actor_markers(entry: Dictionary, cn: int, status: int) -> void:
 		_update_zzz()
 
 
-func _combat_fx_from_log(text: String) -> void:
-	# Attack effects are synthesised from the log line, as in
-	# NeoPHI: damage numbers float over the named target, a slash
-	# flash marks the hit, chanting shows a cast ring. Nothing is
-	# shown that the log itself does not say.
-	if _actor_nodes.is_empty():
-		return
-	var target_root: Node3D = null
-	var target_name := ""
+func _root_for_name(nm: String) -> Node3D:
+	if nm == _self_name and _player_root != null \
+			and is_instance_valid(_player_root):
+		return _player_root
 	for key in _actor_nodes:
-		var nm := String(key).split("|")[0]
-		if nm != "" and text.contains(nm):
-			target_name = nm
-			target_root = (_actor_nodes[key] as Dictionary)["root"]
-	var re := RegEx.new()
-	re.compile("\\[(\\d+) (hp|mp)\\]")
-	var m := re.search(text)
-	if m != null and target_root != null and is_instance_valid(target_root):
+		if String(key).split("|")[0] == nm:
+			var root := (_actor_nodes[key] as Dictionary)["root"] as Node3D
+			if root != null and is_instance_valid(root):
+				return root
+	return null
+
+
+func _combat_fx_from_log(text: String) -> void:
+	# NeoPHI combat presentation: chant lines are remembered, an
+	# attack line then reads as magic (cast aura + bolt) or
+	# physical (swing streak attacker->target + slash on target),
+	# with the damage number floating over the target.
+	var plain := PhiTags.plain_text(text)
+	var chant: Variant = PhiCombatFx.parse_chant(plain)
+	if chant != null:
+		_caster_tracker.note(String(chant), _time)
+		var croot := _root_for_name(String(chant))
+		if croot != null:
+			var ring := _cylinder(self, croot.position + Vector3(0, 0.06, 0),
+				0.48, 0.05, Color(0.45, 0.70, 1.0, 0.6))
+			ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_fx_nodes.append({"node": ring, "ttl": 1.6, "rise": 0.0,
+				"grow": 0.35, "spin": 90.0})
+		return
+	if PhiCombatFx.parse_chant_stop(plain):
+		_caster_tracker.clear(_self_name)
+		return
+	var attack: Variant = PhiCombatFx.parse_attack(plain)
+	var dmg := RegEx.new()
+	dmg.compile("\\[(\\d+) (hp|mp)\\]")
+	var m := dmg.search(plain)
+	var target_name := ""
+	var attacker_name := ""
+	if attack != null:
+		target_name = String(attack["target"])
+		attacker_name = String(attack["attacker"])
+	elif m != null:
+		for key in _actor_nodes:
+			var nm := String(key).split("|")[0]
+			if nm != "" and plain.contains(nm):
+				target_name = nm
+	var target_root := _root_for_name(target_name)
+	if target_root == null:
+		return
+	var attacker_root := _root_for_name(attacker_name)
+	var is_magic: bool = attacker_name != "" \
+		and _caster_tracker.consume(attacker_name, _time)
+	if is_magic:
+		if attacker_root != null:
+			var aura := _cylinder(self,
+				attacker_root.position + Vector3(0, 0.08, 0),
+				0.55, 0.06, Color(0.55, 0.75, 1.0, 0.7))
+			aura.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_fx_nodes.append({"node": aura, "ttl": 0.7, "rise": 0.25,
+				"grow": 0.8, "spin": 180.0})
+			var from := attacker_root.position + Vector3(0, 0.95, 0)
+			var to := target_root.position + Vector3(0, 0.85, 0)
+			var bolt := _sphere(self, from, 0.14,
+				Color(0.65, 0.85, 1.0), Vector3.ONE, 1.2)
+			bolt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_fx_nodes.append({"node": bolt, "ttl": 0.45, "rise": 0.0,
+				"vel": (to - from) / 0.40})
+	else:
+		# Swing streak from attacker toward target (or slash alone
+		# when the attacker is not visible), NeoPHI _swings/_slashes.
+		var from2 := target_root.position + Vector3(-0.45, 1.15, 0)
+		if attacker_root != null:
+			from2 = attacker_root.position + Vector3(0, 1.0, 0)
+		var to2 := target_root.position + Vector3(0, 0.80, 0)
+		var mid := (from2 + to2) / 2.0
+		var streak := _box(self, mid,
+			Vector3(maxf(from2.distance_to(to2), 0.7), 0.09, 0.05),
+			Color(1.0, 0.82, 0.45), 1.0)
+		streak.look_at_from_position(mid, to2, Vector3.UP)
+		streak.rotation_degrees.z += 35.0
+		streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_fx_nodes.append({"node": streak, "ttl": 0.38, "rise": 0.0,
+			"spin": -260.0})
+		var slash := _box(self, target_root.position + Vector3(0, 0.85, 0),
+			Vector3(0.95, 0.08, 0.06), Color(1.0, 0.95, 0.85), 1.1)
+		slash.rotation_degrees = Vector3(0, 25, -42)
+		slash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_fx_nodes.append({"node": slash, "ttl": 0.42, "rise": 0.0,
+			"spin": -180.0})
+	if m != null:
 		var lab := Label3D.new()
 		lab.text = m.get_string(1)
-		lab.font_size = 72
-		lab.pixel_size = 0.007
+		lab.font_size = 80
+		lab.pixel_size = 0.0075
 		lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		lab.no_depth_test = true
 		lab.modulate = Color(1.0, 0.45, 0.35) if m.get_string(2) == "hp" \
@@ -7292,18 +7691,7 @@ func _combat_fx_from_log(text: String) -> void:
 		lab.outline_modulate = Color(0.05, 0.05, 0.08)
 		lab.position = target_root.position + Vector3(0, 1.9, 0)
 		add_child(lab)
-		_fx_nodes.append({"node": lab, "ttl": 1.1, "rise": 0.7})
-		var slash := _box(self, target_root.position + Vector3(0, 0.8, 0),
-			Vector3(0.85, 0.07, 0.07), Color(1.0, 0.75, 0.40), 0.9)
-		slash.rotation_degrees = Vector3(0, 30, -40)
-		slash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_fx_nodes.append({"node": slash, "ttl": 0.28, "rise": 0.0})
-	if ("魔法を唱えている" in text or "力を集中している" in text) \
-			and target_root != null and is_instance_valid(target_root):
-		var ring := _cylinder(self, target_root.position + Vector3(0, 0.06, 0),
-			0.48, 0.05, Color(0.45, 0.70, 1.0, 0.6))
-		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_fx_nodes.append({"node": ring, "ttl": 1.6, "rise": 0.0})
+		_fx_nodes.append({"node": lab, "ttl": 1.2, "rise": 0.7})
 
 
 func _update_fx(delta: float) -> void:
@@ -7317,6 +7705,14 @@ func _update_fx(delta: float) -> void:
 			_fx_nodes.remove_at(i)
 		else:
 			node.position.y += float(e.get("rise", 0.0)) * delta
+			if e.has("vel"):
+				node.position += (e["vel"] as Vector3) * delta
+			if e.has("grow"):
+				var gs := 1.0 + float(e["grow"]) * delta
+				node.scale *= Vector3(gs, 1.0, gs)
+			if e.has("spin"):
+				node.rotation_degrees.y += float(e["spin"]) * delta
+				node.rotation_degrees.z += float(e["spin"]) * 0.4 * delta
 
 
 func _app_dir() -> String:
@@ -7961,7 +8357,49 @@ func _load_audio(path: String) -> AudioStream:
 	return null
 
 
+func _bgm_suspended() -> bool:
+	# NeoPHI bgm_suspended(): not open / transferring / settle wait.
+	if not _online and not _connecting:
+		return true
+	if _connecting:
+		return true
+	return Time.get_ticks_msec() < _bgm_busy_until
+
+
+func _bgm_gate_tick() -> void:
+	if not _online and not _connecting:
+		_net_events_this_frame = 0
+		return
+	# NeoPHI: a flowing receive burst extends the settle wait;
+	# a few lines (speech echo) do not.
+	if _net_events_this_frame > BGM_BUSY_EVENTS or _connecting:
+		_bgm_busy_until = Time.get_ticks_msec() + BGM_SETTLE_MSEC
+	_net_events_this_frame = 0
+	if _bgm_suspended():
+		if not _bgm_gate_paused and _bgm_current != "":
+			# Pause, keeping the position (NeoPHI bgm_pause).
+			if _midi_player != null and _midi_player.playing:
+				_bgm_paused_position = _midi_player.position
+				_midi_player.stop()
+			elif _bgm_player != null and _bgm_player.playing:
+				_bgm_player.stream_paused = true
+			_bgm_gate_paused = true
+	elif _bgm_gate_paused:
+		_bgm_gate_paused = false
+		var want := _bgm_override if _bgm_override != "" else _bgm_area
+		if want != "" and want == _bgm_current and _midi_player != null:
+			_midi_player.play(_bgm_paused_position)
+		elif want != "":
+			_bgm_current = ""
+			_refresh_bgm()
+
+
 func _refresh_bgm() -> void:
+	if _bgm_suspended():
+		# Remember the wanted track; the gate tick starts it once
+		# processing settles (NeoPHI _apply_tab_bgm).
+		_bgm_gate_paused = true
+		return
 	_play_bgm_named(_bgm_override if _bgm_override != "" else _bgm_area)
 
 
@@ -8643,6 +9081,7 @@ func _switch_tab(index: int) -> void:
 	_log_entries = (tab.get("entries", []) as Array).duplicate(true)
 	_automap_cells = (tab["automap"] as Dictionary).duplicate()
 	_rebuild_log_view()
+	_chrome_visible = _online
 	_clear_world()
 	_board_sig = ""
 	_camera_focus_valid = false
@@ -8826,18 +9265,21 @@ func _rotate_camera(dyaw: float, dpitch: float) -> bool:
 	return true
 
 
+
 func _note_movement_started() -> void:
-	# Auto camera (not FIX): when movement starts after a pause,
-	# ease the viewpoint back to north instead of snapping.
-	if _camera_fixed:
+	# Movement keeps the camera as-is (user 2026-12-23).  Only
+	# camera FIX (north-fixed) eases back to the original north
+	# viewpoint when movement starts.
+	if not _camera_fixed:
 		return
 	var now := Time.get_ticks_msec()
 	if _last_step_msec == 0 or now - _last_step_msec > 700:
 		_auto_camera_returning = true
 
 
+
 func _update_auto_camera(delta: float) -> void:
-	if _camera_fixed or not _auto_camera_returning:
+	if not _camera_fixed or not _auto_camera_returning:
 		return
 	var north := roundf(_yaw_target / 360.0) * 360.0
 	var factor := minf(1.0, delta * 2.2)
@@ -8867,7 +9309,7 @@ func _refresh_camera_guide() -> void:
 	if _camera_guide == null:
 		return
 	var fix := "ON（回転しません）" if _camera_fixed else "OFF"
-	_camera_guide.text = "カメラ: 北向き基本 / Shift+WASD 回転・俯角 / Shift+Q・E ズーム\nShift+R 北へ戻す / Shift+C 屋根ON/OFF / Ctrl+Shift+方向キー / ドラッグ・ホイール\n移動開始で北へ自動復帰 / カメラFIX " + fix + "（表示メニュー） / Tab チャット" + ("\n" + _graphics_status_text if _graphics_status_text != "" else "")
+	_camera_guide.text = "カメラ: 北向き基本 / Shift+WASD 回転・俯角 / Shift+Q・E ズーム\nShift+R 北へ戻す / Shift+C 屋根ON/OFF / Ctrl+Shift+方向キー / ドラッグ・ホイール\n移動してもカメラはそのまま（FIX時のみ北へ戻る） / カメラFIX " + fix + "（表示メニュー） / Tab チャット" + ("\n" + _graphics_status_text if _graphics_status_text != "" else "")
 
 
 func _toggle_shadow() -> void:
@@ -9233,14 +9675,19 @@ func _build_title_overlay() -> void:
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_overlay.add_child(bg)
 	var logo := TextureRect.new()
+	_title_logo = logo
 	logo.texture = load("res://assets/title_logo.png")
 	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	# NeoPHI title fills the whole map area (no margins); the
+	# old 80/118/-120 insets left a framed picture, not a
+	# full-screen title (2026-12-23 live report).  Covered
+	# keeps the aspect and fills edge to edge below the menu.
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	logo.set_anchors_preset(Control.PRESET_FULL_RECT)
-	logo.offset_left = 80
-	logo.offset_right = -80
-	logo.offset_top = 118
-	logo.offset_bottom = -120
+	logo.offset_left = 0
+	logo.offset_right = 0
+	logo.offset_top = 0
+	logo.offset_bottom = 0
 	logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_overlay.add_child(logo)
 	var hint := Label.new()
@@ -9259,23 +9706,50 @@ func _build_title_overlay() -> void:
 	_ui_layer.add_child(_title_overlay)
 
 
+func _layout_title_overlay() -> void:
+	# Title fills everything below the menu/tab bar, edge to
+	# edge; menu + tabs stay visible in front of it.
+	if _title_logo == null:
+		return
+	var top := 0.0
+	if _menu_bar_panel != null and _menu_bar_panel.size.y > 0.0:
+		top = _menu_bar_panel.position.y + _menu_bar_panel.size.y
+	_title_logo.offset_top = top
+	var status_h := 0.0
+	if _status_view != null:
+		status_h = _status_view.get_combined_minimum_size().y
+	_title_logo.offset_bottom = -(status_h + 6.0) if status_h > 0.0 else 0.0
+
+
 func _refresh_connection_chrome() -> void:
 	var show := _chrome_visible or _online or _connecting or _explicit_map or _test_features
+	if not show:
+		_clear_transient_overlays()
 	if _title_overlay != null:
 		_title_overlay.visible = not show
 		if not show:
 			_title_overlay.move_to_front()
-	# NeoPHI shows the menu (with tabs/area bar) even on the
-	# unconnected title screen, at startup and after disconnect;
-	# only the map-area floats hide.  Menu stays in front of the
-	# title so connection operations are reachable from it.
+			_layout_title_overlay()
+	# NeoPHI shows the menu (with tabs/area bar) and the Log /
+	# Chat windows even on the unconnected title screen, at
+	# startup and after disconnect (2026-12-23 live report);
+	# only the map-area floats hide.  Menu stays in front of
+	# the title so connection operations are reachable from it,
+	# and Log/Chat float over the title like NeoPHI.
+	# Startup/disconnect identity with NeoPHI: menu, tabs, area
+	# bar, full-screen title, Log/Chat floats, Command Pallet,
+	# Talk and the status panel are shown; compass and automap
+	# (map-only) stay hidden until a map arrives.
+	for node_v in [_toolbar_panel, _talk_button, _status_view,
+			_log_panel, _chat_panel]:
+		if node_v != null and is_instance_valid(node_v):
+			(node_v as CanvasItem).visible = true
+			(node_v as Control).move_to_front()
 	if _menu_bar_panel != null:
 		_menu_bar_panel.visible = true
 		_menu_bar_panel.move_to_front()
-	for node_v in [_log_panel, _chat_panel, _toolbar_panel,
-			_talk_button, _status_view, _compass_view]:
-		if node_v != null and is_instance_valid(node_v):
-			(node_v as CanvasItem).visible = show
+	if _compass_view != null and is_instance_valid(_compass_view):
+		_compass_view.visible = show
 	if _automap_panel != null:
 		_automap_panel.visible = show and _automap_enabled
 	if _hp_bar != null:
@@ -9285,8 +9759,8 @@ func _refresh_connection_chrome() -> void:
 		_mp_bar_label.visible = false
 	if _status_panel != null:
 		_status_panel.visible = false
+	_layout_neophi_chrome()
 	if show:
-		_layout_neophi_chrome()
 		_refresh_menu_states()
 		_refresh_toolbar_states()
 
@@ -9379,7 +9853,7 @@ func _place_log_chat() -> void:
 	else:
 		var w := clampf(area.size.x * 0.44, 320.0, 760.0)
 		var h := clampf(area.size.y * 0.58, 200.0, 600.0)
-		_log_panel.position = Vector2(area.position.x + 10.0, area.position.y + area.size.y - h - 10.0)
+		_log_panel.position = Vector2(area.position.x + area.size.x - w - 10.0, area.position.y + 10.0)
 		_log_panel.size = Vector2(w, h)
 	if _chat_rect_cfg.size.x > 0.0 and _chat_rect_cfg.size.y > 0.0:
 		_chat_panel.position = _chat_rect_cfg.position
@@ -9612,6 +10086,7 @@ func _on_viewport_resized() -> void:
 
 
 func _layout_neophi_chrome() -> void:
+	_layout_title_overlay()
 	var vp := get_viewport().get_visible_rect().size
 	if vp.x < 100.0:
 		vp = Vector2(1280, 1024)
@@ -9657,6 +10132,14 @@ func _layout_neophi_chrome() -> void:
 		# when it would overlap; user drag always wins afterwards.
 		if _automap_panel != null and _automap_panel.visible and Rect2(_toolbar_panel.position, _toolbar_panel.size).intersects(Rect2(_automap_panel.position, _automap_panel.size)):
 			_toolbar_panel.position.y = _automap_panel.position.y + _automap_panel.size.y + 8.0
+		# Log float (NeoPHI default top-right) must not bury the
+		# Command Pallet on the title screen / at startup.
+		if _log_panel != null and _log_panel.visible and Rect2(_toolbar_panel.position, _toolbar_panel.size).intersects(Rect2(_log_panel.position, _log_panel.size)):
+			var left_x := _log_panel.position.x - _toolbar_panel.size.x - 8.0
+			if left_x >= area.position.x + 8.0:
+				_toolbar_panel.position.x = left_x
+			else:
+				_toolbar_panel.position.y = _log_panel.position.y + _log_panel.size.y + 8.0
 	if _talk_button != null:
 		var d := clampf(float(_ui_size() * 2 + 40), 68.0, 100.0) * 1.5
 		if _palette_icon_size > 0:
@@ -10284,7 +10767,7 @@ func _toolbar_button_px() -> int:
 	# adds the stylebox margins (2px each side here).
 	if _palette_icon_size > 0:
 		return _palette_icon_size + 4
-	return _ui_size() + 20
+	return maxi(_ui_size() + 20, 28)
 
 
 func _pallet_button_style(state: String) -> StyleBoxFlat:
@@ -10777,6 +11260,7 @@ func _disconnect_all_tabs(force: bool) -> void:
 				net.disconnect_graceful()
 	_online = false
 	_connecting = false
+	_chrome_visible = false
 	_clear_transient_overlays()
 	_refresh_connection_chrome()
 	_update_status()
@@ -12254,10 +12738,12 @@ func _show_appraisal(kind: String) -> void:
 	window.show_viewer()
 
 
+
 func _maybe_bubble(plain: String) -> void:
-	# NeoPHI PhiBubbles rules as-is: talk from a visible name,
-	# DM action only as "DM > Name body", dialogue "DM > Name「..」",
-	# object speech.  System/equip lines never bubble.
+	# Bubbles are speech only (user 2026-12-23): talk from a
+	# visible name, object speech, and dialogue "DM > Name「..」".
+	# DM messages (attack/equip/system/action lines) never bubble;
+	# they stay in the log.
 	var names: Array = []
 	if _self_name != "":
 		names.append(_self_name)
@@ -12269,9 +12755,7 @@ func _maybe_bubble(plain: String) -> void:
 		var un := String((u_v as Dictionary).get("name", ""))
 		if un != "" and un not in names:
 			names.append(un)
-	var found: Variant = PhiBubbles.bubble_from_action_line(plain, names)
-	if found == null:
-		found = PhiBubbles.bubble_from_log_line(plain, names)
+	var found: Variant = PhiBubbles.bubble_from_log_line(plain, names)
 	if found == null:
 		found = PhiBubbles.bubble_from_object_speech_line(plain)
 	if found == null:
@@ -12282,6 +12766,8 @@ func _maybe_bubble(plain: String) -> void:
 
 
 func _show_bubble(speaker: String, body: String) -> void:
+	if not _map_overlays_allowed():
+		return
 	var root: Node3D = null
 	if speaker == _self_name and _player_root != null:
 		root = _player_root
@@ -12336,6 +12822,10 @@ func _show_bubble(speaker: String, body: String) -> void:
 
 
 func _update_bubbles() -> void:
+	if not _map_overlays_allowed():
+		if not _bubbles.is_empty():
+			_clear_transient_overlays()
+		return
 	for speaker in _bubbles.keys():
 		var entry: Dictionary = _bubbles[speaker]
 		var holder: Control = entry.get("node")
@@ -12395,6 +12885,7 @@ func _soundfont_path() -> String:
 
 func _stop_bgm() -> void:
 	_bgm_focus_paused = false
+	_bgm_gate_paused = false
 	if _midi_player != null:
 		_midi_player.stop()
 	if _bgm_player != null:
@@ -12430,7 +12921,7 @@ func _play_bgm_path(path: String, label: String = "") -> bool:
 			_midi_player.max_polyphony = 64
 			_midi_player.volume_db = -10.0
 			_midi_player.loop = true
-			_midi_player.schedule_ahead_second = 0.35
+			_midi_player.schedule_ahead_second = 0.55
 			_midi_player.process_priority = -100
 			add_child(_midi_player)
 			_midi_player.soundfont = sf
@@ -13232,7 +13723,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.25")
+	check.call("version", VERSION == "0.1.26")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -13260,19 +13751,21 @@ func _run_test_v012() -> void:
 		_camera_key("ArrowRight", true, true, false, false) and _yaw_target == -30.0)
 	_last_step_msec = 0
 	_note_movement_started()
-	check.call("auto camera starts return", _auto_camera_returning)
-	for i in 240:
-		_update_auto_camera(1.0 / 60.0)
-	check.call("auto camera back north", not _auto_camera_returning
-		and absf(_yaw_target) < 0.1 and absf(_pitch - BASE_PITCH) < 0.1)
+	check.call("move keeps camera", not _auto_camera_returning
+		and _yaw_target == -30.0)
 	_rotate_camera(60.0, 10.0)
 	_set_camera_fixed(true)
 	check.call("camera fix snaps north", _camera_fixed and _yaw_target == 0.0)
 	check.call("camera fix blocks keys",
 		_camera_key("KeyA", true, false, false, false) and _yaw_target == 0.0)
+	_yaw_target = 40.0
 	_last_step_msec = 0
 	_note_movement_started()
-	check.call("camera fix no auto return", not _auto_camera_returning)
+	check.call("camera fix returns on move", _auto_camera_returning)
+	for i in 240:
+		_update_auto_camera(1.0 / 60.0)
+	check.call("camera fix back north", not _auto_camera_returning
+		and absf(_yaw_target) < 0.1 and absf(_pitch - BASE_PITCH) < 0.1)
 	_set_camera_fixed(false)
 	# NeoPHI keys / repeat.
 	check.call("move north table", _move_command("8", "none") == "go N"
@@ -13381,6 +13874,11 @@ func _run_test_v012() -> void:
 	check.call("self name plate hover only", _name_plates.size() == plates_before + 1 and bool(_name_plates[-1].get("hover", false)))
 	_actor_label(Node3D.new(), {"name": "Other"})
 	check.call("other name plate shown", _name_plates.size() == plates_before + 2)
+	_door_metal_cache.clear()
+	check.call("iron door material stable", _resolve_door_metal(3, 3, 8, 0)
+		and _resolve_door_metal(3, 3, 0, 8)
+		and not _resolve_door_metal(4, 3, 0, 8))
+	_door_metal_cache.clear()
 	check.call("gate is magic circle", String((_object_table.get("entries", {}) as Dictionary).get("bm_gate", {}).get("part", "")) == "magic_circle")
 	check.call("roof color stable %d=%d" % [rc1, rc2], rc1 == rc2)
 	check.call("speech bubble", _bubbles.has("Guest")
@@ -13411,9 +13909,34 @@ func _run_test_v012() -> void:
 	check.call("midi bgm plays", midi_ok and _midi_player != null
 		and _midi_player.playing)
 	check.call("midi schedule ahead", _midi_player != null
-		and _midi_player.schedule_ahead_second >= 0.09
+		and _midi_player.schedule_ahead_second >= 0.5
 		and _midi_player.process_priority < 0)
-	check.call("midi head silence", Bank.head_silent_second >= 0.25)
+	# Head silence must exceed the schedule-ahead window, else
+	# early-dispatched notes clamp and sound early (tempo wobble).
+	check.call("midi head silence", Bank.head_silent_second
+		> _midi_player.schedule_ahead_second)
+	# NeoPHI BGM gate: suspended while connecting / settling.
+	var saved_online := _online
+	var saved_connecting := _connecting
+	_online = true
+	_connecting = true
+	check.call("bgm gate connecting", _bgm_suspended())
+	_connecting = false
+	_bgm_busy_until = Time.get_ticks_msec() + BGM_SETTLE_MSEC
+	check.call("bgm gate settling", _bgm_suspended())
+	_bgm_busy_until = 0
+	check.call("bgm gate open", not _bgm_suspended())
+	_online = saved_online
+	_connecting = saved_connecting
+	var job_ev := PhiNet._parse_ex_job('#ex-job self "剣士" "男性"')
+	check.call("ex-job self parse", String(job_ev.get("type", "")) == "jobSelf"
+		and String(job_ev.get("job", "")) == "剣士"
+		and String(job_ev.get("sex", "")) == "男性")
+	var job_chr := PhiNet._parse_ex_job('#ex-job chr "KURO" "魔法使い" "女性"')
+	check.call("ex-job chr parse", String(job_chr.get("chr", "")) == "KURO"
+		and String(job_chr.get("job", "")) == "魔法使い")
+	check.call("obje spirit statue part",
+		String(_object_entry("obje", "R").get("part", "")) == "spirit_statue")
 	check.call("bgm deactivate default", not _bgm_deactivate)
 	var tw_theme := _tool_window_theme()
 	check.call("tool window single frame", tw_theme.get_constant("title_height", "Window") == 0
@@ -13439,9 +13962,9 @@ func _run_test_v012() -> void:
 		and PhiVersion.about_text().contains("Godot "))
 	check.call("update check tag fallback",
 		PhiaFeatures.parse_latest_tag(
-			'[{"name":"v0.1.9"},{"name":"v0.1.26"},{"name":"test"}]')
-			== "v0.1.26"
-		and PhiaFeatures.version_is_newer("v0.1.26", VERSION)
+			'[{"name":"v0.1.9"},{"name":"v0.1.99"},{"name":"test"}]')
+			== "v0.1.99"
+		and PhiaFeatures.version_is_newer("v0.1.99", VERSION)
 		and not PhiaFeatures.version_is_newer("v" + VERSION, VERSION))
 	check.call("shortcut dialog NeoPHI contents",
 		sc_joined.contains("Alt+G") and sc_joined.contains("リスト")
@@ -13481,6 +14004,16 @@ func _run_test_v012() -> void:
 	_bubbles.erase("Guest")
 	_maybe_bubble("DM > Guestは High Soldier's Crestを装備した。")
 	check.call("equip line no bubble", not _bubbles.has("Guest"))
+	_maybe_bubble("DM > Guest は KURO を Mad soldier swordで攻撃した。[106 hp]")
+	check.call("attack DM line no bubble", not _bubbles.has("Guest"))
+	var atk: Variant = PhiCombatFx.parse_attack(
+		"DM > Mad soldier は KURO を swordで攻撃した。[106 hp]")
+	check.call("combat attack parse", atk != null
+		and String(atk["attacker"]) == "Mad soldier"
+		and String(atk["target"]) == "KURO")
+	_maybe_bubble("DM > Guest「ようこそ」")
+	check.call("dialogue bubble", _bubbles.has("Guest"))
+	_bubbles.erase("Guest")
 	_maybe_bubble("Guest > hello")
 	check.call("talk bubble again", _bubbles.has("Guest"))
 	_apply_pet({"self": true, "pet_type": "bird", "name": "こんぶ", "mp": 100, "st": 100, "mpMax": 100, "stMax": 100, "active": true})
@@ -13514,9 +14047,10 @@ func _run_test_v012() -> void:
 	_menu_font_size = 20
 	_apply_chrome_size()
 	_layout_neophi_chrome()
-	check.call("automap top right", _automap_panel != null
-		and _automap_panel.position.x > get_viewport().get_visible_rect().size.x * 0.5
-		and _automap_panel.position.y < 200.0)
+	check.call("automap top right avoids log", _automap_panel != null
+		and _automap_panel.position.y < 200.0
+		and not Rect2(_automap_panel.position, _automap_panel.size).intersects(
+			Rect2(_log_panel.position, _log_panel.size)))
 	var pallet_btn := _toolbar_buttons[0] as Button
 	var pallet_bg := pallet_btn.get_theme_stylebox("normal") as StyleBoxFlat
 	check.call("pallet button dark", pallet_bg != null and pallet_bg.bg_color.r < 0.3)
@@ -13532,6 +14066,24 @@ func _run_test_v012() -> void:
 	check.call("all menu items have icons " + str(missing_icons), missing_icons.is_empty())
 	check.call("title keeps menu", _title_overlay.visible and _menu_bar_panel.visible
 		and _menu_bar_panel.get_index() > _title_overlay.get_index())
+	_layout_title_overlay()
+	check.call("title logo full bleed", _title_logo != null
+		and _title_logo.offset_left == 0.0 and _title_logo.offset_right == 0.0
+		and _title_logo.offset_bottom <= 0.0
+		and _title_logo.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		and _title_logo.offset_top >= _menu_bar_panel.position.y + _menu_bar_panel.size.y - 1.0)
+	var plates_offline := _name_plates.size()
+	_actor_label(Node3D.new(), {"name": "Master"})
+	_show_bubble("Master", "hello")
+	check.call("no plates/bubbles on title", _name_plates.size() == plates_offline
+		and not _bubbles.has("Master"))
+	check.call("disconnect title state", not _chrome_visible and _title_overlay.visible
+		and _log_panel.visible and _chat_panel.visible
+		and _toolbar_panel.visible and _talk_button.visible
+		and _status_view.visible and not _compass_view.visible
+		and not _automap_panel.visible
+		and _log_panel.get_index() > _title_overlay.get_index()
+		and _chat_panel.get_index() > _title_overlay.get_index())
 	_chrome_visible = true
 	_refresh_connection_chrome()
 	_automap_size_px = 384

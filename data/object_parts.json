@@ -323,6 +323,9 @@
   },
   "t_gship2": {
    "part": "ship"
+  },
+  "obje": {
+   "part": "spirit_statue"
   }
  },
  "patterns": [
