@@ -149,7 +149,7 @@ const CHIP_VARIANTS2 := {
 	"town_night": {10: "flowerbed"},
 	"tile_roofed": {5: "wood_wall", 10: "rock", 14: "stone_lantern"},
 	"winphi32": {5: "panel_wall", 6: "carpet", 7: "panel_wall", 10: "rail_fence", 13: "bush", 19: "device", 20: "device"},
-	"x'mas": {14: "snow_mound", 19: "sofa", 20: "sofa"},
+	"x'mas": {10: "sky_void", 14: "snow_mound", 19: "sofa", 20: "sofa"},
 	"night": {10: "rail_fence", 19: "console", 20: "sofa"},
 	"tbase": {7: "plaque", 10: "rail_fence", 13: "bush", 19: "sofa", 20: "sofa"},
 	"snow_field": {10: "rail_fence", 14: "snow_mound"},
@@ -1908,6 +1908,17 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 			part = String(vtab2[cid])
 		elif vtab.has(cid):
 			part = String(vtab[cid])
+		if cid in [19, 20] and part in ["machine", "device", "console",
+				"wall_monitor", "sofa", "book", "statue", "cobble_block",
+				"fence_wood", "wall_seal"] and not (cell_sheet in [
+				"cyber", "invadership01", "invadership02", "spaceship01",
+				"spaceship02", "spaceship03", "kaitei"]):
+			# Circle chips are treasure chests (user decision
+			# 2026-12-22); several sheets had them assigned to
+			# TV/machine/sofa/book parts and read as televisions
+			# (2026-12-23 live report).  Only the user-confirmed
+			# cube-lamp / wall-monitor / tank sheets keep theirs.
+			part = "circle" if cid == 19 else "circle_locked"
 		elif part in ["bars", "fence"]:
 			var gentry: Dictionary = cell_palette.get("10", {})
 			var gbase: Array = gentry.get("base", [])
@@ -3458,23 +3469,46 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			# Open sky beside a floating platform: a low cloud
 			# surface in the chip's sky colour, nothing standing.
 			var sky_col := _pal(x, y, Color(0.45, 0.65, 0.95), 0, 1.0)
-			var cloud := _box(self, p + Vector3(0, -0.42, 0),
-				Vector3(1.0, 0.24, 1.0), sky_col)
+			# Saturated sky blue has low linear luminance
+			# (Stairs_Heaven chip 9 measured 0.342) and was
+			# falling into the black-void branch, sinking
+			# out of sight -- that is why it did not look
+			# like sky at all (2026-12-23 live report).
+			var bright_sky := sky_col.get_luminance() > 0.12 \
+				or sky_col.b > sky_col.r + 0.20
+			if bright_sky:
+				# A pale sampled chip read as an ice plate, not sky
+				# (2026-12-23 live report, Stairs_Heaven).  Force a
+				# saturated sky blue and drop it well below the
+				# platform so the depth reads as open air.
+				sky_col = sky_col.lerp(Color(0.16, 0.48, 0.96), 0.78)
+			var cloud := _box(self, p + Vector3(0, -0.10 if bright_sky else -0.42, 0),
+				Vector3(1.0, 0.10 if bright_sky else 0.24, 1.0), sky_col,
+				0.35 if bright_sky else 0.0)
 			cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			cloud.set_meta("no_fade", true)
 			# Floating city: white cloud puffs below the platform
 			# over blue sky (2026-12-23 user note).
-			if sky_col.get_luminance() > 0.35:
-				_sphere(self, p + Vector3(-0.22, -0.30, 0.10), 0.30,
-					Color(0.96, 0.98, 1.0), Vector3(1.2, 0.45, 1.0))
-				_sphere(self, p + Vector3(0.24, -0.34, -0.14), 0.26,
-					Color(0.88, 0.93, 1.0), Vector3(1.2, 0.45, 1.0))
+			if bright_sky:
+				for ci in 5:
+					var ch1 := float(_hash2(x * 7 + ci * 3, y * 11, 241) % 100) / 100.0
+					var ch2 := float(_hash2(x * 13, y * 7 + ci * 5, 251) % 100) / 100.0
+					var puff := _sphere(self, p + Vector3(
+						-0.38 + ch1 * 0.76, -0.03 - 0.05 * float(ci % 3),
+						-0.38 + ch2 * 0.76), 0.20 + 0.05 * float(ci % 3),
+						Color(0.97, 0.99, 1.0), Vector3(1.35, 0.42, 1.05), 0.25)
+					puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					puff.set_meta("no_fade", true)
 			else:
 				# The black chip with round dots IS the sky
 				# (2026-12-23 live report): open void below the
 				# platform, black-blue, with clear round circles
 				# (stars/planets) as drawn, not a ground plate
 				# with tiny speckles.
+				# Never pure black: black alone reads as mere
+				# darkness, not sky (2026-12-23 live report).
+				cloud.material_override = _mat(
+					sky_col.lerp(Color(0.07, 0.14, 0.38), 0.85), 0.30)
 				cloud.position.y -= 0.45
 				var star := _pal_accent(x, y, Color(0.55, 0.75, 1.0))
 				var pale := star.lerp(Color(1, 1, 1), 0.65)
@@ -4440,8 +4474,9 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 	# which read as a brown TV (2026-12-23 live report).
 	var chest_acc := _pal_accent(x, y, brass)
 	if chest_acc.s > 0.45:
+		# Bands only: painting the whole lid the saturated
+		# accent made a flat red screen (TV) of the chest.
 		brass = chest_acc
-		wood_light = chest_acc
 	var brass_dark := brass.darkened(0.35)
 	var holder := Node3D.new()
 	holder.position = p
