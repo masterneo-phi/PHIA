@@ -109,8 +109,8 @@ const CHIP_VARIANTS2 := {
 	"saloon": {1: "stool", 5: "checker_floor", 7: "cage", 10: "white_wall", 13: "hedge", 14: "window_block", 15: "carpet", 22: "carpet"},
 	"modern2": {1: "stool", 6: "pillar", 7: "cage", 10: "white_wall", 13: "hedge", 14: "window_block", 22: "statue"},
 	"modern": {6: "pillar", 7: "cage", 10: "window_block"},
-	"castle": {6: "pillar", 7: "cage", 10: "cage", 14: "brick_block"},
-	"prison": {5: "window_block", 6: "pillar", 7: "cage", 10: "cage", 14: "brick_block"},
+	"castle": {14: "brick_block"},
+	"prison": {5: "window_block", 14: "brick_block"},
 	"cemetery": {5: "hedge", 6: "chain_fence", 7: "chain_fence", 10: "gravestone", 14: "cobble_block"},
 	"cyber": {1: "device", 5: "panel_wall", 6: "device", 7: "device", 10: "lattice", 13: "conifer", 14: "device", 19: "cube_lamp", 20: "cube_lamp", 32: "teleport_pad"},
 	"default-r": {6: "arch_door", 7: "arch_door", 10: "fence_wood", 13: "hedge"},
@@ -322,6 +322,7 @@ var _perf_rebuild_ms_max := 0.0
 var _perf_rebuild_list: Array = []
 var _perf_steps := 0
 var _test_fast := 0
+var _test_pace_ms := 60
 var _origin := Vector2i.ZERO     # absolute coords of board cell (0,0)
 var _cell_holders: Dictionary = {}  # abs key -> {holder, sig, wall, water, built_origin}
 var _obj_holders: Dictionary = {}
@@ -336,7 +337,8 @@ var _prev_chip_ids: Array = []
 var _prev_board_w := 0
 var _prev_board_h := 0
 var _chip_mapping_cache: Dictionary = {}
-var _prof: Dictionary = {}       # rebuild section ms sums
+var _prof: Dictionary = {}
+var _part_cache: Dictionary = {}       # rebuild section ms sums
 var _fast_forced := -1           # -1 auto, 0 off, 1 on (--fast=)
 var _test_fast_next_msec := 0
 var _test_fast_sent := 0
@@ -485,6 +487,7 @@ var _test_tabs := false
 var _graphic_guidance_shown := false
 # v0.1.2 NeoPHI-complete bundle
 var _test_v012 := false
+var _bench_board := ""
 var _show_connect := false
 var _show_register := false
 var _show_paths := false
@@ -725,6 +728,8 @@ func _ready() -> void:
 			_test_chat = arg.trim_prefix("--test-chat=")
 		elif arg.begins_with("--test-fast="):
 			_test_fast = int(arg.trim_prefix("--test-fast="))
+		elif arg.begins_with("--test-pace="):
+			_test_pace_ms = maxi(1, int(arg.trim_prefix("--test-pace=")))
 		elif arg == "--noui":
 			_no_ui = true
 		elif arg == "--menu":
@@ -744,6 +749,8 @@ func _ready() -> void:
 			_test_tabs = true
 		elif arg == "--test-v012":
 			_test_v012 = true
+		elif arg.begins_with("--bench-board="):
+			_bench_board = arg.trim_prefix("--bench-board=")
 		elif arg == "--show-connect":
 			_show_connect = true
 		elif arg == "--show-register":
@@ -957,7 +964,7 @@ func _process(delta: float) -> void:
 	if _online:
 		_update_fast_mode()
 	if _automap_image_pending and _automap_enabled \
-			and Time.get_ticks_msec() - _automap_image_msec >= 200:
+			and Time.get_ticks_msec() - _automap_image_msec >= (700 if _fast_mode else 200):
 		_automap_image_pending = false
 		_automap_image_msec = Time.get_ticks_msec()
 		_update_automap_image()
@@ -995,7 +1002,17 @@ func _process(delta: float) -> void:
 		var first_size := _last_window_size == Vector2i.ZERO
 		_last_window_size = win_size
 		if not first_size:
-			_apply_map_zoom_distance()
+			# Fit mode must re-fit on window resize even when
+			# the visible rect is unchanged (aspect-preserving
+			# enlarge only raises the content scale, so
+			# size_changed never fires): request growth and
+			# update, else fit stays at fixed 1x (2026-12-24
+			# live report).
+			_request_map_zoom_growth()
+			if _map_w_now > 0 and _map_h_now > 0:
+				_update_map_zoom(Vector2i(_map_w_now, _map_h_now))
+			else:
+				_apply_map_zoom_distance()
 			# Snap, do not lerp: during a resize drag the map
 			# must not visibly grow and then shrink back.
 			# (First observation must not override the
@@ -1878,6 +1895,10 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 			cell_sheet = String(cell_sheets[i]).to_lower()
 		var entry: Dictionary = cell_table.get(str(int(cells[i])), fallback)
 		var part := String(entry.get("part", "grass"))
+		var part_key := cell_sheet + "|" + str(int(cells[i]))
+		var part_cached := String(_part_cache.get(part_key, ""))
+		if part_cached != "":
+			part = part_cached
 		# A mapset whose water chip is painted as lava (hot red /
 		# orange representative colour) is lava in 3D too.  Plain
 		# and deep water share the same sampled palette here, so
@@ -2001,6 +2022,10 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 			if wbase.size() >= 3 and float(wbase[0]) > 0.55 \
 					and float(wbase[1]) < 0.38 and float(wbase[2]) < 0.28:
 				part = "lava"
+		if part_cached != "":
+			part = part_cached
+		else:
+			_part_cache[part_key] = part
 		_part_grid.append(part)
 		_chip_opts_grid.append(entry)
 		_chip_id_grid.append(int(cells[i]))
@@ -2284,7 +2309,16 @@ func _flat_pattern(p: Vector3, x: int, y: int, base_col: Color) -> void:
 		dark = base_col.darkened(0.12)
 		light = base_col.lightened(0.10)
 	var yy := _terrain_h_at(x, y) + 0.012
+	# Unrotated pattern pieces merge into one vertex-coloured
+	# mesh per cell instead of up to 26 box nodes (draw calls
+	# were a frame-drop cause at high-speed movement).
+	var merged: Array = []
+	var merge_ok := design in ["tatami", "brick", "block", "tile",
+		"plank", "stripes", "panel", "foliage", "plain", "shelf"]
 	var line := func(off: Vector3, size: Vector3, col: Color) -> MeshInstance3D:
+		if merge_ok:
+			merged.append([off, size, col])
+			return null
 		var b := _box(self, p + off + Vector3(0, yy, 0), size, col)
 		b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		b.set_meta("no_fade", true)
@@ -2401,6 +2435,45 @@ func _flat_pattern(p: Vector3, x: int, y: int, base_col: Color) -> void:
 				line.call(Vector3(-0.44 + h1 * 0.88, 0, -0.44 + h2 * 0.88),
 					Vector3(gs * 1.5, 0.012, gs),
 					light if i % 3 == 0 else dark)
+	_flat_merged(p, yy, merged)
+
+
+func _flat_merged(p: Vector3, yy: float, merged: Array) -> void:
+	if merged.is_empty():
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for piece in merged:
+		var off: Vector3 = piece[0]
+		var size: Vector3 = piece[1]
+		var col: Color = _adapt_color(piece[2]).linear_to_srgb()
+		var cy := yy + off.y + size.y * 0.5
+		var x0 := off.x - size.x * 0.5
+		var x1 := off.x + size.x * 0.5
+		var z0 := off.z - size.z * 0.5
+		var z1 := off.z + size.z * 0.5
+		for v in [Vector3(x0, cy, z0), Vector3(x1, cy, z1),
+				Vector3(x1, cy, z0), Vector3(x0, cy, z0),
+				Vector3(x0, cy, z1), Vector3(x1, cy, z1)]:
+			st.set_normal(Vector3.UP)
+			st.set_color(col)
+			st.add_vertex(v)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.position = p
+	if not _mats.has("__flat"):
+		var mat := StandardMaterial3D.new()
+		mat.vertex_color_use_as_albedo = true
+		_apply_surface_texture(mat, 0.95)
+		mat.uv1_triplanar = true
+		mat.uv1_scale = Vector3(2.6, 2.6, 2.6)
+		mat.roughness = 1.0
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_mats["__flat"] = mat
+	mi.material_override = _mats["__flat"]
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.set_meta("no_fade", true)
+	add_child(mi)
 
 
 func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
@@ -2414,92 +2487,85 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 	# boundaries and no chip lattice shows. Skirt underneath so
 	# slopes never gap; board-edge skirt blends into the dark
 	# background (no bright green frame / hakoniwa look).
-	var n := 8
+	# Grid vertices are computed once and shared by the quads
+	# around them (the old form recomputed every corner four
+	# times, with five noise calls each: the largest single
+	# cost of a step at a 20ms repeat pace, 2026-12-24).
+	var n := 6
+	var verts: Array = []
+	var stain_scale := 0.35 if color.get_luminance() > 0.72 and color.s < 0.28 else 1.0
+	var ncol_e := _neighbor_ground_color(x + 1, y)
+	var ncol_w := _neighbor_ground_color(x - 1, y)
+	var ncol_s := _neighbor_ground_color(x, y + 1)
+	var ncol_n := _neighbor_ground_color(x, y - 1)
+	for j in n + 1:
+		for i in n + 1:
+			var fx := -0.5 + float(i) / float(n)
+			var fz := -0.5 + float(j) / float(n)
+			var wx := float(x + _origin.x) + fx
+			var wy := float(y + _origin.y) + fz
+			var wave := sin(wx * 1.1 + wy * 0.8) * 0.5 \
+				+ sin(wy * 1.6 - wx * 0.6 + 1.7) * 0.35 \
+				+ sin((wx + wy) * 2.6) * 0.15
+			var f := 1.0 + wave * 0.022
+			f += _value_noise(wx, wy, 3.7, 911) * 0.055
+			f += _value_noise(wx, wy, 1.35, 919) * 0.038
+			f *= 1.0 + 0.024 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
+				* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
+			var stain := clampf((_value_noise(wx, wy, 2.3, 929) - 0.16) / 0.55, 0.0, 1.0)
+			stain = stain * stain * (3.0 - 2.0 * stain) * stain_scale
+			var worn := clampf((-_value_noise(wx, wy, 2.9, 937) - 0.30) / 0.55, 0.0, 1.0)
+			worn = worn * worn * (3.0 - 2.0 * worn)
+			var vcol := Color(
+				color.r * f * (1.0 - stain * 0.10 + worn * 0.035),
+				color.g * f * (1.0 - stain * 0.13 + worn * 0.025),
+				color.b * f * (1.0 - stain * 0.17 + worn * 0.010))
+			if absf(fx) >= 0.24:
+				var ncol := ncol_e if fx > 0.0 else ncol_w
+				if ncol.a > 0.0:
+					ncol = _adapt_color(ncol)
+					vcol = vcol.lerp(Color(ncol.r * f, ncol.g * f, ncol.b * f),
+						0.16 if absf(fx) > 0.49 else 0.06)
+			if absf(fz) >= 0.24:
+				var ncol2 := ncol_s if fz > 0.0 else ncol_n
+				if ncol2.a > 0.0:
+					ncol2 = _adapt_color(ncol2)
+					vcol = vcol.lerp(Color(ncol2.r * f, ncol2.g * f, ncol2.b * f),
+						0.16 if absf(fz) > 0.49 else 0.06)
+			var vh := _terrain_h_smooth(float(x) + fx, float(y) + fz) \
+				+ _value_noise(wx, wy, 0.55, 941) * 0.0032 \
+				+ _value_noise(wx, wy, 0.23, 947) * 0.0018
+			var gx := _terrain_h_smooth(float(x) + fx + 0.08, float(y) + fz) \
+				- _terrain_h_smooth(float(x) + fx - 0.08, float(y) + fz)
+			var gz := _terrain_h_smooth(float(x) + fx, float(y) + fz + 0.08) \
+				- _terrain_h_smooth(float(x) + fx, float(y) + fz - 0.08)
+			verts.append([Vector3(fx, vh, fz),
+				vcol.linear_to_srgb(),
+				Vector3(-gx / 0.16, 1.0, -gz / 0.16).normalized()])
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for j in n:
 		for i in n:
-			var quad: Array = []
-			for c in [Vector2i(i, j), Vector2i(i + 1, j),
-					Vector2i(i + 1, j + 1), Vector2i(i, j + 1)]:
-				var fx := -0.5 + float(c.x) / float(n)
-				var fz := -0.5 + float(c.y) / float(n)
-				var wx := float(x + _origin.x) + fx
-				var wy := float(y + _origin.y) + fz
-				var wave := sin(wx * 1.1 + wy * 0.8) * 0.5 \
-					+ sin(wy * 1.6 - wx * 0.6 + 1.7) * 0.35 \
-					+ sin((wx + wy) * 2.6) * 0.15
-				var f := 1.0 + wave * 0.022
-				# Multi-scale light/dark drift (world-space value
-				# noise): broad patches a few cells across, medium
-				# blotches and fine mottling, so a whole field is
-				# never one flat tone (2026-12-24 user request).
-				# Mean stays ~1.0, so chip brightness is kept.
-				f += _value_noise(wx, wy, 3.7, 911) * 0.055
-				f += _value_noise(wx, wy, 1.35, 919) * 0.038
-				f *= 1.0 + 0.024 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
-					* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
-				# Dirt stains and worn-light patches: irregular
-				# thresholded noise, brown-grey darkening in the
-				# stains (blue drops most), pale wear elsewhere.
-				# Bright low-saturation ground (snow) stains less.
-				var stain := clampf((_value_noise(wx, wy, 2.3, 929) - 0.16) / 0.55, 0.0, 1.0)
-				stain = stain * stain * (3.0 - 2.0 * stain)
-				if color.get_luminance() > 0.72 and color.s < 0.28:
-					stain *= 0.35
-				var worn := clampf((-_value_noise(wx, wy, 2.9, 937) - 0.30) / 0.55, 0.0, 1.0)
-				worn = worn * worn * (3.0 - 2.0 * worn)
-				# Edge blend: vertices near a different ground part
-				# lean toward that part's colour, so grass/flower/
-				# road boundaries grade instead of cutting a square.
-				var vcol := Color(
-					color.r * f * (1.0 - stain * 0.10 + worn * 0.035),
-					color.g * f * (1.0 - stain * 0.13 + worn * 0.025),
-					color.b * f * (1.0 - stain * 0.17 + worn * 0.010))
-				for axis in 2:
-					var off: float = fx if axis == 0 else fz
-					if absf(off) < 0.24:
-						continue
-					var step := 1 if off > 0.0 else -1
-					var ncol := _neighbor_ground_color(
-						x + (step if axis == 0 else 0),
-						y + (step if axis == 1 else 0))
-					if ncol.a > 0.0:
-						ncol = _adapt_color(ncol)
-						var amt := 0.16 if absf(off) > 0.49 else 0.06
-						vcol = vcol.lerp(Color(ncol.r * f, ncol.g * f,
-							ncol.b * f), amt)
-				var vh := _terrain_h_smooth(float(x) + fx, float(y) + fz) \
-					+ _value_noise(wx, wy, 0.55, 941) * 0.0032 \
-					+ _value_noise(wx, wy, 0.23, 947) * 0.0018
-				var gx := _terrain_h_smooth(float(x) + fx + 0.08, float(y) + fz) \
-					- _terrain_h_smooth(float(x) + fx - 0.08, float(y) + fz)
-				var gz := _terrain_h_smooth(float(x) + fx, float(y) + fz + 0.08) \
-					- _terrain_h_smooth(float(x) + fx, float(y) + fz - 0.08)
-				var vn := Vector3(-gx / 0.16, 1.0, -gz / 0.16).normalized()
-				quad.append([Vector3(fx, vh, fz), vcol, vn])
-			for idx in [0, 2, 1, 0, 3, 2]:
-				st.set_normal(quad[idx][2])
-				# Vertex colours are read as sRGB while the
-				# palette colours here are linear (same as
-				# _rock_color): without converting back the
-				# ground rendered at half the chip brightness
-				# and denser in colour (2026-12-23 report).
-				st.set_color((quad[idx][1] as Color).linear_to_srgb())
-				st.add_vertex(quad[idx][0])
+			var a := j * (n + 1) + i
+			for idx in [a, a + n + 2, a + 1, a, a + n + 1, a + n + 2]:
+				st.set_normal(verts[idx][2])
+				st.set_color(verts[idx][1])
+				st.add_vertex(verts[idx][0])
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.position = p
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	_apply_surface_texture(mat, 0.95)
-	mat.uv1_triplanar = true
-	mat.uv1_scale = Vector3(2.6, 2.6, 2.6)
-	mat.roughness = 1.0
-	# Double-sided: the Eagle Eye top-down shot must not lose the
-	# ground to back-face culling.
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mi.material_override = mat
+	if not _mats.has("__terrain"):
+		var mat := StandardMaterial3D.new()
+		mat.vertex_color_use_as_albedo = true
+		_apply_surface_texture(mat, 0.95)
+		mat.uv1_triplanar = true
+		mat.uv1_scale = Vector3(2.6, 2.6, 2.6)
+		mat.roughness = 1.0
+		# Double-sided: the Eagle Eye top-down shot must not lose
+		# the ground to back-face culling.
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_mats["__terrain"] = mat
+	mi.material_override = _mats["__terrain"]
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.set_meta("no_fade", true)
 	add_child(mi)
@@ -2914,8 +2980,7 @@ func _move_player(dx: int, dy: int, dir: String) -> void:
 			_pending_step_msec = _last_step_msec
 		while _step_times.size() > 0 and _last_step_msec - int(_step_times[0]) > 1000:
 			_step_times.pop_front()
-		print("PHIA online: go ", dir)
-		return
+			return
 	if _player_root == null or _player_cell.x < 0:
 		return
 	_player_dir = dir
@@ -2935,8 +3000,6 @@ func _move_player(dx: int, dy: int, dir: String) -> void:
 	_player_pos = _cell_pos(nx, ny) + Vector3(0, base, 0)
 	if not _focus_locked:
 		_focus_target = _player_pos + Vector3(0, 0.55, 0)
-	print("PHIA player cell=", _player_cell,
-		" building=", _player_building(), " roof_mode=", _roof_mode)
 
 
 func _set_alpha(node_v: Variant, alpha: float) -> void:
@@ -2945,6 +3008,10 @@ func _set_alpha(node_v: Variant, alpha: float) -> void:
 	var node := node_v as Node
 	if node.has_meta("no_fade"):
 		return
+	var alpha_q := int(round(alpha * 20.0))
+	if int(node.get_meta("alpha_q", -1)) == alpha_q:
+		return
+	node.set_meta("alpha_q", alpha_q)
 	# GeometryInstance3D.transparency alone does not fade the opaque
 	# shared materials here, so swap in a cached alpha duplicate of
 	# the original material (quantised, so fades reuse a few copies).
@@ -6663,6 +6730,20 @@ func _build_object(obj: Dictionary) -> void:
 	var variant: String = {"N": "B", "E": "R", "S": "F", "W": "L"}.get(letter, letter)
 	var entry := _object_entry(graphic, variant)
 	var part := String(entry.get("part", "inflate"))
+	var default_code := int(obj.get("default", 0))
+	# The server type code says what a missing graphic is:
+	# 0x81 signboard, 0x82 magic effect, 0x70/0x75 plain object.
+	# WM's gate signboards use graphic "signbd", which has no BMP
+	# in the package; without the type code they fell through to
+	# the villager default and stood there as a man
+	# (2026-12-24 live report).
+	if part == "inflate" and _find_graphic(graphic) == "":
+		if default_code == 0x81:
+			part = "signboard"
+		elif default_code == 0x82:
+			part = "magic_circle"
+		elif default_code in [0x70, 0x75]:
+			part = "crate_goods"
 	var root := Node3D.new()
 	var gigant := String(obj.get("gigant", ""))
 	var big := gigant == "B" or bool(obj.get("big", false))
@@ -6685,7 +6766,6 @@ func _build_object(obj: Dictionary) -> void:
 	if obj_name != "" and obj_name != graphic:
 		_add_name_plate(root, obj_name)
 	var col := Color.html(String(entry.get("color", "#8a6a44")))
-	print("PHIA object: ", graphic, " ", dir2, " -> ", part)
 	if part == "person" or part == "inflate" or part == "corpse":
 		var lying := part == "corpse" or _is_corpse_name(graphic) \
 			or _is_corpse_name(String(obj.get("name", "")))
@@ -6695,6 +6775,7 @@ func _build_object(obj: Dictionary) -> void:
 			body.rotation_degrees.x = 90.0
 			body.position = Vector3(0, 0.20, -0.42)
 		var actor := {"graphic": graphic, "debu": debu or big, "dir": "S",
+			"default_code": default_code if default_code != 0 else 1,
 			"name": String(obj.get("name", graphic))}
 		if _build_voxel_actor(body, actor):
 			return
@@ -7944,9 +8025,6 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 		"bob": enhanced and absf(root.rotation_degrees.x) < 1.0,
 		"phase": float(abs(hash(String(actor.get("name", "")))) % 10) * 0.07,
 	})
-	print("PHIA voxel actor: ", actor.get("name", ""), " graphic=", graphic,
-		" dir=", dir, " debu=", debu, " tris=",
-		(frames[0] as MeshInstance3D).mesh.get_faces().size() / 3)
 	return true
 
 
@@ -8865,7 +8943,9 @@ func _apply_surface_texture(m: StandardMaterial3D, normal_scale: float) -> void:
 
 func _mat(color_in: Color, emission: float = 0.0) -> StandardMaterial3D:
 	var color := _adapt_color(color_in)
-	var key := "%s|%.2f" % [color.to_html(), emission]
+	var key := (int(color.r * 255.0) << 24) | (int(color.g * 255.0) << 16) \
+		| (int(color.b * 255.0) << 8) | int(color.a * 255.0) \
+		| (int(emission * 100.0) << 32)
 	if _mats.has(key):
 		return _mats[key]
 	var m := StandardMaterial3D.new()
@@ -8887,7 +8967,7 @@ func _mat(color_in: Color, emission: float = 0.0) -> StandardMaterial3D:
 func _box(parent: Node, pos: Vector3, size: Vector3, color: Color,
 		emission: float = 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mkey := "box|%.3f,%.3f,%.3f" % [size.x, size.y, size.z]
+	var mkey := Vector4(size.x, size.y, size.z, 1.0)
 	if not _mesh_cache.has(mkey):
 		var mesh := BoxMesh.new()
 		mesh.size = size
@@ -8903,7 +8983,7 @@ func _box(parent: Node, pos: Vector3, size: Vector3, color: Color,
 func _cylinder(parent: Node, pos: Vector3, radius: float, height: float,
 		color: Color, emission: float = 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mkey := "cyl|%.3f,%.3f" % [radius, height]
+	var mkey := Vector4(radius, height, 0.0, 2.0)
 	if not _mesh_cache.has(mkey):
 		var mesh := CylinderMesh.new()
 		mesh.top_radius = radius
@@ -8922,7 +9002,7 @@ func _cylinder(parent: Node, pos: Vector3, radius: float, height: float,
 func _cone(parent: Node, pos: Vector3, radius: float, height: float,
 		color: Color, emission: float = 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mkey := "cone|%.3f,%.3f" % [radius, height]
+	var mkey := Vector4(radius, height, 0.0, 3.0)
 	if not _mesh_cache.has(mkey):
 		var mesh := CylinderMesh.new()
 		mesh.top_radius = 0.0
@@ -8949,7 +9029,7 @@ func _branch(parent: Node, from_p: Vector3, to_p: Vector3,
 	if length < 0.001:
 		return null
 	var mi := MeshInstance3D.new()
-	var mkey := "branch|%.3f,%.3f" % [radius, length]
+	var mkey := Vector4(radius, length, 0.0, 4.0)
 	if not _mesh_cache.has(mkey):
 		var mesh := CylinderMesh.new()
 		mesh.top_radius = radius * 0.55
@@ -8969,7 +9049,7 @@ func _sphere(parent: Node, pos: Vector3, radius: float, color: Color,
 		scale_v: Vector3 = Vector3.ONE, emission: float = 0.0,
 		faceted: bool = false) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mkey := "sph|%.3f|%d" % [radius, 1 if faceted else 0]
+	var mkey := Vector4(radius, 1.0 if faceted else 0.0, 0.0, 5.0)
 	if not _mesh_cache.has(mkey):
 		var mesh := SphereMesh.new()
 		mesh.radius = radius
@@ -10024,8 +10104,9 @@ func _update_camera_focus(w: int, h: int) -> void:
 		return
 	var self_abs := _origin + _player_cell
 	var dims := Vector2i(w, h)
-	if not _camera_focus_valid or dims != _last_board_dims or \
-			_last_self_abs.distance_to(self_abs) > 2:
+	var jumped := not _camera_focus_valid or dims != _last_board_dims or \
+			_last_self_abs.distance_to(self_abs) > 2
+	if jumped:
 		# Login / transfer / stairs / jump / size change: centre.
 		_camera_focus_abs = self_abs
 		_camera_focus_valid = true
@@ -10047,6 +10128,10 @@ func _update_camera_focus(w: int, h: int) -> void:
 	_last_self_abs = self_abs
 	var focus_cell := _camera_focus_abs - _origin
 	_focus_target = _cell_pos(focus_cell.x, focus_cell.y) + Vector3(0, 0.55, 0)
+	if jumped:
+		# Never glide across a jump: the focus current position
+		# may belong to the previous world/board.
+		_focus = _focus_target
 
 
 func _capture_into(holder: Node3D, before_count: int) -> void:
@@ -10082,8 +10167,10 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	var self_cell := Vector2i(w / 2, h / 2)
 	if event.has("selfCell"):
 		var sc: Dictionary = event["selfCell"]
-		self_cell = Vector2i(int(sc.get("x", self_cell.x)),
+		var scv := Vector2i(int(sc.get("x", self_cell.x)),
 			int(sc.get("y", self_cell.y)))
+		if scv.x >= 0 and scv.y >= 0 and scv.x < w and scv.y < h:
+			self_cell = scv
 	if event.has("pos"):
 		var pos: Dictionary = event["pos"]
 		var new_origin := Vector2i(int(pos.get("x", 0)), int(pos.get("y", 0))) - self_cell
@@ -10094,6 +10181,17 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		# recomputed from cells below; only currents move here.
 		var shift := Vector3(float(_origin.x - new_origin.x), 0,
 			float(_origin.y - new_origin.y))
+		if shift.length() > 4.0:
+			# Transfer / jump to a far origin: the smooth-scroll
+			# shift would drag the camera focus (and every reused
+			# holder offset) by the whole coordinate difference,
+			# so the board flew off to a corner and vanished
+			# (2026-12-24 live report).  Drop the diff holders
+			# and snap the focus instead.
+			_clear_board_holders()
+			_camera_focus_valid = false
+			_focus = _focus_target
+			shift = Vector3.ZERO
 		if shift != Vector3.ZERO and _online:
 			_focus += shift
 			if _player_root != null and is_instance_valid(_player_root):
@@ -10132,7 +10230,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		heights.append(int(cell.get("height", 0)))
 		# attr lower 2 bits select the mapset slot (#mapset-define),
 		# exactly as NeoPHI picks the chip sheet per cell.
-		var slot := attr & 0x03
+		var slot := int(cell.get("slot", attr & 0x03))
 		var cell_sheet := String(_mapset_defines.get(slot, sheet)).to_lower()
 		if cell_sheet == "":
 			cell_sheet = sheet
@@ -10262,6 +10360,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 				for wn in entry.get("water", []):
 					if is_instance_valid(wn):
 						_water_nodes.append(wn)
+				_prof["reused_cells"] = float(_prof.get("reused_cells", 0.0)) + 1.0
 				continue
 			if not entry.is_empty() and is_instance_valid(entry.get("holder")):
 				(entry["holder"] as Node3D).free()
@@ -10269,6 +10368,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			add_child(holder)
 			var before := get_child_count()
 			var water_before := _water_nodes.size()
+			_prof["built_cells"] = float(_prof.get("built_cells", 0.0)) + 1.0
 			_build_cell(x, y, _chip_opts_grid[y * w + x])
 			_capture_into(holder, before)
 			var wall_node: Variant = null
@@ -10319,6 +10419,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_capture_into(holder_r, before_roof)
 		_roof_nodes.append(holder_r)
 		_roof_sig = roof_sig
+		set_meta("roof_dirty", "1")
 		_roof_built_origin = _origin
 		_roof_panels_cache.clear()
 		for b_v in _buildings:
@@ -10335,8 +10436,8 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		var dir_letter := String(o.get("dir", "F"))
 		if String(o.get("gigant", "")) in ["*", "B"]:
 			dir_letter += "D"
-		var key := "%d,%d,%s,%s" % [_origin.x + ox, _origin.y + oy,
-			String(o.get("gra", "")), dir_letter]
+		var key := "%d,%d,%s,%s,%d" % [_origin.x + ox, _origin.y + oy,
+			String(o.get("gra", "")), dir_letter, int(o.get("default", 0))]
 		seen_objs[key] = true
 		var entry: Dictionary = _obj_holders.get(key, {})
 		if not entry.is_empty() and is_instance_valid(entry.get("holder")):
@@ -10350,6 +10451,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_build_object({"x": ox, "y": oy,
 			"graphic": String(o.get("gra", "")), "dir": dir_letter,
 			"gigant": String(o.get("gigant", "")),
+			"default": int(o.get("default", 0)),
 			"name": String(o.get("name", ""))})
 		_capture_into(holder, before)
 		var anchor := Node3D.new()
@@ -10392,13 +10494,14 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_edge_sig = edge_sig
 		_edge_built_origin = _origin
 	_build_overlays(overlays)
-	_update_roofs(10.0)
+	if String(get_meta("roof_dirty", "")) == "1":
+		set_meta("roof_dirty", "")
+		if not _fast_mode:
+			_update_roofs(10.0)
 	_pt = _prof_add("edges", _pt)
 	_prev_chip_ids = chip_ids.duplicate()
 	_prev_board_w = w
 	_prev_board_h = h
-	print("PHIA online: board ", w, "x", h, " mapset=", sheet,
-		" objects=", objects.size(), " origin=", _origin)
 
 
 func _cell_sig(chip_ids: Array, w: int, h: int, x: int, y: int,
@@ -10410,8 +10513,17 @@ func _cell_sig(chip_ids: Array, w: int, h: int, x: int, y: int,
 	var sdir := String(_stairs_dir_grid[cidx]) if cidx < _stairs_dir_grid.size() else ""
 	var sig := "%s|%d|%d|%s" % [cell_sheet, int(chip_ids[cidx]),
 		int(heights[cidx]), sdir]
-	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
-			Vector2i(1, 1), Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1)]:
+	# Neighbour chips only matter to cells whose model connects
+	# to or blends with neighbours.  Including them for every
+	# cell rebuilt three columns per step instead of one.
+	var part := String(_part_grid[cidx]) if cidx < _part_grid.size() else ""
+	var dirs: Array = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1),
+		Vector2i(0, -1)] if part in ["wall", "metal_wall", "door",
+		"locked_door", "secret_door_metal", "secret_door_brick",
+		"door_open", "window_wall", "rock", "rock_wall", "cliff",
+		"fence", "rail_fence", "chain_fence", "bars", "glass_wall",
+		"plate", "water", "deep_water", "bridge", "hedge"] else []
+	for d in dirs:
 		var nx: int = x + d.x
 		var ny: int = y + d.y
 		sig += ",%d" % (int(chip_ids[ny * w + nx])
@@ -10547,6 +10659,9 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 				(_actor_nodes[key] as Dictionary)["root"]):
 			var entry: Dictionary = _actor_nodes[key]
 			entry["pos"] = pos
+			var aroot := entry["root"] as Node3D
+			if aroot.position.distance_to(pos) > 4.0:
+				aroot.position = pos
 			entry["name"] = name
 			entry["big"] = big
 			(entry["root"] as Node3D).rotation_degrees.y = \
@@ -10657,7 +10772,7 @@ func _run_test_walk() -> void:
 				var fv: Array = {"N": [0, -1], "S": [0, 1], "W": [-1, 0], "E": [1, 0]}.get(fd, [1, 0])
 				_move_player(int(fv[0]), int(fv[1]), fd)
 				_test_fast_sent += 1
-				_test_fast_next_msec = maxi(_test_fast_next_msec + 60, now)
+				_test_fast_next_msec = maxi(_test_fast_next_msec + _test_pace_ms, now)
 			return
 		_test_done = true
 		print(_perf_report(), " map_replies=", _map_reply_count, " m315_frames=", _m315_frame_count, " login_notices=", _login_notice_count)
@@ -10766,7 +10881,7 @@ func _perf_report() -> String:
 	if not _latency_list.is_empty():
 		lat_avg /= float(_latency_list.size())
 	var prof_str := ""
-	for key in ["setup", "cells", "roofs", "objects", "edges"]:
+	for key in ["setup", "cells", "roofs", "objects", "edges", "built_cells"]:
 		if _perf_rebuilds > 0:
 			prof_str += " %s=%.2f" % [key,
 				float(_prof.get(key, 0.0)) / float(_perf_rebuilds)]
@@ -13626,7 +13741,9 @@ func _v012_init() -> void:
 	_build_status_compass()
 	_place_log_chat()
 	_apply_float_fonts()
-	if _test_v012:
+	if _bench_board != "":
+		_run_bench_board()
+	elif _test_v012:
 		_run_test_v012()
 	elif bool(_config.get("update_check", true)):
 		_check_update(false)
@@ -14258,7 +14375,7 @@ func _layout_neophi_chrome() -> void:
 		# on its bottom edge.  custom_minimum_size must equal the
 		# size, or the minimum (76) stretches it past the right
 		# edge and the compass is cut off (2026-12-23 live report).
-		var px := float(32 * _map_zoom)
+		var px := float(32 * _map_zoom) / maxf(_content_scale(), 0.01)
 		_compass_view.custom_minimum_size = Vector2(px, px)
 		_compass_view.size = Vector2(px, px)
 		_compass_view.position = Vector2(area.position.x + area.size.x - px - 8.0, area.position.y + area.size.y - px - 8.0)
@@ -17565,6 +17682,18 @@ func _request_map_zoom_growth() -> void:
 	_map_zoom_grow_until = Time.get_ticks_msec() + 1000
 
 
+static func _map_zoom_fit_window(dims: Vector2i, canvas_area: Vector2,
+		content_scale: float) -> int:
+	# Fit is judged in physical pixels: enlarging the window
+	# keeping its aspect leaves the canvas area unchanged and
+	# only raises the content scale, so fitting against the
+	# canvas area pinned fit mode at zoom 1 forever while the
+	# distance scaling cancelled the enlargement exactly
+	# (fixed-1x look, 2026-12-24 live report).
+	var cs := content_scale if content_scale > 0.01 else 1.0
+	return _map_zoom_fit(dims, canvas_area * cs)
+
+
 static func _map_zoom_fit(dims: Vector2i, area: Vector2) -> int:
 	# NeoPHI MapView._update_zoom fit: largest integer zoom whose
 	# board (32px chips, +16px headroom) fits the map area.
@@ -17590,7 +17719,7 @@ func _apply_map_zoom_distance() -> void:
 		# large (2026-12-23 live reports, both sizes).  Cap the
 		# fit zoom at 1.5 there (distance 16).  Fixed-zoom mode
 		# is the user's explicit choice and is untouched.
-		eff_zoom = minf(eff_zoom, 1.5)
+		eff_zoom = minf(eff_zoom, 1.5 * maxf(1.0, _content_scale()))
 	_dist_target = _zoom_distance(eff_zoom, _content_scale(),
 			_camera_zoom_factor)
 
@@ -17643,7 +17772,7 @@ func _update_map_zoom(dims: Vector2i, area: Vector2 = Vector2.ZERO) -> void:
 	if dims.x <= 0 or dims.y <= 0:
 		return
 	var avail := area if area.x >= 1.0 and area.y >= 1.0 \
-		else _map_area_rect().size
+		else _map_area_rect().size * _content_scale()
 	if avail.x < 1.0 or avail.y < 1.0:
 		return
 	var before := _map_zoom
@@ -17671,19 +17800,29 @@ func _drive_map_zoom_growth() -> void:
 	if Time.get_ticks_msec() > _map_zoom_grow_until:
 		return
 	var dims := Vector2i(_map_w_now, _map_h_now)
-	if _map_zoom_fit(dims, _map_area_rect().size) > _map_zoom:
+	if _map_zoom_fit_window(dims, _map_area_rect().size,
+				_content_scale()) > _map_zoom:
 		_map_zoom_grow = true
 		_update_map_zoom(dims)
 
 
-func _apply_map_size_setting() -> void:
-	# NeoPHI apply_map_zoom: reflect mode/fixed and request growth.
+func _apply_map_size_setting(dims: Vector2i = Vector2i.ZERO,
+		area: Vector2 = Vector2.ZERO) -> void:
+	# NeoPHI apply_map_zoom: switching modes takes effect at
+	# once both ways (2026-12-24 user instruction): fit ->
+	# fixed pins the chosen magnification whatever the window,
+	# fixed -> fit re-fits to the window (growth requested and
+	# driven, shrink immediate).  dims/area are test hooks.
 	_request_map_zoom_growth()
-	if _map_w_now > 0 and _map_h_now > 0:
-		_update_map_zoom(Vector2i(_map_w_now, _map_h_now))
+	var use_dims := dims if dims.x > 0 and dims.y > 0 \
+		else Vector2i(_map_w_now, _map_h_now)
+	if use_dims.x > 0 and use_dims.y > 0:
+		_update_map_zoom(use_dims, area)
 	else:
+		# No board yet: fixed pins its value, fit restarts
+		# from 1 so a leftover fixed value cannot stick.
 		_map_zoom = clampi(_map_zoom_fixed, 1, 8) \
-			if _map_zoom_mode == 1 else _map_zoom
+			if _map_zoom_mode == 1 else 1
 		_apply_map_zoom_distance()
 
 
@@ -18113,6 +18252,71 @@ func _show_image_list() -> void:
 
 
 # ------------------------------------------------------------ v0.1.2 self test
+
+func _run_bench_board() -> void:
+	# Offline steady-movement benchmark: synthetic town board
+	# shifted east one cell per step through the real _apply_map
+	# path, so rebuild CPU is measured without a server.
+	await get_tree().process_frame
+	var dims := _bench_board.split(",")
+	var w := int(dims[0]) if dims.size() > 0 else 21
+	var h := int(dims[1]) if dims.size() > 1 else 15
+	var steps := int(dims[2]) if dims.size() > 2 else 60
+	_online = true
+	_self_name = "Bench"
+	_mapset = "default"
+	_clear_world()
+	_origin = Vector2i.ZERO
+	var times: Array = []
+	for step in steps + 5:
+		var cells: Array = []
+		for y in h:
+			for x in w:
+				var ax := x + step
+				var chip := 0x20
+				var r := absi((ax * 73856093) ^ (y * 19349663) ^ 31337) % 100
+				if y == h / 2:
+					chip = 0x20
+				elif r < 10:
+					chip = 0x23
+				elif r < 18:
+					chip = 0x54
+				elif r < 22:
+					chip = 0x5F
+				elif r < 55:
+					chip = 0x3A
+				cells.append({"chip": chip, "attr": 0})
+		var event := {"type": "map", "w": w, "h": h, "cells": cells,
+			"chars": [{"x": w / 2, "y": h / 2, "name": "Bench",
+				"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+				"default": 1, "gigant": "", "status": 0, "cn": 0}],
+			"pos": {"x": step + w / 2, "y": h / 2},
+			"selfCell": {"x": w / 2, "y": h / 2}}
+		var t0 := Time.get_ticks_usec()
+		_apply_map(event)
+		var ms := float(Time.get_ticks_usec() - t0) / 1000.0
+		if step >= 5:
+			times.append(ms)
+		await get_tree().process_frame
+	times.sort()
+	var sum := 0.0
+	for t in times:
+		sum += float(t)
+	var prof_str := ""
+	for key in ["setup", "cells", "roofs", "objects", "edges", "built_cells", "reused_cells"]:
+		prof_str += " %s=%.2f" % [key,
+			float(_prof.get(key, 0.0)) / float(maxi(_perf_rebuilds, 1))]
+	print("PHIA bench: board=%dx%d steps=%d apply_avg=%.2fms apply_p50=%.2fms apply_max=%.2fms nodes=%d draw_calls=%d sections_ms_per_rebuild:%s" % [
+		w, h, times.size(), sum / float(maxi(times.size(), 1)),
+		float(times[times.size() / 2]) if not times.is_empty() else 0.0,
+		float(times[times.size() - 1]) if not times.is_empty() else 0.0,
+		_count_nodes(self),
+		RenderingServer.get_rendering_info(
+			RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
+		prof_str])
+	get_tree().quit()
+
+
 func _run_test_v012() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -18127,7 +18331,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.77")
+	check.call("version", VERSION == "0.1.80")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -18720,10 +18924,37 @@ func _run_test_v012() -> void:
 	_map_zoom_fixed = 3
 	_update_map_zoom(Vector2i(21, 15), zoom_area)
 	check.call("map zoom fixed", _map_zoom == 3 and absf(_dist_target - 8.0) < 0.01)
+	# Mode switching both ways (2026-12-24 user instruction):
+	# fixed -> fit re-fits, fit -> fixed pins, and back again.
+	_map_zoom_mode = 0
+	_apply_map_size_setting(Vector2i(21, 15), zoom_area)
+	var switch_fit := _map_zoom == 1
+	_map_zoom_mode = 1
+	_map_zoom_fixed = 2
+	_apply_map_size_setting(Vector2i(21, 15), zoom_area)
+	var switch_fixed := _map_zoom == 2
+	_map_zoom_mode = 0
+	_apply_map_size_setting(Vector2i(21, 15), zoom_area * 2.0)
+	var switch_fit_big := _map_zoom == 3
+	_map_zoom_mode = 1
+	_map_zoom_fixed = 1
+	_apply_map_size_setting(Vector2i(21, 15), zoom_area * 2.0)
+	var switch_fixed_big := _map_zoom == 1
+	_map_zoom_mode = 0
+	_apply_map_size_setting(Vector2i(21, 15), zoom_area * 2.0)
+	_request_map_zoom_growth()
+	_update_map_zoom(Vector2i(21, 15), zoom_area * 2.0)
+	check.call("map zoom mode switching", switch_fit and switch_fixed
+		and switch_fit_big and switch_fixed_big and _map_zoom == 3)
 	# Fixed magnification: enlarging the window keeping its
 	# aspect doubles the content scale (visible rect stays
 	# 1280x1024), so distance must double with it; widening
 	# or heightening alone expands the rect at scale 1.
+	check.call("fit zoom grows with window",
+		_map_zoom_fit_window(Vector2i(21, 15), zoom_area, 1.0) == 1
+		and _map_zoom_fit_window(Vector2i(21, 15), zoom_area, 2.0) == 3
+		and _map_zoom_fit_window(Vector2i(11, 11), zoom_area, 2.0) >= 3
+		and absf(_zoom_distance(3.0, 2.0, 1.0) - 16.0) < 0.01)
 	check.call("fixed zoom resize invariant",
 		absf(_content_scale_for(Vector2i(2560, 2048)) - 2.0) < 0.01
 		and absf(_content_scale_for(Vector2i(2560, 1024)) - 1.0) < 0.01
@@ -18757,6 +18988,45 @@ func _run_test_v012() -> void:
 	check.call("chara dots rounded",
 		sm_verts[2].x < 1.05 and sm_verts[2].y < 1.02
 		and absf(sm_normals[2].x) > 0.2 and sm_normals[2].z > 0.2)
+	# WM gate signboard: graphic signbd has no BMP; the type
+	# code 0x81 must make a signboard, never a villager.
+	if _object_table.is_empty():
+		_object_table = _load_json("res://data/object_parts.json")
+	check.call("castle gate not pillar", not (CHIP_VARIANTS2.get("castle", {}) as Dictionary).has(6))
+	check.call("signbd is signboard",
+		String(_object_entry("signbd", "F").get("part", "")) == "signboard")
+	var sb_before := get_child_count()
+	_build_object({"x": 0, "y": 0, "graphic": "no_such_gra_xyz",
+		"dir": "F", "default": 0x81, "name": "gate"})
+	var sb_root := get_child(get_child_count() - 1) as Node3D
+	check.call("missing board graphic not a person",
+		get_child_count() == sb_before + 1 and sb_root.get_child_count() >= 2)
+	sb_root.free()
+	# Oversized frame crop + centre self cell.
+	var v6net := PhiNet.new()
+	var v6ev: Array = []
+	v6net.event_received.connect(func(ev: Dictionary) -> void: v6ev.append(ev))
+	v6net._process_line("#v6 M S 0 31 21".to_ascii_buffer())
+	for row in 21:
+		var line := PackedByteArray()
+		line.append_array(("#v6 R %02d " % row).to_ascii_buffer())
+		for i in 31:
+			line.append(0x20); line.append(0)
+		line.append(0x20)
+		v6net._process_line(line)
+	v6net._process_line("#v6 .".to_ascii_buffer())
+	check.call("oversized frame cropped centred", v6ev.size() == 1
+		and int(v6ev[0].get("w", 0)) == 21 and int(v6ev[0].get("h", 0)) == 15
+		and int((v6ev[0]["selfCell"] as Dictionary)["x"]) == 10
+		and int((v6ev[0]["selfCell"] as Dictionary)["y"]) == 7)
+	# Jump: focus snaps, never glides from the previous world.
+	_origin = Vector2i(5, 5)
+	_player_cell = Vector2i(5, 5)
+	_focus = Vector3(500, 0, 500)
+	_camera_focus_valid = false
+	_update_camera_focus(11, 11)
+	check.call("jump focus snaps", _focus == _focus_target
+		and _focus.length() < 20.0)
 	_map_zoom_mode = 0
 	_map_zoom = 1
 	_apply_map_zoom_distance()

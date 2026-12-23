@@ -64,6 +64,13 @@ var _transfer_host := ""
 var _transfer_port := 0
 var _transfer_deadline := 0.0
 var _skipped_lines: Array = []
+var _v6_frame := false
+var _v6_w := 0
+var _v6_h := 0
+var _v6_dir := 0
+var _v6_rows: Dictionary = {}
+var _v6_arows: Dictionary = {}
+var _v6_chars: Array = []
 
 
 static func login_lines(p_char_id: String, p_map_size: int, include_open: bool = true) -> Array[String]:
@@ -271,6 +278,9 @@ func _process_line(raw: PackedByteArray) -> void:
 		return
 	var is_command := raw[0] == 0x23 and raw.size() > 1 \
 		and raw[1] != 0x23 and raw[1] != 0x20
+	if _starts(raw, "#v6 "):
+		_feed_v6(raw)
+		return
 	if is_command:
 		# Terrain rows are binary; never decode them as text.
 		if _starts(raw, "#m57 M"):
@@ -869,6 +879,7 @@ func _parse_m57_o(raw: PackedByteArray) -> void:
 		"gra": Cp932.decode(raw.slice(54, 69)).strip_edges(false, true),
 		"gigant": PackedByteArray([raw[70]]).get_string_from_ascii(),
 		"layer": _hex_digit(raw[7]),
+		"default": _hex(raw.slice(72, 74)) if raw.size() >= 74 else 0,
 		"status": _hex(raw.slice(51, 53)) if raw.size() >= 53 else 0,
 		"cn": _hex(raw.slice(75, 81)) if raw.size() >= 81 and raw[74] == 0x20 else 0,
 	})
@@ -907,6 +918,7 @@ func _parse_m121_o(raw: PackedByteArray) -> void:
 		"gra": Cp932.decode(raw.slice(base + 35, base + 50)).strip_edges(false, true),
 		"gigant": PackedByteArray([raw[base + 51]]).get_string_from_ascii(),
 		"layer": _hex_digit(raw[8]),
+		"default": _hex(raw.slice(base + 53, base + 55)) if raw.size() >= base + 55 else 0,
 		"status": _hex(raw.slice(base + 32, base + 34)),
 		"cn": _hex(raw.slice(base + 56, base + 62)) if raw.size() >= base + 62 and raw[base + 55] == 0x20 else 0,
 	})
@@ -1000,6 +1012,123 @@ func _parse_pet(text: String) -> Dictionary:
 					"pet_type": p[0], "name": p[1],
 					"active": p.size() >= 3 and p[2] == "1"}
 	return {}
+
+
+
+func _feed_v6(raw: PackedByteArray) -> void:
+	# Display-only frame assembly (same wire shape NeoPHI reads):
+	# M starts, R rows carry (chip, attr) byte pairs, A rows carry
+	# mapset slots, O rows carry characters/objects, D defines a
+	# mapset slot, "." finishes.  Other rows are not displayed.
+	if raw.size() < 5:
+		return
+	var sub := raw[4]
+	if sub == 0x52:  # R
+		if _v6_frame and raw.size() >= 9 \
+				and raw[6] >= 0x30 and raw[6] <= 0x39 \
+				and raw[7] >= 0x30 and raw[7] <= 0x39:
+			var row := (raw[6] - 0x30) * 10 + raw[7] - 0x30
+			var need := 9 + _v6_w * 2
+			if row < _v6_h and raw.size() >= need:
+				_v6_rows[row] = raw.slice(9, need)
+		return
+	if sub == 0x4F:  # O
+		_parse_v6_o(raw)
+		return
+	var text := Cp932.decode(raw)
+	var parts := text.split(" ", false)
+	match sub:
+		0x4D:  # M dir time W H
+			_v6_rows.clear(); _v6_arows.clear(); _v6_chars = []
+			_v6_frame = false; _v6_w = 0; _v6_h = 0
+			if parts.size() >= 6:
+				var w := int(parts[4]); var h := int(parts[5])
+				if w >= 1 and w <= 128 and h >= 1 and h <= 128:
+					_v6_w = w; _v6_h = h; _v6_frame = true
+					_v6_dir = parts[2].unicode_at(0) if not parts[2].is_empty() else 0
+		0x41:  # A NN slots
+			if _v6_frame and text.length() >= 9:
+				var row := int(text.substr(6, 2))
+				if row >= 0 and row < _v6_h:
+					_v6_arows[row] = text.substr(9, _v6_w)
+		0x44:  # D slot name
+			if parts.size() >= 4:
+				var slot := int(parts[2])
+				if slot >= 1 and slot <= 15:
+					_emit({"type": "notice",
+						"mapsetDefine": [slot, " ".join(parts.slice(3))]})
+		0x2E:  # .
+			_finish_v6_map()
+
+
+func _parse_v6_o(raw: PackedByteArray) -> void:
+	if not _v6_frame or raw.size() < 76 or raw[11] != 0x3A:
+		return
+	for i in [12, 13, 15, 16]:
+		if raw[i] < 0x30 or raw[i] > 0x39:
+			return
+	if _v6_chars.size() >= 256:
+		return
+	_v6_chars.append({
+		"id": _hex(raw.slice(7, 11)),
+		"x": (raw[12] - 0x30) * 10 + raw[13] - 0x30,
+		"y": (raw[15] - 0x30) * 10 + raw[16] - 0x30,
+		"dir": PackedByteArray([raw[18]]).get_string_from_ascii(),
+		"name": Cp932.decode(raw.slice(20, 51)).strip_edges(false, true),
+		"gra": Cp932.decode(raw.slice(55, 70)).strip_edges(false, true),
+		"gigant": PackedByteArray([raw[71]]).get_string_from_ascii(),
+		"layer": _hex_digit(raw[6]),
+		"default": _hex(raw.slice(73, 75)),
+		"status": _hex(raw.slice(52, 54)),
+		"cn": 0,
+	})
+
+
+func _finish_v6_map() -> void:
+	if not _v6_frame or _v6_w <= 0 or _v6_h <= 0:
+		_v6_frame = false
+		return
+	# Self cell is the centre (solid style, which PHIA declares).
+	# Crop an oversized view to the largest board PHIA displays
+	# (21x15) around the self cell, shifting characters with it,
+	# so the board can never be built far off-centre.
+	var sx := (_v6_w - 1) / 2
+	var sy := (_v6_h - 1) / 2
+	var w := mini(_v6_w, 21)
+	var h := mini(_v6_h, 15)
+	var ox := clampi(sx - w / 2, 0, _v6_w - w)
+	var oy := clampi(sy - h / 2, 0, _v6_h - h)
+	var cells: Array = []
+	for y in h:
+		var pairs: PackedByteArray = _v6_rows.get(oy + y, PackedByteArray())
+		var arow := String(_v6_arows.get(oy + y, ""))
+		for x in w:
+			var cell := {"chip": 0x3F, "attr": 0}
+			var i := (ox + x) * 2
+			if pairs.size() >= i + 2:
+				cell["chip"] = pairs[i]
+				cell["attr"] = pairs[i + 1]
+			if ox + x < arow.length():
+				var slot := _hex_digit(arow.unicode_at(ox + x))
+				if slot > 0:
+					cell["slot"] = slot
+			cells.append(cell)
+	var chars: Array = []
+	for ch_v in _v6_chars:
+		var ch: Dictionary = (ch_v as Dictionary).duplicate()
+		ch["x"] = int(ch["x"]) - ox
+		ch["y"] = int(ch["y"]) - oy
+		if int(ch["x"]) >= 0 and int(ch["y"]) >= 0 \
+				and int(ch["x"]) < w and int(ch["y"]) < h:
+			chars.append(ch)
+	var event := {"type": "map", "w": w, "h": h, "dir": _v6_dir,
+		"cells": cells, "chars": chars,
+		"selfCell": {"x": sx - ox, "y": sy - oy}}
+	if _abs_pos != null:
+		event["pos"] = _abs_pos
+		_abs_pos = null
+	_v6_frame = false
+	_emit(event)
 
 
 func _finish_map() -> void:

@@ -444,9 +444,52 @@
   },
   "ship": {
    "part": "ship"
+  },
+  "signbd": {
+   "part": "signboard"
+  },
+  "LANU_Sink": {
+   "part": "counter",
+   "color": "#cfd6da"
+  },
+  "Kagu_Room": {
+   "part": "cabinet"
+  },
+  "Butudan": {
+   "part": "cabinet",
+   "color": "#5a4230"
+  },
+  "TrainingDummy": {
+   "part": "statue"
+  },
+  "QAJIN": {
+   "part": "statue"
+  },
+  "!M1": {
+   "part": "magic_circle"
   }
  },
  "patterns": [
+  {
+   "match": "*dummy*",
+   "part": "statue"
+  },
+  {
+   "match": "*sink*",
+   "part": "counter"
+  },
+  {
+   "match": "*board*",
+   "part": "signboard"
+  },
+  {
+   "match": "*kanban*",
+   "part": "signboard"
+  },
+  {
+   "match": "*sign*",
+   "part": "signboard"
+  },
   {
    "match": "*well*",
    "part": "well"
