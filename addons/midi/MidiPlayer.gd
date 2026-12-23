@@ -730,6 +730,10 @@ func _tick( delta:float ) -> void:
 		# after its note-off should have landed (frame stall
 		# while walking ate the release) is released here, so
 		# part of a note never rings on (2026-12-23 report).
+		var linked_ringing:bool = asp.linked != null and asp.linked.playing \
+				and not asp.playing
+		if linked_ringing:
+			asp.note_stop( )
 		if asp.playing and not asp.releasing and not asp.request_release \
 				and asp.using_timer > 1.2 and asp.channel_number >= 0 \
 				and asp.channel_number < self.channel_status.size( ):

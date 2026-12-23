@@ -104,6 +104,8 @@ func set_instrument( _instrument:Bank.Instrument ) -> void:
 	self.is_stereo_sample = _instrument.is_stereo_sample
 
 	self.is_check_using_linked = self._check_using_linked( )
+	if not self.is_check_using_linked and self.linked != null:
+		self.linked.stop( )
 	if self.is_check_using_linked:
 		self.linked_base_pitch = _instrument.array_base_pitch[1]
 		self.linked.stream = _instrument.array_stream[1]
@@ -136,6 +138,8 @@ func note_play( from_position:float = 0.0, start_delay:float = 0.0 ) -> void:
 	var mix_delay:float = clampf( self.gap_second - AudioServer.get_time_to_next_mix( ), 0.0, self.gap_second )
 	var own_from_position:float = from_position_skip_silence - ( start_delay + mix_delay ) * pow( 2.0, self.base_pitch )
 	super.play( maxf( 0.0, own_from_position ) )
+	if not self.is_check_using_linked and self.linked != null:
+		self.linked.stop( )
 	if self.is_check_using_linked:
 		var linked_from_position:float = from_position_skip_silence - ( start_delay + mix_delay ) * pow( 2.0, self.linked_base_pitch )
 		self.linked.play( maxf( 0.0, linked_from_position ) )
@@ -160,6 +164,8 @@ func start_release( delay:float = 0.0 ) -> void:
 ## @param	delta	前回からの差分秒数 sec
 func _update_adsr( delta:float ) -> void:
 	if ( not self.playing ) and ( not self.force_update ):
+		if self.linked != null and self.linked.playing:
+			self.linked.stop( )
 		return
 
 	self.timer += delta
@@ -174,7 +180,7 @@ func _update_adsr( delta:float ) -> void:
 	var last_state:int = all_states - 1
 	if use_state[last_state].time <= self.timer:
 		self.current_volume_db = use_state[last_state].volume_db
-		if self.releasing: self.stop( )
+		if self.releasing: self.note_stop( )
 		if self.auto_release_mode: self.request_release = true
 	else:
 		for state_number in range( 1, all_states ):

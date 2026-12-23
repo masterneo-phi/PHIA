@@ -22,19 +22,21 @@ const WALL_H := 1.32
 # keep the base part, recoloured from their own chip; generic
 # feature detectors in _setup_board cover unseen sheets.
 const CHIP_VARIANTS := {
-	"astral01": {0: "sky_void", 1: "explosion", 10: "coral", 13: "coral"},
+	"base": {10: "chain_fence"},
+	"default": {10: "chain_fence"},
+	"astral01": {0: "sky_void", 1: "explosion", 4: "coral", 10: "coral", 13: "coral"},
 	"universe01": {0: "sky_void", 1: "vortex", 10: "space_flag", 13: "coral", 14: "planet"},
 	"universe02": {0: "sky_void", 1: "vortex", 10: "space_flag", 13: "coral"},
-	"invadership01": {3: "panel_wall", 10: "chain_fence", 13: "potted", 14: "machine", 19: "machine", 20: "machine"},
-	"invadership02": {3: "panel_wall", 10: "chain_fence", 13: "console", 14: "machine", 19: "console", 20: "console"},
-	"spaceship01": {3: "panel_wall", 10: "chain_fence", 13: "potted", 14: "machine", 19: "machine", 20: "machine"},
-	"spaceship02": {3: "panel_wall", 10: "chain_fence", 13: "console", 14: "machine", 19: "machine", 20: "machine"},
-	"spaceship03": {3: "panel_wall", 10: "chain_fence", 13: "console", 14: "machine", 19: "machine", 20: "machine"},
+	"invadership01": {3: "panel_wall", 10: "chain_fence", 13: "potted", 14: "wall_monitor", 19: "wall_monitor", 20: "wall_monitor"},
+	"invadership02": {3: "panel_wall", 10: "chain_fence", 13: "wall_monitor", 14: "wall_monitor", 19: "wall_monitor", 20: "wall_monitor"},
+	"spaceship01": {3: "panel_wall", 10: "chain_fence", 13: "potted", 14: "wall_monitor", 19: "wall_monitor", 20: "wall_monitor"},
+	"spaceship02": {3: "panel_wall", 10: "chain_fence", 13: "wall_monitor", 14: "wall_monitor", 19: "wall_monitor", 20: "wall_monitor"},
+	"spaceship03": {3: "panel_wall", 10: "chain_fence", 13: "wall_monitor", 14: "wall_monitor", 19: "wall_monitor", 20: "wall_monitor"},
 	"cyber": {14: "device"},
-	"kaitei": {1: "pond", 10: "shelf", 13: "coral", 14: "crystal", 17: "seaweed"},
-	"library": {10: "shelf", 13: "signpost", 19: "machine", 20: "machine"},
-	"phantom": {1: "carpet", 10: "shelf", 13: "pillar", 14: "brick_block"},
-	"sandland": {1: "carpet", 10: "shelf", 13: "cactus"},
+	"kaitei": {1: "pond", 10: "rail_fence", 13: "coral", 14: "crystal", 17: "seaweed"},
+	"library": {10: "rail_fence", 13: "signpost", 19: "machine", 20: "machine"},
+	"phantom": {1: "carpet", 10: "rail_fence", 13: "pillar", 14: "brick_block"},
+	"sandland": {1: "carpet", 10: "rail_fence", 13: "cactus"},
 	"ship": {1: "carpet", 10: "shelf", 13: "pillar"},
 	"shiro": {1: "carpet", 10: "lattice", 14: "painting"},
 	"gehenna": {1: "cross_plate", 5: "skull_torch", 10: "statue", 13: "flame", 14: "fire"},
@@ -51,7 +53,6 @@ const CHIP_VARIANTS := {
 	"field": {10: "hedge"},
 	"vivid": {10: "hedge"},
 	"cemetery": {10: "gravestone", 14: "cobble_block"},
-	"darkness": {10: "crystal"},
 	"desert": {13: "cactus"},
 	"desolate": {13: "dead_tree"},
 	"nightmare": {10: "lamp_post", 13: "dead_tree", 19: "cauldron", 20: "cauldron"},
@@ -71,27 +72,115 @@ const CHIP_VARIANTS := {
 	"prison": {14: "brick_block"},
 	"relics": {10: "statue", 14: "wood_wall"},
 	"stairs_heaven": {10: "sky_void", 14: "crystal"},
-	"sky1": {14: "sky_void"},
+	"sky1": {10: "rail_fence", 14: "sky_void"},
 	"sky2": {10: "sky_void"},
 	"sky3": {10: "sky_void"},
 	"dun": {5: "crystal", 10: "shelf"},
-	"obsolete": {10: "shelf", 14: "cobble_block"},
-	"panorama": {10: "shelf", 13: "twin_tree", 14: "rock"},
-	"twilight": {10: "shelf"},
-	"volcano": {10: "shelf"},
+	"obsolete": {10: "rail_fence", 14: "cobble_block"},
+	"panorama": {10: "rail_fence", 13: "twin_tree", 14: "rock"},
+	"twilight": {10: "rail_fence"},
+	"volcano": {10: "rail_fence"},
 	"default-r": {10: "posts", 13: "bush", 14: "cliff"},
 	"shiro2": {14: "mountain"},
 	"modern": {10: "window_block"},
 	"castle": {14: "brick_block"},
 	"ruin": {14: "cobble_block"},
 	"snow_field": {14: "snow_mound"},
-	"x'mas": {14: "snow_mound", 19: "sofa", 20: "sofa"},
+	"x'mas": {10: "rail_fence", 14: "snow_mound", 19: "sofa", 20: "sofa"},
 	"night": {19: "sofa", 20: "sofa"},
+}
+
+# Second viewed table: every sheet x every chip index contact
+# sheets (2026-12-23 user order: compare all cells of all map
+# chip data, no reuse; colour and shape from the BMP).  Keys are
+# terrain categories as above; this table overrides the first.
+const CHIP_VARIANTS2 := {
+	"astral01": {0: "sky_void", 1: "coral", 4: "coral", 10: "coral", 13: "coral"},
+	"universe01": {0: "sky_void", 1: "vortex", 10: "chain_fence", 13: "coral", 14: "planet", 19: "planet", 20: "planet"},
+	"universe02": {0: "sky_void", 1: "vortex", 5: "space_flag", 6: "device", 7: "device", 10: "space_flag", 13: "coral", 14: "planet", 19: "planet", 20: "planet"},
+	"kaitei": {1: "pond", 4: "brick_block", 5: "brick_block", 6: "brick_block", 7: "brick_block", 10: "ladder_shelf", 13: "coral", 17: "seaweed", 18: "anemone", 19: "tank_monitor", 20: "capsule_tank"},
+	"obsolete": {10: "rail_fence", 14: "cobble_block", 17: "tall_grass", 18: "tall_grass"},
+	"phantom": {1: "carpet", 4: "window_block", 5: "checker_floor", 6: "arch_door", 7: "statue", 10: "rail_fence", 13: "pillar", 14: "brick_block", 17: "carpet", 18: "coral", 19: "console", 20: "book"},
+	"library": {1: "book", 4: "arch_door", 5: "cabinet", 10: "rail_fence", 13: "signpost", 14: "book_stand", 17: "carpet", 19: "book", 20: "book"},
+	"ship": {1: "carpet", 4: "window_round", 7: "cabinet", 10: "cage", 13: "pillar", 17: "carpet", 18: "carpet"},
+	"mansion": {1: "bed", 4: "barrel", 10: "wood_wall", 13: "potted", 14: "cabinet", 15: "carpet", 22: "barrel"},
+	"library_m": {4: "lamp_post", 10: "wood_wall", 13: "potted", 14: "cabinet", 15: "carpet"},
+	"residence": {4: "lamp_post", 10: "shelf", 13: "potted", 14: "cabinet", 15: "carpet"},
+	"saloon": {1: "stool", 5: "checker_floor", 7: "cage", 10: "white_wall", 13: "hedge", 14: "window_block", 15: "carpet", 22: "carpet"},
+	"modern2": {1: "stool", 6: "pillar", 7: "cage", 10: "white_wall", 13: "hedge", 14: "window_block", 22: "statue"},
+	"modern": {6: "pillar", 7: "cage", 10: "window_block"},
+	"castle": {6: "pillar", 7: "cage", 10: "cage", 14: "brick_block"},
+	"prison": {5: "window_block", 6: "pillar", 7: "cage", 10: "cage", 14: "brick_block"},
+	"cemetery": {5: "hedge", 6: "chain_fence", 7: "chain_fence", 10: "gravestone", 14: "cobble_block"},
+	"cyber": {1: "device", 5: "panel_wall", 6: "device", 7: "device", 10: "lattice", 13: "conifer", 14: "device", 19: "cube_lamp", 20: "cube_lamp", 32: "teleport_pad"},
+	"default-r": {6: "arch_door", 7: "arch_door", 10: "fence_wood", 13: "hedge"},
+	"dun": {1: "plaque", 5: "crystal", 6: "rock", 7: "candles", 10: "cage", 13: "dead_tree", 18: "gems"},
+	"dungeon": {10: "rail_fence", 13: "mushroom", 18: "mushroom"},
+	"desert": {4: "panel_wall", 5: "crystal", 13: "cactus", 18: "bone"},
+	"sandland": {1: "carpet", 10: "rail_fence", 13: "cactus"},
+	"desolate": {13: "dead_tree"},
+	"nightmare": {4: "window_round", 6: "arch_door", 10: "lamp_post", 13: "dead_tree", 14: "cauldron", 15: "pond", 19: "cauldron", 20: "urn"},
+	"galley": {4: "window_block", 13: "lamp_post", 14: "barrel", 18: "table_top"},
+	"gloomy": {1: "cross_plate", 10: "chain_fence", 13: "lamp_post", 14: "brick_block", 22: "cobble_block"},
+	"gehenna": {1: "cross_plate", 5: "skull_torch", 6: "candles", 7: "candles", 10: "skull_stone", 13: "flame", 14: "fire", 32: "carpet"},
+	"graveyard": {1: "cross_plate", 4: "hedge", 10: "hedge", 14: "hedge", 18: "bush"},
+	"field": {4: "cobble_block", 5: "tall_grass", 6: "pond", 10: "chain_fence", 13: "forest"},
+	"field2": {4: "tower", 10: "hedge", 13: "forest", 22: "tall_grass"},
+	"field3": {1: "pond", 6: "rock", 7: "rock", 10: "mountain", 13: "forest", 18: "forest", 19: "village", 20: "house_mini", 22: "tall_grass", 32: "village"},
+	"field4": {1: "pond", 6: "pond", 7: "pond", 10: "mountain", 13: "forest", 18: "forest", 19: "village", 20: "house_mini", 22: "tall_grass", 32: "village"},
+	"invadership01": {3: "panel_wall", 4: "window_block", 6: "arch_door", 7: "arch_door", 10: "chain_fence", 13: "potted", 14: "wall_monitor", 15: "carpet", 19: "window_block", 20: "wall_monitor"},
+	"invadership02": {3: "panel_wall", 4: "window_block", 6: "arch_door", 7: "arch_door", 10: "chain_fence", 13: "wall_monitor", 14: "wall_monitor", 15: "carpet", 19: "wall_monitor", 20: "wall_monitor"},
+	"spaceship01": {3: "panel_wall", 4: "window_round", 6: "device", 7: "device", 10: "chain_fence", 13: "potted", 14: "wall_monitor", 19: "shelf", 20: "device"},
+	"spaceship02": {3: "panel_wall", 4: "wall_monitor", 5: "wall_monitor", 6: "device", 7: "device", 10: "chain_fence", 13: "wall_monitor", 14: "wall_monitor", 19: "shelf", 20: "device"},
+	"spaceship03": {3: "panel_wall", 4: "wall_monitor", 5: "wall_monitor", 6: "device", 7: "device", 10: "chain_fence", 13: "wall_monitor", 14: "wall_monitor", 19: "shelf", 20: "device"},
+	"stairs_heaven": {1: "stone_steps", 4: "crystal", 10: "sky_void", 14: "crystal"},
+	"sky1": {14: "sky_void"},
+	"sky2": {10: "sky_void"},
+	"sky3": {4: "rock", 10: "sky_void"},
+	"shiro": {1: "carpet", 4: "shutter", 5: "wood_wall", 6: "window_round", 7: "window_round", 10: "lattice", 13: "twin_tree", 14: "painting", 15: "tall_grass", 19: "console", 20: "book", 32: "carpet"},
+	"shiro2": {4: "window_round", 6: "arch_door", 10: "rail_fence", 13: "round_tree", 14: "mountain", 19: "console"},
+	"yu_rei": {4: "window_block", 10: "cage", 13: "tower", 14: "statue", 19: "console", 20: "statue"},
+	"kb_ruin": {4: "cage", 5: "window_block", 6: "shutter", 7: "shutter", 10: "pillar", 19: "wall_seal", 20: "wall_seal", 22: "carpet"},
+	"primordial": {4: "arch_door", 6: "shelf", 7: "shelf", 10: "panel_wall", 14: "rock", 19: "cobble_block", 20: "fence_wood"},
+	"relics": {5: "skull_torch", 6: "panel_wall", 7: "fire", 10: "statue", 14: "wood_wall"},
+	"panorama": {1: "checker_floor", 6: "arch_door", 10: "rail_fence", 13: "twin_tree", 14: "rock"},
+	"town_v": {5: "carpet", 10: "fountain", 13: "coral", 32: "panel_wall"},
+	"townmap": {10: "flowerbed"},
+	"town_night": {10: "flowerbed"},
+	"tile_roofed": {5: "wood_wall", 10: "rock", 14: "stone_lantern"},
+	"winphi32": {5: "panel_wall", 6: "carpet", 7: "panel_wall", 10: "rail_fence", 13: "bush", 19: "device", 20: "device"},
+	"x'mas": {14: "snow_mound", 19: "sofa", 20: "sofa"},
+	"night": {10: "rail_fence", 19: "console", 20: "sofa"},
+	"tbase": {7: "plaque", 10: "rail_fence", 13: "bush", 19: "sofa", 20: "sofa"},
+	"snow_field": {10: "rail_fence", 14: "snow_mound"},
+	"autumn": {14: "stump"},
+	"greenland": {10: "rail_fence", 14: "hedge"},
+	"nature": {4: "hedge", 10: "chain_fence", 14: "bush"},
+	"vivid": {10: "chain_fence"},
+	"ryur": {10: "lamp_post"},
+	"cemetery2": {},
+	"default": {10: "rail_fence", 13: "conifer"},
+	"default2": {10: "rail_fence", 13: "conifer"},
+	"default3": {10: "rail_fence", 13: "conifer"},
+	"defsnow1": {6: "arch_door", 7: "arch_door", 10: "rail_fence", 13: "conifer"},
+	"defsnow2": {6: "arch_door", 7: "arch_door", 10: "rail_fence", 13: "conifer"},
+	"snowland": {6: "arch_door", 7: "arch_door", 10: "rail_fence", 13: "conifer"},
+	"sandhill": {15: "sand"},
+	"volcano": {10: "rail_fence"},
+	"twilight": {10: "rail_fence"},
+	"obsolete2": {},
+	# Chip 9 of these sheets is the same framed rail fence as
+	# default (white/light frame, ground showing through the
+	# openings), recoloured per sheet -- not iron bars, not a
+	# shelf (2026-12-23 live report: the white part is the
+	# fence and behind it is just ground).
+	"2syoku": {10: "rail_fence"},
+	"sakura": {10: "rail_fence"},
 }
 const WALL_PARTS := ["wall", "metal_wall", "door", "locked_door", "secret_door_metal",
 	"secret_door_brick", "window_wall", "rock_wall", "cliff",
 	"glass_wall", "bars", "panel_wall", "brick_block", "cobble_block",
-	"window_block", "white_wall", "wood_wall", "lattice", "shelf",
+	"window_block", "white_wall", "wood_wall", "lattice", "shelf", "rail_fence",
 	"cabinet", "hedge"]
 
 var _mats: Dictionary = {}
@@ -380,6 +469,9 @@ var _register_worlds: Array = []
 var _register_url := ""
 var _character_menu_popup: PopupMenu
 var _character_menu_entries: Array = []
+var _character_entries_cache: Array = []
+var _character_entries_cache_msec := -1000000
+var _character_entries_dirty := true
 var _master_menu_button: MenuButton
 var _menu_check_items: Dictionary = {}
 var _current_exp := -1
@@ -394,6 +486,7 @@ var _show_connect := false
 var _show_register := false
 var _show_paths := false
 var _show_chip := false
+var _chip_batch_dir := ""
 var _show_chara := false
 var _show_sizes := false
 var _log_panel: PanelContainer
@@ -462,6 +555,7 @@ var _held_gate := false
 var _held_last_dir := ""
 var _move_repeat_ms := 60
 var _mouse_move_queue: Array = []
+var _menu_popup_open := false
 var _mouse_move_next_msec := 0
 var _move_repeat_start_ms := 200
 var _shortcut_f: Array = ["", "", "", "", ""]
@@ -532,6 +626,7 @@ var _menu_buttons: Array = []
 var _menu_popups: Array = []
 var _toolbar_title: Label
 var _toolbar_moved := false
+var _toolbar_pos_cfg := Vector2(-1, -1)
 var _status_view: StatusPanel
 var _automap_size_px := 256
 var _automap_north: Label
@@ -650,6 +745,9 @@ func _ready() -> void:
 			_show_paths = true
 		elif arg == "--show-chip":
 			_show_chip = true
+		elif arg.begins_with("--chip-batch="):
+			_chip_batch_dir = arg.trim_prefix("--chip-batch=")
+			_show_chip = true
 		elif arg.begins_with("--show-chip="):
 			_show_chip = true
 			_mapset = arg.trim_prefix("--show-chip=")
@@ -744,7 +842,19 @@ func _ready() -> void:
 		_on_connect_pressed()
 		if _test_tabs:
 			_run_test_tabs()
-	if _shot_path != "" and _auto_connect.is_empty() and not _test_v012:
+	if _chip_batch_dir != "":
+		DirAccess.make_dir_recursive_absolute(_chip_batch_dir)
+		for entry_v in _scan_chip_sheets():
+			_mapset = String((entry_v as Array)[0])
+			_show_chip_viewer()
+			await get_tree().process_frame
+			await get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			var bimg := get_viewport().get_texture().get_image()
+			bimg.save_png(_chip_batch_dir.path_join(_mapset + ".png"))
+			print("PHIA chip batch: ", _mapset)
+		get_tree().quit()
+	elif _shot_path != "" and _auto_connect.is_empty() and not _test_v012:
 		await get_tree().process_frame
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
@@ -797,7 +907,7 @@ func _process(delta: float) -> void:
 	# NeoPHI countermeasures: 30fps while active, 15fps idle.
 	# Background tabs only poll their sockets (below); board,
 	# automap and log UI rebuild only for the active tab.
-	var want_fps := 30 if (_online or _connecting) else 15
+	var want_fps := 60 if _menu_popup_open else 30 if (_online or _connecting) else 15
 	if Engine.max_fps != want_fps:
 		Engine.max_fps = want_fps
 	_refresh_mouse_cursor()
@@ -956,10 +1066,22 @@ func _build_environment(style: String = "") -> void:
 	# down toward the chips' own luminance.
 	env.background_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.03, 0.06, 0.16)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.55, 0.58, 0.70) if dungeon else Color(0.75, 0.82, 0.95)
-	env.ambient_light_energy = 0.50 if dungeon else 0.44
+	env.ambient_light_color = Color(0.62, 0.65, 0.76) if dungeon else Color(0.94, 0.93, 0.90)
+	env.ambient_light_energy = 0.90 if dungeon else 0.96
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.tonemap_exposure = 0.96
+	env.tonemap_exposure = 1.12
+	# Match chip brightness/saturation (2026-12-23 report:
+	# default ground colour/brightness/saturation differed and
+	# the whole scene read dark): do not simply raise exposure,
+	# which clipped pale ground while south faces stayed dark.
+	# Ambient + south fill carry more of the light and the sun
+	# less, so top faces stay at the chip colour and vertical
+	# faces come up toward it.  Saturation is pulled slightly
+	# back so sampled colours do not read denser than the BMP.
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 1.0
+	env.adjustment_contrast = 1.0
+	env.adjustment_saturation = 0.93
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.08, 0.09, 0.13) if dungeon else Color(0.05, 0.09, 0.20)
 	env.fog_density = 0.004
@@ -985,9 +1107,9 @@ func _build_environment(style: String = "") -> void:
 	we.add_child(far)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52.0, -38.0, 0.0)
-	sun.light_energy = 0.88
+	sun.light_energy = 0.80
 	sun.shadow_blur = 1.6
-	sun.light_color = Color(1.0, 0.96, 0.88)
+	sun.light_color = Color(1.0, 0.98, 0.94)
 	# Always keep shadow_enabled=true (see _apply_shadow): in the
 	# Compatibility renderer a shadow-enabled light is drawn
 	# brighter (sRGB light path), so toggling shadow_enabled off
@@ -1000,13 +1122,18 @@ func _build_environment(style: String = "") -> void:
 	sun.directional_shadow_max_distance = 60.0
 	add_child(sun)
 	_apply_shadow()
-	# Soft fill from the opposite side so character sides facing away
-	# from the sun keep their hair / skin / clothing colours instead
-	# of collapsing to black.
+	# Soft fill aimed at the faces the camera sees.  Yaw +38
+	# sends light travelling north-west, lighting south/east
+	# faces; the old yaw 142 travelled south-west and lit the
+	# far side, so visible walls stayed dark however strong it
+	# was.  A shallow pitch (-18) puts the fill on vertical
+	# faces without lifting top faces past the chip colour
+	# (measured: ground median already matches the BMP, wall
+	# faces were ~0.75x).  2026-12-23 colour reports.
 	var fill := DirectionalLight3D.new()
-	fill.rotation_degrees = Vector3(-38.0, 142.0, 0.0)
-	fill.light_energy = 0.30
-	fill.light_color = Color(0.82, 0.90, 1.0)
+	fill.rotation_degrees = Vector3(-18.0, 38.0, 0.0)
+	fill.light_energy = 0.85
+	fill.light_color = Color(0.96, 0.95, 0.93)
 	fill.shadow_enabled = false
 	_fill = fill
 	add_child(fill)
@@ -1706,9 +1833,16 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 			# the visual chip colour in this cell's own sheet.
 			var bentry: Dictionary = cell_palette.get("10", {})
 			var bbase: Array = bentry.get("base", [])
-			if bbase.size() >= 3 and float(bbase[2]) > 0.55 \
-					and float(bbase[2]) - float(bbase[0]) > 0.18 \
-					and float(bbase[1]) > float(bbase[0]):
+			# Tightened 2026-12-23: pale-blue fence/glass chips
+			# on ordinary sheets were all turning into sky.
+			# Sky chips are saturated blue, fill the whole cell,
+			# and belong to sky-named sheets.
+			var sky_sheet := "sky" in cell_sheet or "heaven" in cell_sheet \
+				or "universe" in cell_sheet or "astral" in cell_sheet
+			if sky_sheet and bbase.size() >= 3 and float(bbase[2]) > 0.62 \
+					and float(bbase[2]) - float(bbase[0]) > 0.25 \
+					and float(bbase[1]) > float(bbase[0]) \
+					and float(bentry.get("cover", 0.0)) > 0.80:
 				part = "sky_void"
 		# Per-chip replacement: this sheet's own chip may be a
 		# different thing from the base terrain (bed, shelves,
@@ -1717,7 +1851,7 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 		# terrains (secret/deep/barrier/storehouse) never enter
 		# here: their categories are not in the table.
 		var cid := int(cells[i])
-		if cid == 0 and part in ["grass", "flower_grass", "cobble"]:
+		if cid == 0 and part in ["grass", "flower_grass", "cobble", "floor_stone"]:
 			# Chip 0 is ordinary (space) ground, never grass:
 			# a cell whose visual terrain is ordinary ground
 			# over a functional barrier (intelligent beings
@@ -1727,16 +1861,52 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 			# (2026-12-23 live report).  Grass is chip 17.
 			var sentry: Dictionary = cell_palette.get("0", {})
 			var sbase: Array = sentry.get("base", [])
-			if sbase.size() >= 3 and float(sbase[0]) > 0.78 \
+			# 2syoku is default in black and white: its chip 0
+			# is white because the sheet has no colour, not
+			# because the ground is snow -- it is ordinary dirt
+			# ground (2026-12-23 live report).
+			var mono_sheet := bool((cell_palette.get("_sheet", {}) as Dictionary).get("mono", false))
+			if not mono_sheet and sbase.size() >= 3 and float(sbase[0]) > 0.78 \
 					and float(sbase[1]) > 0.78 and float(sbase[2]) > 0.78:
 				part = "snow"
-			elif sbase.size() >= 3 and float(sbase[0]) > 0.62 \
-					and float(sbase[1]) > 0.52 and float(sbase[2]) < 0.42:
+			elif sbase.size() >= 3 and ((float(sbase[0]) > 0.62 \
+					and float(sbase[1]) > 0.52 and float(sbase[2]) < 0.42) \
+					or _is_pale_sand(Color(float(sbase[0]),
+						float(sbase[1]), float(sbase[2])))):
+				# Base chip 0 (214,211,158) is almost sand in
+				# the BMP, not green ground (2026-12-23 report).
 				part = "sand"
 			else:
 				part = "dirt"
-		var vtab: Dictionary = CHIP_VARIANTS.get(cell_sheet, {})
-		if vtab.has(cid):
+		if cid in [2, 3] and part in ["rock_wall", "cliff"]:
+			# Visual terrain wins over the style table: a
+			# dungeon-classified sheet (Castle) whose wall
+			# chips are built stone walls must not become
+			# rock wall / cliff just because the mapset is
+			# RealDungeon (2026-12-23 live report: walls
+			# were wrong too, review everything).  Only a
+			# wall chip actually designed as masonry /
+			# plank / panel becomes a wall; foliage or
+			# plain rock chips stay cliff.
+			var wdesigns: Array = (cell_palette.get("_sheet", {}) as Dictionary).get("designs", [])
+			var widx := 7 if cid == 2 else 8
+			if widx < wdesigns.size() and String(wdesigns[widx]) in \
+					["brick", "block", "tile", "plank", "panel",
+					"shelf", "stripes", "foliage"]:
+				part = "wall" if cid == 2 else "metal_wall"
+		# 2syoku is default in black and white, so it takes
+		# default's part shapes wholesale and only the colours
+		# are monochromed (2026-12-23 user instruction).
+		# Darkness is Base in dark blue (2026-12-23 user
+		# instruction, same form as 2syoku = default in
+		# black and white): Base shapes, Darkness colours.
+		var variant_sheet := "default" if cell_sheet == "2syoku" \
+			else ("base" if cell_sheet == "darkness" else cell_sheet)
+		var vtab: Dictionary = CHIP_VARIANTS.get(variant_sheet, {})
+		var vtab2: Dictionary = CHIP_VARIANTS2.get(variant_sheet, {})
+		if vtab2.has(cid):
+			part = String(vtab2[cid])
+		elif vtab.has(cid):
 			part = String(vtab[cid])
 		elif part in ["bars", "fence"]:
 			var gentry: Dictionary = cell_palette.get("10", {})
@@ -1931,10 +2101,11 @@ func _compute_terrain_heights() -> void:
 
 
 func _terrain_h_at(x: int, y: int) -> float:
-	if x < 0 or y < 0 or x >= _map_w or y >= _map_h \
-			or _terrain_h.size() != _map_w * _map_h:
+	if _terrain_h.size() != _map_w * _map_h or _map_w <= 0:
 		return 0.0
-	return float(_terrain_h[y * _map_w + x])
+	var cx := clampi(x, 0, _map_w - 1)
+	var cy := clampi(y, 0, _map_h - 1)
+	return float(_terrain_h[cy * _map_w + cx])
 
 
 func _corner_h(x: int, y: int, cx: int, cy: int) -> float:
@@ -1992,9 +2163,9 @@ func _neighbor_ground_color(x: int, y: int) -> Color:
 				"stairs_up", "stairs_down":
 			return _ordinary_ground_color(x, y)
 		"dirt":
-			return _pal(x, y, Color(0.62, 0.48, 0.34))
+			return _ordinary_ground_color(x, y)
 		"sand":
-			return _pal(x, y, Color(0.86, 0.76, 0.55))
+			return _sand_color(x, y)
 		"cobble", "floor_stone":
 			return _pal(x, y, Color(0.50, 0.51, 0.56))
 		"snow":
@@ -2007,21 +2178,175 @@ func _neighbor_ground_color(x: int, y: int) -> Color:
 	return Color(0, 0, 0, 0)
 
 
+func _flat_pattern(p: Vector3, x: int, y: int, base_col: Color) -> void:
+	# Pattern of the flat chip itself (brick floor, wood planks,
+	# tile, checker, stripes, cobble, panel, speckle), judged
+	# from that chip's pixels in this sheet.  A flat sampled
+	# colour alone read as a different chip on Galley/Mansion/
+	# Castle/sky/shiro grounds (all-sheets comparison).
+	var part := _part_at(x, y)
+	if not (part in ["grass", "flower_grass", "dirt", "sand", "cobble",
+			"snow", "floor_stone", "mist_floor"]):
+		return
+	var cidx := y * _map_w + x
+	if cidx < 0 or cidx >= _chip_id_grid.size():
+		return
+	var cid := int(_chip_id_grid[cidx])
+	var sheet_idx := cid - 100 if cid >= 100 else -1
+	if sheet_idx < 0:
+		var rev := {0: 0, 17: 1, 18: 2, 15: 4, 1: 5}
+		sheet_idx = int(rev.get(cid, -1))
+	if sheet_idx < 0:
+		return
+	var designs: Array = _ctx_profile.get("designs", [])
+	if sheet_idx >= designs.size():
+		return
+	var design := String(designs[sheet_idx])
+	if part in ["dirt", "sand"] and design in ["brick", "block", "tile"]:
+		# Ordinary ground is not cobblestone paving, however
+		# its chip pattern is judged (2026-12-23 live report:
+		# Castle ordinary ground read as stone paving).
+		design = "plain"
+	var dark := _pal(x, y, base_col.darkened(0.35), -1, 1.0)
+	var light := _pal(x, y, base_col.lightened(0.30), 1, 1.0)
+	if part in ["dirt", "sand"]:
+		# Speckle from the (sand-compensated) base itself: the
+		# sampled dark/light of a pale sand chip reintroduced
+		# its green speckle over the whole cell.
+		dark = base_col.darkened(0.12)
+		light = base_col.lightened(0.10)
+	var yy := _terrain_h_at(x, y) + 0.012
+	var line := func(off: Vector3, size: Vector3, col: Color) -> MeshInstance3D:
+		var b := _box(self, p + off + Vector3(0, yy, 0), size, col)
+		b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		b.set_meta("no_fade", true)
+		return b
+	match design:
+		"tatami":
+			# Tatami mat: pale green woven bands with a dark
+			# cloth edge (heri) along one side, alternating
+			# direction by cell parity like real tatami layout.
+			for r in 6:
+				line.call(Vector3(0, 0, -0.42 + float(r) * 0.168),
+					Vector3(0.96, 0.012, 0.15),
+					light if r % 2 == 0 else base_col)
+			var heri := 0.44 if (x + y) % 2 == 0 else -0.44
+			line.call(Vector3(heri, 0.004, 0), Vector3(0.10, 0.014, 0.98), dark)
+			line.call(Vector3(0, 0.004, 0.47), Vector3(0.98, 0.014, 0.05), dark)
+		"skull_ground":
+			var bone2 := Color(0.45, 0.40, 0.33).srgb_to_linear()
+			for i in 3:
+				var hv4 := float(_hash2(x * 13 + i * 7, y * 17 + i * 5, 151) % 100) / 100.0
+				var hv5 := float(_hash2(x * 7 + i * 11, y * 5 + i * 13, 157) % 100) / 100.0
+				var sp := Vector3(-0.30 + hv4 * 0.60, 0.006, -0.30 + hv5 * 0.60)
+				var disc: MeshInstance3D = line.call(sp,
+					Vector3(0.18, 0.016, 0.21), bone2)
+				disc.rotation_degrees.y = hv4 * 60.0 - 30.0
+				line.call(sp + Vector3(-0.055, 0.008, 0.03),
+					Vector3(0.055, 0.018, 0.07), dark)
+				line.call(sp + Vector3(0.055, 0.008, 0.03),
+					Vector3(0.055, 0.018, 0.07), dark)
+		"cracked":
+			# Cracked dry earth (Desolate chip 0): pale plates
+			# split by dark jagged cracks running cell to cell.
+			for i in 5:
+				var hv := float(_hash2(x * 13 + i * 7, y * 17 + i * 3, 131) % 100) / 100.0
+				var hv2 := float(_hash2(x * 7 + i * 11, y * 5 + i * 13, 137) % 100) / 100.0
+				var seg: MeshInstance3D = line.call(Vector3(-0.42 + hv * 0.84, 0.002, -0.42 + hv2 * 0.84),
+					Vector3(0.34 + hv2 * 0.30, 0.014, 0.030), dark)
+				seg.rotation_degrees.y = hv * 150.0 - 75.0
+				var seg2: MeshInstance3D = line.call(Vector3(-0.42 + hv2 * 0.84, 0.004, -0.42 + hv * 0.84),
+					Vector3(0.22 + hv * 0.24, 0.014, 0.024), dark)
+				seg2.rotation_degrees.y = hv2 * 170.0 - 85.0
+			for i in 4:
+				var hv3 := float(_hash2(x * 19 + i * 5, y * 23 + i * 7, 139) % 100) / 100.0
+				line.call(Vector3(-0.36 + hv3 * 0.72, 0.001, -0.36 + float(i) * 0.24),
+					Vector3(0.16, 0.010, 0.12), light)
+		"diamond":
+			# Diamond paving (Castle chip 0): darker corner
+			# triangles, a dark diagonal outline touching the
+			# edge midpoints, lighter diamond centre.  Adjacent
+			# cells share the corner triangles, so the paving
+			# tiles continuously.
+			for cx3 in [-0.36, 0.36]:
+				for cz3 in [-0.36, 0.36]:
+					var tri: MeshInstance3D = line.call(Vector3(cx3, 0, cz3),
+						Vector3(0.30, 0.010, 0.30), dark)
+					tri.rotation_degrees.y = 45.0
+			var cen: MeshInstance3D = line.call(Vector3.ZERO,
+				Vector3(0.70, 0.014, 0.70), light)
+			cen.rotation_degrees.y = 45.0
+			for sgn in [[-0.25, -0.25, 45.0], [0.25, -0.25, -45.0],
+					[-0.25, 0.25, -45.0], [0.25, 0.25, 45.0]]:
+				var edge: MeshInstance3D = line.call(
+					Vector3(float(sgn[0]), 0.004, float(sgn[1])),
+					Vector3(0.74, 0.016, 0.045), dark)
+				edge.rotation_degrees.y = float(sgn[2])
+		"brick", "block":
+			var rows := 5 if design == "brick" else 3
+			for r in rows + 1:
+				line.call(Vector3(0, 0, -0.5 + float(r) / float(rows)),
+					Vector3(1.0, 0.012, 0.03), dark)
+			for r in rows:
+				var stag := 0.25 if r % 2 == 0 else 0.0
+				for cx2 in [-0.25 + stag, 0.25 + stag]:
+					line.call(Vector3(cx2, 0, -0.5 + (float(r) + 0.5) / float(rows)),
+						Vector3(0.03, 0.012, 1.0 / float(rows)), dark)
+		"tile":
+			for o in [-0.25, 0.0, 0.25]:
+				line.call(Vector3(o, 0, 0), Vector3(0.03, 0.012, 1.0), dark)
+				line.call(Vector3(0, 0, o), Vector3(1.0, 0.012, 0.03), dark)
+		"plank":
+			# Wood plank floor: horizontal boards with dark
+			# seams, staggered butt joints and grain streaks.
+			for r in 5:
+				var pz := -0.4 + float(r) * 0.2
+				line.call(Vector3(0, 0, pz), Vector3(1.0, 0.012, 0.17),
+					light.lightened(0.10) if r % 2 == 0 else base_col.lightened(0.06))
+				line.call(Vector3(0, 0.004, pz - 0.10),
+					Vector3(1.0, 0.014, 0.028), dark)
+				var joint := -0.25 if (r + x + y) % 2 == 0 else 0.22
+				line.call(Vector3(joint, 0.004, pz),
+					Vector3(0.028, 0.014, 0.18), dark)
+				for gi2 in 3:
+					var gx2 := float(_hash2(x * 11 + r * 7 + gi2 * 13, y * 7 + r, 233) % 60) / 100.0 - 0.30
+					line.call(Vector3(gx2, 0.002, pz - 0.05 + float(gi2) * 0.05),
+						Vector3(0.30 + float(gi2) * 0.10, 0.010, 0.014), dark)
+		"stripes":
+			for r in 5:
+				line.call(Vector3(0, 0, -0.4 + float(r) * 0.2),
+					Vector3(1.0, 0.012, 0.09), light if r % 2 == 0 else dark)
+		"panel":
+			line.call(Vector3(0, 0, -0.44), Vector3(0.92, 0.012, 0.04), dark)
+			line.call(Vector3(0, 0, 0.44), Vector3(0.92, 0.012, 0.04), dark)
+			line.call(Vector3(-0.44, 0, 0), Vector3(0.04, 0.012, 0.92), dark)
+			line.call(Vector3(0.44, 0, 0), Vector3(0.04, 0.012, 0.92), dark)
+		"foliage", "plain", "shelf":
+			# Fine surface detail like the BMP's pixel speckle:
+			# many small light/dark grains, not a flat wash
+			# (2026-12-23: surface design far finer in BMP,
+			# texture quality low, especially ground).
+			for i in 26:
+				var h1 := float(_hash2(x * 7 + i * 3, y * 11 + i, 227) % 100) / 100.0
+				var h2 := float(_hash2(x * 5 + i, y * 13 + i * 7, 229) % 100) / 100.0
+				var gs := 0.035 + float(i % 4) * 0.016
+				line.call(Vector3(-0.44 + h1 * 0.88, 0, -0.44 + h2 * 0.88),
+					Vector3(gs * 1.5, 0.012, gs),
+					light if i % 3 == 0 else dark)
+
+
 func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 		keep_green: bool = false) -> void:
+	# Ground colour is the chip's own sampled colour, green
+	# included: capping green turned green-chip sheets into
+	# dirt and hid which chip the cell was (2026-12-23).
 	var color := _adapt_color(color_in)
-	if not keep_green and color.g > color.r * 1.02 \
-			and color.g > color.b * 1.02:
-		# Non-grass ground sampled green (dirt/cobble/space on
-		# green sheets) is the central-4 / water-frame green.
-		# Cap green at the red level: earth/stone tone remains.
-		color.g = color.r * 0.85
 	# Subdivided ground quad with vertex colours from smooth
 	# world-space noise, so tone drifts continuously across cell
 	# boundaries and no chip lattice shows. Skirt underneath so
 	# slopes never gap; board-edge skirt blends into the dark
 	# background (no bright green frame / hakoniwa look).
-	var n := 4
+	var n := 8
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for j in n:
@@ -2036,11 +2361,11 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 				var wave := sin(wx * 1.1 + wy * 0.8) * 0.5 \
 					+ sin(wy * 1.6 - wx * 0.6 + 1.7) * 0.35 \
 					+ sin((wx + wy) * 2.6) * 0.15
-				var f := 1.0 + wave * 0.006
+				var f := 1.0 + wave * 0.028
 				# Fine mottling (world-space, continuous): small
 				# light/dark patches so natural ground has tooth
 				# without a per-cell pattern.
-				f *= 1.0 + 0.005 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
+				f *= 1.0 + 0.024 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
 					* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
 				# Edge blend: vertices near a different ground part
 				# lean toward that part's colour, so grass/flower/
@@ -2068,7 +2393,12 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 				quad.append([Vector3(fx, vh, fz), vcol, vn])
 			for idx in [0, 2, 1, 0, 3, 2]:
 				st.set_normal(quad[idx][2])
-				st.set_color(quad[idx][1])
+				# Vertex colours are read as sRGB while the
+				# palette colours here are linear (same as
+				# _rock_color): without converting back the
+				# ground rendered at half the chip brightness
+				# and denser in colour (2026-12-23 report).
+				st.set_color((quad[idx][1] as Color).linear_to_srgb())
 				st.add_vertex(quad[idx][0])
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
@@ -2114,11 +2444,12 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 		Vector3(1.0, 0.34, 1.0), side_col)
 	thick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	thick.set_meta("no_fade", true)
+	_flat_pattern(p, x, y, color)
 	var edge := x <= 0 or y <= 0 or x >= _map_w - 1 or y >= _map_h - 1
 	if edge:
 		var lowest := _terrain_h_at(x, y)
-		var skirt := _box(self, p + Vector3(0, lowest - 0.30, 0),
-			Vector3(1.0, 0.60, 1.0), Color(0.03, 0.05, 0.10))
+		var skirt := _box(self, p + Vector3(0, lowest - 0.58, 0),
+			Vector3(0.96, 0.50, 0.96), Color(0.03, 0.05, 0.10))
 		skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		skirt.set_meta("no_fade", true)
 
@@ -2629,7 +2960,7 @@ func _update_roofs(delta: float) -> void:
 					and (to_wall.length() < 0.01 \
 						or to_wall.normalized().dot(cam_dir) > 0.15)
 			var target := 1.0
-			if _part_at(cx, cy) in ["bars", "fence", "glass_wall",
+			if _part_at(cx, cy) in ["bars", "fence", "rail_fence", "glass_wall",
 					"window_wall"]:
 				target = 1.0
 			elif _roof_mode in ["eaves", "auto"] \
@@ -2661,7 +2992,7 @@ func _update_roofs(delta: float) -> void:
 			if cx < 0 or cy < 0 or cx >= _map_w or cy >= _map_h:
 				continue
 			var part := _part_at(cx, cy)
-			if part in ["bars", "fence", "glass_wall", "window_wall"]:
+			if part in ["bars", "fence", "rail_fence", "glass_wall", "window_wall"]:
 				continue
 			if not (part in WALL_PARTS or part in ["tree", "rock", "cliff", "rock_wall"]):
 				continue
@@ -2714,39 +3045,23 @@ func _profile_of(palette: Dictionary) -> Dictionary:
 
 
 func _adapt_color(color: Color) -> Color:
-	# Follow the sheet's own design, not the base sheet's: a
-	# black-and-white sheet (2syoku, viewed: only white and
-	# near-black pixels) renders every terrain part in black /
-	# white / grey; a dark blue panel sheet (cyber, viewed: dark
-	# circuit panels, blue/red orbs, purple circle boxes) pulls
-	# warm browns toward its blue/purple accent; grey / night /
-	# vivid sheets scale saturation toward their own median.
-	# Only terrain building sets _ctx_profile, so characters,
-	# objects and UI keep their own colours.
+	# Only a black-and-white sheet (2syoku, viewed: only white
+	# and near-black pixels) forces every terrain part into
+	# black / white / grey, because hardcoded part colours
+	# (trunk, chest wood) would otherwise stay coloured there.
+	# No sheet-wide hue or saturation tint: that pulled every
+	# warm colour in a blue/purple-dominant sheet (Astral01:
+	# peach plain wall, brown doors, black space ground) to
+	# purple, so neither wall nor ground matched its chip
+	# (2026-12-23 live report, BMP/model side by side).  Sheet
+	# design comes from each chip's own sampled colours.
 	if _ctx_profile.is_empty():
 		return color
-	var out := color
 	if bool(_ctx_profile.get("mono", false)):
-		var lum := out.get_luminance()
+		var lum := color.get_luminance()
 		lum = clampf((lum - 0.32) * 1.55 + 0.5, 0.02, 0.98)
-		return Color(lum, lum, lum, out.a)
-	var sat_scale := float(_ctx_profile.get("sat_scale", 1.0))
-	var dom_hue := float(_ctx_profile.get("dom_hue", -1.0))
-	var dom_share := float(_ctx_profile.get("dom_share", 0.0))
-	if out.s > 0.04:
-		var h := out.h
-		# Warm wood/brick tones in a blue/purple-dominant sheet
-		# become that sheet's panel/accent family.  Greens
-		# (grass/tree chips really are green even in cyber) and
-		# blues (water) keep their hue.
-		if dom_hue > 0.52 and dom_share > 0.42 and (h < 0.16 or h > 0.92):
-			var dh := dom_hue - h
-			if dh > 0.5:
-				dh -= 1.0
-			h = fposmod(h + dh * 0.72, 1.0)
-		out = Color.from_hsv(h, clampf(out.s * sat_scale, 0.0, 1.0),
-			out.v, out.a)
-	return out
+		return Color(lum, lum, lum, color.a)
+	return color
 
 ## Chip-feel palette: representative colours sampled from the mapset
 ## chip BMP (converter embeds them in the crop JSON; the BMP itself is
@@ -2763,7 +3078,13 @@ func _pal(x: int, y: int, fallback: Color, shade: int = 0,
 	if cidx < _cell_palette_grid.size() and _cell_palette_grid[cidx] is Dictionary \
 			and not (_cell_palette_grid[cidx] as Dictionary).is_empty():
 		cell_palette = _cell_palette_grid[cidx]
-	var entry: Dictionary = cell_palette.get(str(int(_chip_id_grid[cidx])), {})
+	var cid := int(_chip_id_grid[cidx])
+	# Chip-confirmation cells carry 100+sheet index so each
+	# part samples its own sheet chip (sign 18, orb 19,
+	# plaque 20, water variants 24-30 included), not the
+	# terrain category it was borrowed from.
+	var entry: Dictionary = cell_palette.get(
+		"sheet%d" % (cid - 100) if cid >= 100 else str(cid), {})
 	if entry.is_empty():
 		return fallback
 	var key := "base" if shade == 0 else ("dark" if shade < 0 else "light")
@@ -2789,7 +3110,42 @@ func _pal_ground(fallback: Color) -> Color:
 		# Snow sheet grass/space chip: clean snow, not blue-pink
 		# camouflage patches (2026-12-23 report).
 		return Color(0.93, 0.95, 0.98).lerp(sampled.srgb_to_linear(), 0.25)
-	return fallback.lerp(sampled.srgb_to_linear(), 0.85)
+	return sampled.srgb_to_linear()
+
+
+func _pal_accent(x: int, y: int, fallback: Color) -> Color:
+	if x < 0 or y < 0 or x >= _map_w or y >= _map_h or _palette.is_empty():
+		return fallback
+	var cidx := y * _map_w + x
+	var cell_palette: Dictionary = _palette
+	if cidx < _cell_palette_grid.size() and _cell_palette_grid[cidx] is Dictionary \
+			and not (_cell_palette_grid[cidx] as Dictionary).is_empty():
+		cell_palette = _cell_palette_grid[cidx]
+	var cid := int(_chip_id_grid[cidx])
+	var entry: Dictionary = cell_palette.get(
+		"sheet%d" % (cid - 100) if cid >= 100 else str(cid), {})
+	var arr: Array = entry.get("accent", [])
+	if arr.size() < 3:
+		return fallback
+	return Color(float(arr[0]), float(arr[1]), float(arr[2]),
+		fallback.a).srgb_to_linear()
+
+
+func _pal_fence(x: int, y: int, fallback: Color, shade: int = 0) -> Color:
+	# Frame colour of this sheet's chip 9 (see _sample_palette):
+	# the fence itself, separated from the ground showing
+	# through its openings.
+	if x < 0 or y < 0 or x >= _map_w or y >= _map_h or _palette.is_empty():
+		return fallback
+	var cidx := y * _map_w + x
+	var cell_palette: Dictionary = _palette
+	if cidx < _cell_palette_grid.size() and _cell_palette_grid[cidx] is Dictionary \
+			and not (_cell_palette_grid[cidx] as Dictionary).is_empty():
+		cell_palette = _cell_palette_grid[cidx]
+	var entry: Dictionary = cell_palette.get("fence", {})
+	if entry.is_empty():
+		return fallback
+	return _pal_entry(entry, fallback, shade, 1.0)
 
 
 func _pal_entry(entry: Dictionary, fallback: Color, shade: int = 0,
@@ -2833,25 +3189,46 @@ func _preview_marker(p: Vector3, color: Color) -> void:
 	box.set_meta("no_fade", true)
 
 
+func _is_pale_sand(c: Color) -> bool:
+	# Pale yellow ground whose red and green are almost equal
+	# and blue is well below both (Base chip 0: 214,211,158):
+	# in the BMP it reads as almost sand, but the blue ambient
+	# + fill light pushed green above red in 3D and the whole
+	# ground read olive-green (2026-12-23 live report).
+	return c.r > 0.68 and c.g > 0.60 and c.b > 0.38 and c.b < 0.78 \
+		and c.r - c.b > 0.13 and absf(c.r - c.g) < 0.08
+
+
+func _sand_color(x: int, y: int) -> Color:
+	# Sand from chip 0 goes through the ordinary-ground colour
+	# (with its pale-sand compensation); a sand variant on
+	# another chip keeps that chip's own sampled colour.
+	var idx := y * _map_w + x
+	if idx >= 0 and idx < _chip_id_grid.size() \
+			and int(_chip_id_grid[idx]) == 0:
+		return _ordinary_ground_color(x, y)
+	return _pal(x, y, Color(0.86, 0.76, 0.55))
+
+
 func _ordinary_ground_color(x: int, y: int) -> Color:
-	# Ordinary (space) ground is dirt coloured, as before
-	# (2026-12-23 live report: central 4 cells dark green).
-	# The chip-0 palette sample is green on some sheets and
-	# must not tint plain ground / underlays green.
+	# Ordinary (space) ground is chip 0 of this sheet, sampled
+	# as-is: pale dirt on Base, black starfield on Astral01,
+	# grey on cyber, white on 2syoku.  Forcing light brown
+	# (and the sheet hue tint) made Astral01 ground purple
+	# and every non-base sheet the same dirt (2026-12-23).
 	var idx := y * _map_w + x
 	var pal: Dictionary = _space_pal_entry
 	if idx < _cell_palette_grid.size() and _cell_palette_grid[idx] is Dictionary:
 		pal = (_cell_palette_grid[idx] as Dictionary).get("0", pal)
-	var col := _pal_entry(pal, Color(0.62, 0.48, 0.34))
-	if col.g > col.r * 0.85:
-		# Even mildly green-dominant samples read as the
-		# central-4-cells dark green / water green frame.
-		return Color(0.72, 0.58, 0.40)
-	if col.get_luminance() < 0.46:
-		# Ordinary ground is light brown, not dark brown
-		# (real-board placement check 2026-12-23).
-		col = col.lerp(Color(0.74, 0.60, 0.42), 0.85)
-	return col
+	if pal.is_empty():
+		return Color(0.62, 0.48, 0.34)
+	# No pale-sand compensation: lifting/warming chip 0 made
+	# default ground render (253,240,190) against the BMP's
+	# masked mean (209,204,152) -- clipped cream instead of
+	# the pale yellow-green dirt in the chip (2026-12-23
+	# report).  With neutral ambient/fill the sampled colour
+	# itself keeps red above green on Base/default sand.
+	return _pal_entry(pal, Color(0.62, 0.48, 0.34), 0, 1.0)
 
 
 func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
@@ -2874,10 +3251,7 @@ func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 				if _map_style != "dungeon" else _pal_entry(space_pal,
 				Color(0.50, 0.51, 0.56)))
 		"floor_stone":
-			_terrain_tile(p, x, y, _pal_entry(space_pal,
-				Color(0.48, 0.48, 0.52)))
-			_joint_lines(p, x, y, _pal_entry(space_pal,
-				Color(0.30, 0.30, 0.34), -1))
+			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 		"snow":
 			_terrain_tile(p, x, y, _pal_entry(space_pal,
 				Color(0.92, 0.94, 0.97)))
@@ -2886,6 +3260,62 @@ func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 				Color(0.86, 0.76, 0.55)))
 		_:
 			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
+
+
+func _underlay_color(x: int, y: int) -> Color:
+	if bool(get_meta("chip_preview", false)):
+		# Chip confirmation: every chip's background in the BMP
+		# is that sheet's chip 0 ground (white snow on defsnow2,
+		# sand on Desert, cracked tan on Desolate, grey on
+		# cyber).  Neighbour-majority underlay turned the whole
+		# top row grey/brown because walls and plates outvoted
+		# the ground (2026-12-23 live reports: snow grey,
+		# desert brown, wasteland dark).
+		return _ordinary_ground_color(x, y)
+	# Underlay for standing parts (tree/rock/bars/sign/...): in
+	# every BMP the chip's background is the same ground as the
+	# surrounding map, so the cell under a standing part must be
+	# that ground's own sampled colour, never a generic brown/
+	# green square (2026-12-23 live report: tree and rock cells
+	# showed brown patches on green ground).  Take the dominant
+	# neighbouring ground part and sample ITS chip colour.
+	var counts := {}
+	var sample_at := {}
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			if dx == 0 and dy == 0:
+				continue
+			var nx := x + dx
+			var ny := y + dy
+			var np := _part_at(nx, ny)
+			var key := ""
+			match np:
+				"water", "deep_water", "water_edge": key = "water"
+				"plate", "cobble", "floor_stone", "stone_floor", \
+						"wall", "metal_wall", "door", "locked_door", \
+						"window": key = "stone"
+				"grass", "flower_grass": key = "grass"
+				"snow": key = "snow"
+				"sand": key = "sand"
+				"dirt", "space", "tree", "rock", "bars", "signpost": key = "ordinary"
+			if key != "":
+				counts[key] = int(counts.get(key, 0)) + 1
+				if not sample_at.has(key):
+					sample_at[key] = Vector2i(nx, ny)
+	var best := "ordinary"
+	var best_n := 0
+	for k in counts:
+		if int(counts[k]) > best_n:
+			best_n = int(counts[k])
+			best = String(k)
+	var at: Vector2i = sample_at.get(best, Vector2i(x, y))
+	match best:
+		"water": return _pal(at.x, at.y, Color(0.10, 0.28, 0.48), 0, 1.0)
+		"stone": return _pal(at.x, at.y, Color(0.52, 0.52, 0.55), 0, 1.0)
+		"grass": return _pal(at.x, at.y, Color(0.30, 0.48, 0.26), 0, 1.0)
+		"snow": return _pal(at.x, at.y, Color(0.90, 0.92, 0.96), 0, 1.0)
+		"sand": return _sand_color(at.x, at.y)
+	return _ordinary_ground_color(x, y)
 
 
 func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
@@ -2914,16 +3344,16 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				Vector3(1.02, 0.36, 0.22), Color(0.55, 0.41, 0.26)))
 	match part:
 		"grass":
-			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)), true)
+			_terrain_tile(p, x, y, _pal(x, y, Color(0.26, 0.56, 0.25), 0, 1.0), true)
 			if _hash2(x, y, 11) % 3 == 0:
 				_grass_tuft(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"flower_grass":
-			_terrain_tile(p, x, y, _pal_ground(Color(0.26, 0.56, 0.25)), true)
+			_terrain_tile(p, x, y, _pal(x, y, Color(0.26, 0.56, 0.25), 0, 1.0), true)
 			_flowers(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"dirt":
 			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 		"sand":
-			_terrain_tile(p, x, y, _pal(x, y, Color(0.86, 0.76, 0.55)))
+			_terrain_tile(p, x, y, _sand_color(x, y))
 		"cobble":
 			_terrain_tile(p, x, y, _pal(x, y, Color(0.50, 0.51, 0.56)))
 		"stone_floor":
@@ -2942,14 +3372,14 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			_water_surface(p, x, y, true)
 		"wall", "metal_wall", "door", "locked_door", "secret_door_metal", \
 				"secret_door_brick", "door_open", "window_wall":
-			_ground_tile(p, Color(0.55, 0.50, 0.44))
+			_terrain_tile(p, x, y, _underlay_color(x, y))
 			_wall_cell(p, x, y, part)
 		"tree":
 			var base: float = _ground_h[y * _map_w + x]
 			if base > 0.0:
 				_box(self, p + Vector3(0, 0.225, 0), Vector3(1.0, 0.45, 1.0), Color(0.62, 0.60, 0.58))
 			else:
-				_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
+				_terrain_tile(p, x, y, _underlay_color(x, y))
 				base = _terrain_h_at(x, y)
 			_tree(p + Vector3(0, base, 0), x, y)
 		"rock":
@@ -2960,13 +3390,13 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				if _part_at(x + d.x, y + d.y) in ["rock", "rock_wall", "cliff", "wall"]:
 					mass += 1
 			if mass >= 3:
-				_ground_tile(p, Color(0.40, 0.38, 0.36))
+				_terrain_tile(p, x, y, _underlay_color(x, y))
 				_rock_wall_cell(p, x, y, "cliff")
 			else:
-				_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
+				_terrain_tile(p, x, y, _underlay_color(x, y))
 				_rock(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"fence":
-			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
+			_terrain_tile(p, x, y, _underlay_color(x, y))
 			_fence(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"bridge":
 			_bridge_cell(p, x, y)
@@ -2978,14 +3408,14 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				sdir = String(_stairs_dir_grid[sdidx])
 			_stairs(p, sdir)
 		"well":
-			_ground_tile(p, Color(0.46, 0.47, 0.52))
+			_terrain_tile(p, x, y, _underlay_color(x, y))
 			_well(p)
 		"lamp":
-			_ground_tile(p, Color(0.46, 0.47, 0.52))
+			_terrain_tile(p, x, y, _underlay_color(x, y))
 			_lamp(p)
 		"signpost":
 			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
-			_signpost(p + Vector3(0, _terrain_h_at(x, y), 0))
+			_signpost(p + Vector3(0, _terrain_h_at(x, y), 0), x, y)
 		"crate":
 			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 			_crate(p + Vector3(0, _terrain_h_at(x, y), 0))
@@ -3010,46 +3440,66 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 					frng.randf_range(-0.3, 0.3)), 0.045, 0.014,
 					_pal(x, y, Color(0.45, 0.32, 0.20), -1)))
 		"floor_stone":
-			_terrain_tile(p, x, y, _pal(x, y, Color(0.48, 0.48, 0.52)))
-			_joint_lines(p, x, y, _pal(x, y, Color(0.30, 0.30, 0.34), -1))
+			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
 		"snow":
 			_terrain_tile(p, x, y, _pal(x, y, Color(0.92, 0.94, 0.97)))
 		"mist_floor":
 			_terrain_tile(p, x, y, _pal(x, y, Color(0.55, 0.58, 0.62)))
 		"rock_wall", "cliff":
-			_ground_tile(p, Color(0.40, 0.38, 0.36))
+			_terrain_tile(p, x, y, _underlay_color(x, y))
 			_rock_wall_cell(p, x, y, part)
 		"glass_wall":
-			_ground_tile(p, Color(0.55, 0.58, 0.60))
+			_terrain_tile(p, x, y, _underlay_color(x, y))
 			_glass_wall_cell(p, x, y)
 		"bars":
-			_ground_tile(p, _vary(_ordinary_ground_color(x, y), x, y, 0.05))
+			_ground_tile(p, _vary(_underlay_color(x, y), x, y, 0.05))
 			_bars_cell(p, x, y)
 		"sky_void":
 			# Open sky beside a floating platform: a low cloud
 			# surface in the chip's sky colour, nothing standing.
-			var sky_col := _pal(x, y, Color(0.45, 0.65, 0.95), 10)
-			if sky_col.get_luminance() < 0.25:
-				# Black chip with round blue dots is blue sky
-				# (Astral/Universe space, 2026-12-23 report).
-				sky_col = Color(0.30, 0.58, 0.96)
+			var sky_col := _pal(x, y, Color(0.45, 0.65, 0.95), 0, 1.0)
 			var cloud := _box(self, p + Vector3(0, -0.42, 0),
 				Vector3(1.0, 0.24, 1.0), sky_col)
 			cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			cloud.set_meta("no_fade", true)
 			# Floating city: white cloud puffs below the platform
 			# over blue sky (2026-12-23 user note).
-			_sphere(self, p + Vector3(-0.22, -0.30, 0.10), 0.30,
-				Color(0.96, 0.98, 1.0), Vector3(1.2, 0.45, 1.0))
-			_sphere(self, p + Vector3(0.24, -0.34, -0.14), 0.26,
-				Color(0.88, 0.93, 1.0), Vector3(1.2, 0.45, 1.0))
+			if sky_col.get_luminance() > 0.35:
+				_sphere(self, p + Vector3(-0.22, -0.30, 0.10), 0.30,
+					Color(0.96, 0.98, 1.0), Vector3(1.2, 0.45, 1.0))
+				_sphere(self, p + Vector3(0.24, -0.34, -0.14), 0.26,
+					Color(0.88, 0.93, 1.0), Vector3(1.2, 0.45, 1.0))
+			else:
+				# The black chip with round dots IS the sky
+				# (2026-12-23 live report): open void below the
+				# platform, black-blue, with clear round circles
+				# (stars/planets) as drawn, not a ground plate
+				# with tiny speckles.
+				cloud.position.y -= 0.45
+				var star := _pal_accent(x, y, Color(0.55, 0.75, 1.0))
+				var pale := star.lerp(Color(1, 1, 1), 0.65)
+				for si in 4:
+					var sh1 := float(_hash2(x * 7 + si * 3, y * 11, 211) % 100) / 100.0
+					var sh2 := float(_hash2(x * 13, y * 7 + si * 5, 223) % 100) / 100.0
+					var rr := 0.07 + 0.035 * float((si + x + y) % 3)
+					var disc := _cylinder(self, p + Vector3(
+						-0.40 + sh1 * 0.80, -0.72 - 0.05 * float(si % 2),
+						-0.40 + sh2 * 0.80), rr, 0.02,
+						pale if si % 2 == 0 else star, 0.8)
+					disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					disc.set_meta("no_fade", true)
+				for si in 6:
+					var sh1 := float(_hash2(x * 17 + si, y * 19, 227) % 100) / 100.0
+					var sh2 := float(_hash2(x * 23, y * 29 + si, 229) % 100) / 100.0
+					_sphere(self, p + Vector3(-0.45 + sh1 * 0.90, -0.78,
+						-0.45 + sh2 * 0.90), 0.028, pale, Vector3(1, 0.4, 1), 0.9)
 		"plate":
 			# Pressure plate (o): a square plate set flush into the
 			# ground, no seam around it (user decision 2026-12-22).
 			# Only a shallow inset groove marks it as steppable.
-			_ground_tile(p, _vary(_ordinary_ground_color(x, y), x, y, 0.04))
+			_ground_tile(p, _vary(_underlay_color(x, y), x, y, 0.04))
 			_no_fade(_box(self, p + Vector3(0, -0.20, 0), Vector3(1.0, 0.45, 1.0),
-				_pal(x, y, Color(0.60, 0.56, 0.50))))
+				_pal(x, y, Color(0.68, 0.64, 0.58))))
 			# Groove only on the outer edge of a plate region, so a
 			# run of plates is one flush square field with no seams
 			# between cells.
@@ -3066,7 +3516,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			# each carries its own shore bank shape (side by
 			# sheet index), reproduced as geometry.
 			_water_surface(p, x, y, false)
-			var bank := _ordinary_ground_color(x, y)
+			var bank := _pal(x, y, Color(0.45, 0.36, 0.24), -1, 1.0)
 			var side := x % 4
 			if side == 0:
 				_box(self, p + Vector3(0, -0.02, -0.38), Vector3(1.0, 0.20, 0.24), bank)
@@ -3079,19 +3529,33 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 		"lava":
 			_lava_cell(p, x, y)
 		"magic_circle":
-			# Chip 18: glowing magic circle flat on plaza stone.
+			# Chip 17: glowing magic circle flat on plaza stone.
 			_ground_tile(p, _vary(_ordinary_ground_color(x, y), x, y, 0.05))
 			var holder := Node3D.new()
 			holder.position = p
 			add_child(holder)
-			_obj_magic_circle(holder, Color(0.55, 0.75, 1.0))
+			var mc_sheet := String(_cell_sheet_grid[y * _map_w + x]) \
+				if y * _map_w + x < _cell_sheet_grid.size() else ""
+			var mc_shape := "hex"
+			if mc_sheet in ["astral01", "universe01", "universe02"]:
+				mc_shape = "pent"
+			elif mc_sheet in ["default", "default2", "default3", "defsnow1",
+					"defsnow2", "dungeon", "greenland", "kaitei", "library",
+					"nightmare", "obsolete", "panorama", "phantom", "sakura",
+					"sandland", "ship", "shiro2", "sky1", "sky2", "sky3",
+					"snowland", "tbase", "twilight", "volcano", "2syoku"]:
+				mc_shape = "tri"
+			_obj_magic_circle(holder,
+				_pal_accent(x, y, Color(0.55, 0.75, 1.0)), mc_shape)
 		"circle", "circle_locked":
 			_ground_tile(p, _vary(_ordinary_ground_color(x, y), x, y, 0.05))
 			_circle_cell(p, x, y, part == "circle_locked")
 		"orb_marker":
 			_ground_tile(p, _vary(_ordinary_ground_color(x, y), x, y, 0.05))
-			var orb_col := _pal(x, y, Color(0.85, 0.20, 0.20), 1, 0.9)
-			_sphere(self, p + Vector3(0, 0.22, 0), 0.20, orb_col,
+			var orb_col := _pal_accent(x, y, Color(0.85, 0.20, 0.20))
+			_cylinder(self, p + Vector3(0, 0.05, 0), 0.16, 0.10,
+				_pal(x, y, Color(0.40, 0.30, 0.20), -1, 1.0))
+			_sphere(self, p + Vector3(0, 0.26, 0), 0.17, orb_col,
 				Vector3.ONE, 0.55)
 		"storehouse":
 			_space_ground_cell(p, x, y)
@@ -3113,8 +3577,14 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			if bool(get_meta("chip_preview", false)):
 				_space_ground_cell(p, x, y)
 			else:
-				var void_slab := _box(self, p + Vector3(0, -0.26, 0),
-					Vector3(1.02, 0.52, 1.02), Color(0.03, 0.04, 0.07))
+				# Not a flush black checker tile: sink below the
+				# floor and tint from the neighbouring ground, so
+				# unknown cells inside a plaza/pond read as shadowed
+				# surroundings, not holes (2026-12-23 screenshot).
+				var void_col := _underlay_color(x, y).darkened(0.35)
+				void_col = void_col.lerp(Color(0.03, 0.04, 0.07), 0.25)
+				var void_slab := _box(self, p + Vector3(0, -0.42, 0),
+					Vector3(1.02, 0.52, 1.02), void_col)
 				void_slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				void_slab.set_meta("no_fade", true)
 			if bool(get_meta("chip_preview", false)):
@@ -3127,6 +3597,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			"explosion", \
 			"vortex", \
 			"shelf", \
+			"rail_fence", \
 			"chain_fence", \
 			"lamp_post", \
 			"fountain", \
@@ -3151,7 +3622,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			"crystal", \
 			"stone_lantern", \
 			"painting", \
-			"skull_torch", \
+			"skull_torch", "skull_stone", \
 			"tower", \
 			"house_mini", \
 			"plaque", \
@@ -3175,10 +3646,15 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			"mountain", \
 			"space_flag", \
 			"seaweed", \
-			"checker_floor":
+			"checker_floor", "book", "clock", "urn", "candles", \
+				"tall_grass", "village", "pool", "water_ornament", \
+				"credit", "arch_door", "shutter", "fence_wood", \
+				"sign_electronic", "window_round", "bone", "gems", \
+				"wave", "table_top", "forest", "conifer", "round_tree", \
+				"sand", "unknown_black", "cube_lamp", "teleport_pad", "wall_monitor", "anemone", "tank_monitor", "capsule_tank", "ladder_shelf", "wall_seal", "red_door", "bollard", "book_stand", "stone_steps":
 			_variant_cell(p, x, y, part)
 		_:
-			_ground_tile(p, Color(0.5, 0.5, 0.5))
+			_terrain_tile(p, x, y, _underlay_color(x, y))
 	# Cheap AO: a soft dark strip where open ground meets a wall,
 	# so buildings sit on the ground instead of floating on it.
 	if not (part in WALL_PARTS) and not (part in ["water", "deep_water"]):
@@ -3200,11 +3676,17 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	# thing from the base terrain (viewed per chip index across
 	# all sheets).  Colours always come from this cell's own chip
 	# palette, so the design follows the sheet.
-	var base := _pal(x, y, Color(0.55, 0.50, 0.45))
-	var dark := _pal(x, y, Color(0.35, 0.30, 0.26), -1)
-	var light := _pal(x, y, Color(0.80, 0.76, 0.70), 1)
-	var acc := _pal(x, y, Color(0.85, 0.25, 0.20), 1, 0.9)
-	_ground_tile(p, _vary(_ordinary_ground_color(x, y), x, y, 0.04))
+	var base := _pal(x, y, Color(0.55, 0.50, 0.45), 0, 1.0)
+	var dark := _pal(x, y, Color(0.35, 0.30, 0.26), -1, 1.0)
+	var light := _pal(x, y, Color(0.80, 0.76, 0.70), 1, 1.0)
+	var acc := _pal_accent(x, y, Color(0.85, 0.25, 0.20))
+	if part == "rail_fence" and not bool(get_meta("chip_preview", false)):
+		# Behind/through the fence is just the surrounding
+		# ground (2026-12-23 live report), so the cell floor
+		# takes the neighbouring ground colour, not a plate.
+		_ground_tile(p, _vary(_underlay_color(x, y), x, y, 0.04))
+	else:
+		_ground_tile(p, _vary(_ordinary_ground_color(x, y), x, y, 0.04))
 	match part:
 		"bed":
 			_box(self, p + Vector3(0, 0.16, 0), Vector3(0.86, 0.32, 0.96), dark)
@@ -3216,10 +3698,35 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			for sx in [-0.20, 0.20]:
 				for sz in [-0.20, 0.20]:
 					_box(self, p + Vector3(sx, 0.15, sz), Vector3(0.07, 0.30, 0.07), dark)
-		"carpet", "checker_floor":
-			_no_fade(_box(self, p + Vector3(0, 0.02, 0), Vector3(0.96, 0.04, 0.96), base))
-			_no_fade(_box(self, p + Vector3(0, 0.045, 0), Vector3(0.72, 0.02, 0.72), light))
-			_no_fade(_box(self, p + Vector3(0, 0.06, 0), Vector3(0.44, 0.02, 0.44), dark))
+		"stone_steps":
+			# Stairs_Heaven chip 5 viewed: stone-paved steps,
+			# not a checkerboard.
+			for i in 4:
+				var sz2 := 0.36 - float(i) * 0.24
+				var sh := 0.14 + float(i) * 0.15
+				_box(self, p + Vector3(0, sh * 0.5, sz2),
+					Vector3(0.96, sh, 0.26), base if i % 2 == 0 else light)
+				for jx in [-0.24, 0.0, 0.24]:
+					_box(self, p + Vector3(jx, sh + 0.006, sz2),
+						Vector3(0.03, 0.012, 0.24), dark)
+		"checker_floor":
+			for cx4 in 4:
+				for cz4 in 4:
+					_no_fade(_box(self, p + Vector3(-0.375 + float(cx4) * 0.25,
+						0.03, -0.375 + float(cz4) * 0.25),
+						Vector3(0.25, 0.06, 0.25),
+						light if (cx4 + cz4) % 2 == 0 else dark))
+		"carpet":
+			# Patterned indoor carpet (Mansion): muted toward
+			# its mean tone -- saturated accent layers read far
+			# redder than the chip (2026-12-23 live report).
+			var mute := func(c: Color) -> Color:
+				var lum := c.get_luminance()
+				return c.lerp(Color(lum, lum, lum), 0.38)
+			_no_fade(_box(self, p + Vector3(0, 0.02, 0), Vector3(0.96, 0.04, 0.96), mute.call(base)))
+			_no_fade(_box(self, p + Vector3(0, 0.045, 0), Vector3(0.72, 0.02, 0.72), mute.call(light)))
+			_no_fade(_box(self, p + Vector3(0, 0.06, 0), Vector3(0.44, 0.02, 0.44), mute.call(dark)))
+			_no_fade(_cylinder(self, p + Vector3(0, 0.075, 0), 0.16, 0.02, mute.call(acc)))
 		"cross_plate":
 			_no_fade(_box(self, p + Vector3(0, 0.02, 0), Vector3(0.96, 0.04, 0.96), dark))
 			_no_fade(_box(self, p + Vector3(0, 0.05, 0), Vector3(0.26, 0.03, 0.72), light))
@@ -3228,9 +3735,28 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			_cylinder(self, p + Vector3(0, 0.03, 0), 0.44, 0.06, base)
 			_cylinder(self, p + Vector3(0, 0.07, 0), 0.34, 0.03, light)
 		"explosion", "fire", "flame":
-			_cone(self, p + Vector3(0, 0.45, 0), 0.38, 0.90, base)
-			_cone(self, p + Vector3(0.14, 0.32, 0.10), 0.24, 0.64, acc)
-			_cone(self, p + Vector3(-0.16, 0.26, -0.08), 0.20, 0.52, light)
+			# Flame, not a mountain (Gehenna chips 3 blue /
+			# 6 orange viewed): a cluster of licking tongues --
+			# stretched emissive teardrops of uneven height,
+			# saturated outer colour, pale core -- never one
+			# smooth cone.
+			var tongues := [[0.0, 0.0, 1.05, 0.30], [0.22, 0.10, 0.78, 0.22],
+				[-0.24, 0.06, 0.86, 0.23], [0.12, -0.20, 0.66, 0.19],
+				[-0.14, -0.18, 0.58, 0.17], [0.30, -0.12, 0.52, 0.15],
+				[-0.32, -0.10, 0.48, 0.14]]
+			for ti in tongues.size():
+				var t: Array = tongues[ti]
+				var th := float(t[2])
+				var tr := float(t[3])
+				var tcol: Color = acc if ti % 3 == 0 else base
+				_sphere(self, p + Vector3(float(t[0]), th * 0.42, float(t[1])),
+					tr, tcol, Vector3(0.72, th / (tr * 1.45), 0.72), 0.85)
+				_cone(self, p + Vector3(float(t[0]) * 1.15, th * 0.92, float(t[1])),
+					tr * 0.55, th * 0.42, tcol, 0.85)
+			_sphere(self, p + Vector3(0, 0.30, 0.05), 0.20,
+				light.lightened(0.35), Vector3(0.75, 1.7, 0.75), 1.0)
+			_sphere(self, p + Vector3(0.05, 0.16, 0.08), 0.13,
+				Color(1.0, 0.98, 0.92), Vector3(0.8, 1.5, 0.8), 1.0)
 		"vortex":
 			for i in 3:
 				_cylinder(self, p + Vector3(0, 0.05 + i * 0.10, 0),
@@ -3243,6 +3769,8 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 				for j in 4:
 					_box(self, p + Vector3(-0.32 + j * 0.21, yy + 0.16, -0.12),
 						Vector3(0.15, 0.26, 0.20), light if (i + j) % 2 == 0 else acc)
+		"rail_fence":
+			_rail_fence_cell(p, x, y)
 		"chain_fence":
 			for sx in [-0.42, 0.42]:
 				_cylinder(self, p + Vector3(sx, 0.45, 0), 0.07, 0.90, dark)
@@ -3264,7 +3792,23 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			_box(self, p + Vector3(0, 0.42, -0.10), Vector3(0.52, 0.84, 0.14), base)
 			_cylinder(self, p + Vector3(0, 0.84, -0.10), 0.26, 0.14, base)
 			_box(self, p + Vector3(0, 0.08, 0.12), Vector3(0.70, 0.16, 0.55), dark)
-		"hedge", "bush":
+		"hedge":
+			# Trimmed hedge wall: a squared body filling the
+			# cell (below ground too) with leaf blobs on top
+			# and faces, not a round dome (2026-12-23 report:
+			# wall shapes were wrong).
+			_box(self, p + Vector3(0, 0.42, 0), Vector3(1.0, 1.04, 1.0), base)
+			for hi in 9:
+				var hx := -0.34 + float(hi % 3) * 0.34
+				var hz := -0.34 + float(hi / 3) * 0.34
+				_sphere(self, p + Vector3(hx, 0.96, hz), 0.21,
+					light if hi % 2 == 0 else base, Vector3(1, 0.62, 1), 0.0, true)
+			for hi2 in 6:
+				var hx2 := -0.36 + float(hi2 % 3) * 0.36
+				var hy2 := 0.34 + float(hi2 / 3) * 0.38
+				_sphere(self, p + Vector3(hx2, hy2, 0.48), 0.17,
+					dark if hi2 % 2 == 0 else light, Vector3(1, 1, 0.55), 0.0, true)
+		"bush":
 			_sphere(self, p + Vector3(0, 0.48, 0), 0.50, base, Vector3(1.05, 0.95, 1.05), 0.0, true)
 			_sphere(self, p + Vector3(-0.28, 0.34, 0.22), 0.34, dark, Vector3.ONE, 0.0, true)
 			_sphere(self, p + Vector3(0.30, 0.38, -0.20), 0.36, light, Vector3.ONE, 0.0, true)
@@ -3288,13 +3832,74 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			_sphere(self, p + Vector3(0, 1.26, 0), 0.20, light)
 			_cylinder(self, p + Vector3(-0.34, 0.78, 0), 0.11, 0.55, base)
 			_cylinder(self, p + Vector3(0.34, 0.92, 0), 0.11, 0.70, dark)
-		"coral", "seaweed":
+		"seaweed":
+			# Kaitei chip 1 viewed: tall green kelp blades
+			# rising from the seabed, not a tree.
+			for i in 7:
+				var a2 := float(i) * 0.9
+				var bx2 := cos(a2) * 0.24
+				var bz2 := sin(a2) * 0.24
+				var bh3 := 0.85 + float(i % 3) * 0.22
+				var blade := _box(self, p + Vector3(bx2, bh3 * 0.5, bz2),
+					Vector3(0.11, bh3, 0.035), base if i % 2 == 0 else acc)
+				blade.rotation_degrees = Vector3(sin(a2) * 14.0, a2 * 40.0, -cos(a2) * 14.0)
+				_sphere(self, p + Vector3(bx2 * 1.25, bh3 + 0.06, bz2 * 1.25),
+					0.075, light, Vector3(0.8, 1.5, 0.8))
+		"anemone":
+			# Kaitei chip 2 viewed: pale blue-white sea
+			# anemone / white coral mound with tentacles.
+			_sphere(self, p + Vector3(0, 0.22, 0), 0.42, base, Vector3(1.05, 0.62, 1.05))
+			for i in 11:
+				var a3 := float(i) * 0.57
+				var r3 := 0.13 + float(i % 3) * 0.11
+				var tent := _cylinder(self,
+					p + Vector3(cos(a3) * r3, 0.52, sin(a3) * r3),
+					0.038, 0.42, light if i % 2 == 0 else acc)
+				tent.rotation_degrees = Vector3(sin(a3) * 26.0, 0, -cos(a3) * 26.0)
+				_sphere(self, p + Vector3(cos(a3) * (r3 + 0.10), 0.74, sin(a3) * (r3 + 0.10)),
+					0.06, light)
+		"coral":
+			_cylinder(self, p + Vector3(0, 0.30, 0), 0.09, 0.60, dark)
+			for i in 7:
+				var a := float(i) * 0.9
+				var bx := cos(a) * 0.26
+				var bz := sin(a) * 0.26
+				var arm := _cylinder(self, p + Vector3(bx * 0.6, 0.62, bz * 0.6),
+					0.055, 0.72, base if i % 2 == 0 else acc)
+				arm.rotation_degrees = Vector3(sin(a) * 34.0, 0, -cos(a) * 34.0)
+				_sphere(self, p + Vector3(bx, 0.92, bz), 0.10,
+					light if i % 2 == 0 else base)
+				_sphere(self, p + Vector3(bx * 0.55, 0.70, bz * 0.55), 0.07, acc)
+			_cylinder(self, p + Vector3(0, 0.78, 0), 0.06, 0.85, acc)
+			_sphere(self, p + Vector3(0, 1.24, 0), 0.11, light)
+		"tank_monitor":
+			# Kaitei chips 14/21 viewed: a framed tank/window
+			# with blue water and a pearl inside, on a base.
+			_box(self, p + Vector3(0, 0.14, 0), Vector3(0.92, 0.28, 0.70), dark)
+			_box(self, p + Vector3(0, 0.72, -0.10), Vector3(0.88, 0.92, 0.42), light)
+			var water_col := Color(0.35, 0.65, 0.85, 0.55).srgb_to_linear()
+			_box(self, p + Vector3(0, 0.72, 0.14), Vector3(0.72, 0.76, 0.08), water_col)
+			_sphere(self, p + Vector3(0.08, 0.58, 0.20), 0.17, acc)
+		"capsule_tank":
+			# Kaitei chips 15/22 viewed: a glass capsule with
+			# a figure silhouette inside, on a machine base.
+			_box(self, p + Vector3(0, 0.16, 0), Vector3(0.90, 0.32, 0.72), dark)
+			_box(self, p + Vector3(0, 0.88, -0.12), Vector3(0.80, 1.30, 0.40), light)
+			var cap_col := Color(0.45, 0.75, 0.90, 0.45).srgb_to_linear()
+			var cap := _cylinder(self, p + Vector3(0, 0.92, 0.12), 0.30, 1.05, cap_col)
+			cap.scale = Vector3(1, 1, 0.55)
+			_sphere(self, p + Vector3(0, 1.28, 0.16), 0.13, base)
+			_cylinder(self, p + Vector3(0, 0.88, 0.16), 0.11, 0.62, base)
+			for lx in [-0.10, 0.10]:
+				_cylinder(self, p + Vector3(lx, 0.52, 0.16), 0.05, 0.34, base)
+		"ladder_shelf":
+			# Kaitei chip 9 viewed: an orange ladder/shelf
+			# frame against the wall.
+			for sx2 in [-0.36, 0.36]:
+				_box(self, p + Vector3(sx2, 0.80, -0.18), Vector3(0.09, 1.60, 0.12), acc)
 			for i in 6:
-				var a := i * 1.05
-				var bx := cos(a) * 0.24
-				var bz := sin(a) * 0.24
-				_cone(self, p + Vector3(bx, 0.42, bz), 0.13, 0.85, base if i % 2 == 0 else light)
-			_cone(self, p + Vector3(0, 0.55, 0), 0.16, 1.10, acc)
+				_box(self, p + Vector3(0, 0.22 + float(i) * 0.26, -0.18),
+					Vector3(0.78, 0.07, 0.10), base if i % 2 == 0 else light)
 		"mushroom":
 			_cylinder(self, p + Vector3(0, 0.28, 0), 0.16, 0.56, light)
 			_sphere(self, p + Vector3(0, 0.62, 0), 0.42, base, Vector3(1.1, 0.55, 1.1))
@@ -3314,6 +3919,71 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 				var br := _cylinder(self, p + Vector3(cos(a) * 0.28, 1.25, sin(a) * 0.28), 0.05, 0.70, base)
 				br.rotation.z = cos(a) * 0.8
 				br.rotation.x = -sin(a) * 0.8
+		"cube_lamp":
+			# Cyber chips 14/15/21/22 viewed: a translucent
+			# purple (open) / pink (locked) cube with a dark
+			# frame, black lower front and one glowing orb
+			# (blue open / red locked) low at the front centre.
+			# It was missing from the variant dispatch list, so
+			# it never drew and the neighbouring device read as
+			# a TV instead (2026-12-23 live report).
+			var cid2 := int(_chip_id_grid[y * _map_w + x]) \
+				if y * _map_w + x < _chip_id_grid.size() else 19
+			var orb_col := Color(0.95, 0.10, 0.12).srgb_to_linear() \
+				if cid2 in [20, 22, 115, 122] \
+				else Color(0.10, 0.15, 1.0).srgb_to_linear()
+			var shell_col := Color(base.r, base.g, base.b, 0.55)
+			var shell := _box(self, p + Vector3(0, 0.44, 0),
+				Vector3(0.86, 0.88, 0.86), shell_col)
+			shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			# Frame edges in the chip's saturated colour.
+			for fx2 in [-0.43, 0.43]:
+				for fz2 in [-0.43, 0.43]:
+					_box(self, p + Vector3(fx2, 0.44, fz2),
+						Vector3(0.06, 0.92, 0.06), acc)
+			_box(self, p + Vector3(0, 0.90, 0), Vector3(0.92, 0.07, 0.92), acc)
+			_box(self, p + Vector3(0, 0.04, 0), Vector3(0.92, 0.08, 0.92), dark)
+			# Black lower front with the orb in front of it.
+			_box(self, p + Vector3(0, 0.20, 0.40), Vector3(0.78, 0.40, 0.10),
+				Color(0.03, 0.03, 0.05))
+			_sphere(self, p + Vector3(0, 0.24, 0.46), 0.19, orb_col,
+				Vector3(1, 1, 0.62), 0.85)
+		"teleport_pad":
+			# Cyber chip 17 viewed: not a magic circle and not
+			# a device -- a flat grey pad with yellow dash
+			# markings (2026-12-23 live report: the magic
+			# circle looked wrong / TV-like box stood there).
+			_no_fade(_box(self, p + Vector3(0, 0.03, 0),
+				Vector3(0.96, 0.06, 0.96), base))
+			_no_fade(_box(self, p + Vector3(0, 0.065, 0),
+				Vector3(0.80, 0.02, 0.80), dark))
+			for dx2 in [-0.28, -0.09, 0.09, 0.28]:
+				for dz2 in [-0.24, 0.0, 0.24]:
+					_no_fade(_box(self,
+						p + Vector3(dx2, 0.085, dz2),
+						Vector3(0.045, 0.02, 0.15), acc, 0.55))
+		"wall_monitor":
+			# Spaceship sheets viewed (InvaderShip01/02): the
+			# monitor is embedded in a wall panel, not a TV on
+			# a stand -- full-height light panel, recessed dark
+			# screen with glowing graph bars, vent slits below.
+			_box(self, p + Vector3(0, 0.78, -0.22), Vector3(0.96, 1.56, 0.52), light)
+			_box(self, p + Vector3(0, 1.02, 0.05), Vector3(0.78, 0.72, 0.06),
+				Color(0.03, 0.05, 0.07))
+			var graph_cols := [Color(0.2, 1.0, 0.35), Color(1.0, 0.85, 0.2),
+				Color(1.0, 0.3, 0.2), Color(0.25, 0.8, 1.0)]
+			for gi in 5:
+				var gh := 0.12 + float(_hash2(x * 7 + gi * 13, y * 11 + gi, 163) % 40) / 100.0
+				_box(self, p + Vector3(-0.28 + float(gi) * 0.14, 0.78 + gh * 0.5, 0.09),
+					Vector3(0.085, gh, 0.03),
+					(graph_cols[gi % 4] as Color).srgb_to_linear(), 0.9)
+			_box(self, p + Vector3(0, 1.28, 0.09), Vector3(0.66, 0.035, 0.03),
+				Color(0.2, 1.0, 0.35).srgb_to_linear(), 0.9)
+			for vi in 3:
+				_box(self, p + Vector3(0, 0.42 - float(vi) * 0.12, 0.05),
+					Vector3(0.70, 0.045, 0.05), dark)
+			_sphere(self, p + Vector3(0.34, 0.58, 0.08), 0.045, acc,
+				Vector3.ONE, 0.9)
 		"console", "machine", "device":
 			_box(self, p + Vector3(0, 0.48, 0), Vector3(0.84, 0.96, 0.70), base)
 			_box(self, p + Vector3(0, 0.68, 0.37), Vector3(0.62, 0.44, 0.05), dark)
@@ -3338,10 +4008,34 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 		"painting":
 			_box(self, p + Vector3(0, 0.72, -0.34), Vector3(0.90, 1.15, 0.10), dark)
 			_box(self, p + Vector3(0, 0.72, -0.28), Vector3(0.72, 0.95, 0.05), base)
-		"skull_torch":
-			_cylinder(self, p + Vector3(0, 0.35, 0), 0.09, 0.70, dark)
-			_sphere(self, p + Vector3(0, 0.85, 0), 0.28, light)
-			_cone(self, p + Vector3(0, 1.28, 0), 0.20, 0.55, acc)
+		"skull_stone", "skull_torch":
+			# Gehenna chips 9/10 viewed: a skull set into a
+			# dark stone slab; chip 10 (skull_torch) has a
+			# flame burning on top of the skull.
+			var bone := Color(0.78, 0.70, 0.58).srgb_to_linear()
+			var bone_dark := Color(0.52, 0.44, 0.34).srgb_to_linear()
+			_box(self, p + Vector3(0, 0.62, -0.18), Vector3(0.92, 1.30, 0.42), dark)
+			_box(self, p + Vector3(0, 0.08, 0.05), Vector3(0.96, 0.16, 0.80), base)
+			# Cranium, cheek/jaw, eye sockets, nose, teeth.
+			_sphere(self, p + Vector3(0, 0.88, 0.10), 0.34, bone,
+				Vector3(0.92, 1.02, 0.82))
+			_box(self, p + Vector3(0, 0.52, 0.16), Vector3(0.40, 0.34, 0.30), bone_dark)
+			for ex in [-0.14, 0.14]:
+				_sphere(self, p + Vector3(ex, 0.90, 0.36), 0.105,
+					Color(0.02, 0.01, 0.01), Vector3(1, 1.15, 0.45))
+				_sphere(self, p + Vector3(ex, 0.90, 0.40), 0.035, acc,
+					Vector3.ONE, 0.9)
+			_cone(self, p + Vector3(0, 0.72, 0.38), 0.055, 0.14,
+				Color(0.02, 0.01, 0.01))
+			for tx in [-0.12, -0.04, 0.04, 0.12]:
+				_box(self, p + Vector3(tx, 0.44, 0.32),
+					Vector3(0.045, 0.16, 0.03), bone)
+			if part == "skull_torch":
+				for ft in [[0.0, 0.55], [0.13, 0.40], [-0.14, 0.44]]:
+					_sphere(self, p + Vector3(float(ft[0]), 1.28, 0.05),
+						0.13, acc, Vector3(0.7, float(ft[1]) / 0.19, 0.7), 0.9)
+				_sphere(self, p + Vector3(0, 1.22, 0.08), 0.085,
+					Color(1.0, 0.85, 0.45), Vector3(0.75, 1.8, 0.75), 1.0)
 		"tower":
 			_cylinder(self, p + Vector3(0, 0.80, 0), 0.40, 1.60, base)
 			_cone(self, p + Vector3(0, 1.85, 0), 0.52, 0.55, dark)
@@ -3400,6 +4094,197 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			_cylinder(self, p + Vector3(-0.20, 0.70, 0), 0.04, 1.40, light)
 			_box(self, p + Vector3(0.08, 1.22, 0), Vector3(0.56, 0.34, 0.04), acc)
 			_sphere(self, p + Vector3(0.18, 0.30, 0.18), 0.20, base, Vector3.ONE, 0.5)
+		"book", "book_stand":
+			# Library viewed: an OPEN book -- two cream pages
+			# angled up from the centre spine with text lines,
+			# cover underneath; book_stand (chip 6) is the
+			# lectern with coloured book spines below.
+			var page_col := Color(0.94, 0.88, 0.72).srgb_to_linear()
+			var text_col := Color(0.35, 0.28, 0.20).srgb_to_linear()
+			var stand_h := 0.62 if part == "book_stand" else 0.16
+			if part == "book_stand":
+				_box(self, p + Vector3(0, 0.30, -0.08), Vector3(0.86, 0.60, 0.58), dark)
+				var spine_cols := [Color(0.75, 0.2, 0.15), Color(0.2, 0.35, 0.8),
+					Color(0.2, 0.65, 0.3), Color(0.9, 0.7, 0.2), Color(0.55, 0.3, 0.7)]
+				for si in 5:
+					_box(self, p + Vector3(-0.30 + float(si) * 0.15, 0.28, 0.22),
+						Vector3(0.11, 0.42, 0.05),
+						(spine_cols[si] as Color).srgb_to_linear())
+			else:
+				_box(self, p + Vector3(0, 0.08, 0), Vector3(0.92, 0.16, 0.72), dark)
+			for side in [-1.0, 1.0]:
+				var cover := _box(self, p + Vector3(side * 0.24, stand_h + 0.10, 0),
+					Vector3(0.50, 0.05, 0.68), acc)
+				cover.rotation_degrees.z = -side * 16.0
+				var page := _box(self, p + Vector3(side * 0.23, stand_h + 0.15, 0),
+					Vector3(0.46, 0.035, 0.62), page_col)
+				page.rotation_degrees.z = -side * 16.0
+				for li in 4:
+					var tl := _box(self, p + Vector3(side * 0.23,
+						stand_h + 0.185 + absf(side) * 0.0, -0.21 + float(li) * 0.14),
+						Vector3(0.34, 0.012, 0.035), text_col)
+					tl.rotation_degrees.z = -side * 16.0
+		"wall_seal":
+			# kb_ruin chips 14/15 viewed: not a clock -- a red
+			# circular seal/pattern drawn on a concrete wall.
+			_box(self, p + Vector3(0, 0.78, -0.24), Vector3(0.98, 1.56, 0.48), Color(0.82, 0.78, 0.70).srgb_to_linear())
+			for i in 16:
+				var a4 := float(i) * TAU / 16.0
+				var seg3 := _box(self, p + Vector3(cos(a4) * 0.34, 0.92 + sin(a4) * 0.34, 0.02),
+					Vector3(0.14, 0.045, 0.04), acc)
+				seg3.rotation_degrees.z = rad_to_deg(a4) + 90.0
+			for i in 8:
+				var a5 := float(i) * TAU / 8.0
+				_box(self, p + Vector3(cos(a5) * 0.20, 0.92 + sin(a5) * 0.20, 0.02),
+					Vector3(0.05, 0.05, 0.04), acc)
+			_box(self, p + Vector3(0, 0.92, 0.02), Vector3(0.30, 0.04, 0.04), acc)
+			_box(self, p + Vector3(0, 0.92, 0.02), Vector3(0.04, 0.30, 0.04), acc)
+		"red_door":
+			# kb_ruin chip 21 viewed: red door with blue bars.
+			_box(self, p + Vector3(0, 0.78, -0.20), Vector3(0.86, 1.56, 0.44), base)
+			_box(self, p + Vector3(0, 1.08, 0.04), Vector3(0.52, 0.62, 0.06), dark)
+			for i in 4:
+				_box(self, p + Vector3(-0.18 + float(i) * 0.12, 1.08, 0.08),
+					Vector3(0.05, 0.58, 0.04), acc)
+		"bollard":
+			# kb_ruin chip 22 viewed: striped bollard post.
+			_cylinder(self, p + Vector3(0, 0.45, 0), 0.16, 0.90, light)
+			_cylinder(self, p + Vector3(0, 0.72, 0), 0.17, 0.16, acc)
+			_cylinder(self, p + Vector3(0, 0.34, 0), 0.17, 0.12, acc)
+		"clock":
+			_cylinder(self, p + Vector3(0, 0.55, -0.18), 0.40, 0.10, light).rotation_degrees.x = 90.0
+			_cylinder(self, p + Vector3(0, 0.55, -0.12), 0.34, 0.04, base).rotation_degrees.x = 90.0
+			_box(self, p + Vector3(0, 0.62, -0.08), Vector3(0.04, 0.28, 0.03), dark)
+			_box(self, p + Vector3(0.10, 0.55, -0.08), Vector3(0.24, 0.04, 0.03), dark)
+			_box(self, p + Vector3(0, 0.10, 0), Vector3(0.60, 0.20, 0.50), dark)
+		"urn":
+			_sphere(self, p + Vector3(0, 0.55, 0), 0.40, base, Vector3(0.85, 1.15, 0.85))
+			_cylinder(self, p + Vector3(0, 1.02, 0), 0.20, 0.16, dark)
+			_cylinder(self, p + Vector3(0, 0.10, 0), 0.30, 0.20, dark)
+		"candles":
+			for ci in 5:
+				var cx3 := -0.32 + float(ci % 3) * 0.32
+				var cz3 := -0.20 + float(ci / 3) * 0.40
+				_cylinder(self, p + Vector3(cx3, 0.30, cz3), 0.07, 0.60, light)
+				_cone(self, p + Vector3(cx3, 0.72, cz3), 0.06, 0.24, acc)
+		"tall_grass":
+			for i in 14:
+				var h1 := float(_hash2(x * 7 + i, y * 11, 233) % 100) / 100.0
+				var h2 := float(_hash2(x * 5, y * 13 + i, 239) % 100) / 100.0
+				var blade := _cone(self, p + Vector3(-0.42 + h1 * 0.84, 0.42,
+					-0.42 + h2 * 0.84), 0.045, 0.85,
+					base if i % 2 == 0 else light)
+				blade.rotation_degrees.z = (h1 - 0.5) * 24.0
+		"village":
+			for spec in [[-0.26, -0.20, 0.42], [0.28, -0.24, 0.36], [0.02, 0.28, 0.48]]:
+				_box(self, p + Vector3(spec[0], 0.22, spec[1]),
+					Vector3(spec[2], 0.44, spec[2]), light)
+				_cone(self, p + Vector3(spec[0], 0.60, spec[1]),
+					spec[2] * 0.72, 0.34, base)
+		"pool":
+			_box(self, p + Vector3(0, 0.02, 0), Vector3(0.98, 0.10, 0.98), dark)
+			var pw := _box(self, p + Vector3(0, 0.06, 0), Vector3(0.82, 0.06, 0.82), base)
+			pw.material_override = _water_mat(base)
+			_cylinder(self, p + Vector3(0, 0.10, 0), 0.30, 0.03, light)
+		"water_ornament":
+			var ow := _box(self, p + Vector3(0, 0.02, 0), Vector3(0.98, 0.10, 0.98), base)
+			ow.material_override = _water_mat(base)
+			_box(self, p + Vector3(0, 0.10, 0), Vector3(0.34, 0.08, 0.34), dark)
+			_box(self, p + Vector3(0, 0.15, 0), Vector3(0.26, 0.04, 0.26), light)
+			_box(self, p + Vector3(0, 0.17, 0), Vector3(0.04, 0.03, 0.26), dark)
+			_box(self, p + Vector3(0, 0.17, 0), Vector3(0.26, 0.03, 0.04), dark)
+		"credit":
+			_box(self, p + Vector3(0, 0.55, -0.30), Vector3(0.92, 1.10, 0.08), light)
+			for r in 4:
+				_box(self, p + Vector3(0, 0.88 - float(r) * 0.22, -0.25),
+					Vector3(0.72 - float(r % 2) * 0.18, 0.09, 0.03), dark)
+			_box(self, p + Vector3(0, 0.05, 0), Vector3(0.98, 0.10, 0.98), base)
+		"arch_door":
+			_box(self, p + Vector3(0, 0.62, -0.28), Vector3(0.86, 1.24, 0.30), dark)
+			_box(self, p + Vector3(0, 0.55, -0.10), Vector3(0.62, 1.10, 0.10), base)
+			_cylinder(self, p + Vector3(0, 1.10, -0.10), 0.31, 0.10, base).rotation_degrees.x = 90.0
+			_box(self, p + Vector3(0, 0.55, -0.03), Vector3(0.04, 1.10, 0.04), dark)
+			_sphere(self, p + Vector3(0.16, 0.55, 0.0), 0.05, acc)
+		"shutter":
+			_box(self, p + Vector3(0, 0.70, -0.28), Vector3(0.90, 1.40, 0.24), dark)
+			for r in 7:
+				_box(self, p + Vector3(0, 0.18 + float(r) * 0.18, -0.14),
+					Vector3(0.74, 0.12, 0.05), base if r % 2 == 0 else light)
+		"fence_wood":
+			for sx in [-0.42, 0.42]:
+				_box(self, p + Vector3(sx, 0.45, 0), Vector3(0.10, 0.90, 0.10), dark)
+			for hy in [0.68, 0.34]:
+				_box(self, p + Vector3(0, hy, 0), Vector3(0.96, 0.09, 0.06), base)
+			for i in 5:
+				_box(self, p + Vector3(-0.36 + float(i) * 0.18, 0.42, 0.02),
+					Vector3(0.07, 0.84, 0.05), light)
+		"sign_electronic":
+			_box(self, p + Vector3(0, 0.45, 0), Vector3(0.10, 0.90, 0.10), dark)
+			_box(self, p + Vector3(0, 1.05, 0), Vector3(0.88, 0.52, 0.08), dark)
+			_box(self, p + Vector3(0, 1.05, 0.05), Vector3(0.76, 0.40, 0.03), base, 0.5)
+			for r in 3:
+				_box(self, p + Vector3(-0.10, 1.18 - float(r) * 0.13, 0.08),
+					Vector3(0.48, 0.05, 0.02), acc, 0.8)
+		"window_round":
+			_box(self, p + Vector3(0, 0.72, -0.30), Vector3(0.92, 1.44, 0.28), dark)
+			_cylinder(self, p + Vector3(0, 0.88, -0.14), 0.34, 0.08, base).rotation_degrees.x = 90.0
+			_cylinder(self, p + Vector3(0, 0.88, -0.09), 0.27, 0.04, light, 0.4).rotation_degrees.x = 90.0
+			_box(self, p + Vector3(0, 0.88, -0.05), Vector3(0.05, 0.54, 0.03), dark)
+			_box(self, p + Vector3(0, 0.88, -0.05), Vector3(0.54, 0.05, 0.03), dark)
+		"bone":
+			var bn := _cylinder(self, p + Vector3(0, 0.16, 0), 0.07, 0.72, light)
+			bn.rotation_degrees = Vector3(0, 30, 90)
+			for sx in [-0.34, 0.34]:
+				_sphere(self, p + Vector3(sx, 0.18, sx * 0.5), 0.13, light)
+		"gems":
+			for i in 5:
+				var h1 := float(_hash2(x * 7 + i, y * 11, 241) % 100) / 100.0
+				var h2 := float(_hash2(x * 5, y * 13 + i, 251) % 100) / 100.0
+				_cone(self, p + Vector3(-0.36 + h1 * 0.72, 0.22,
+					-0.36 + h2 * 0.72), 0.13, 0.44, acc if i % 2 == 0 else base)
+		"wave":
+			var wv := _box(self, p + Vector3(0, 0.10, 0), Vector3(0.98, 0.20, 0.98), base)
+			wv.material_override = _water_mat(base)
+			for i in 3:
+				_sphere(self, p + Vector3(-0.28 + float(i) * 0.28, 0.34,
+					0.10 - float(i % 2) * 0.20), 0.24, light,
+					Vector3(1.1, 0.75, 0.8))
+		"table_top":
+			_box(self, p + Vector3(0, 0.42, 0), Vector3(0.92, 0.10, 0.92), base)
+			for sx in [-0.38, 0.38]:
+				for sz in [-0.38, 0.38]:
+					_box(self, p + Vector3(sx, 0.20, sz),
+						Vector3(0.09, 0.40, 0.09), dark)
+		"forest":
+			for spec in [[-0.28, -0.24, 1.0], [0.30, -0.28, 0.85],
+					[-0.05, 0.05, 1.15], [-0.32, 0.30, 0.8], [0.32, 0.28, 0.95]]:
+				_cylinder(self, p + Vector3(spec[0], 0.28 * spec[2], spec[1]),
+					0.06, 0.56 * spec[2], dark)
+				_cone(self, p + Vector3(spec[0], 0.82 * spec[2], spec[1]),
+					0.30 * spec[2], 0.95 * spec[2], base)
+				_cone(self, p + Vector3(spec[0], 1.18 * spec[2], spec[1]),
+					0.20 * spec[2], 0.70 * spec[2], light)
+		"conifer":
+			_cylinder(self, p + Vector3(0, 0.30, 0), 0.10, 0.60, dark)
+			_cone(self, p + Vector3(0, 0.85, 0), 0.44, 1.05, base)
+			_cone(self, p + Vector3(0, 1.30, 0), 0.32, 0.90, light)
+			_cone(self, p + Vector3(0, 1.68, 0), 0.20, 0.70, base)
+		"round_tree":
+			_cylinder(self, p + Vector3(0, 0.42, 0), 0.11, 0.84, dark)
+			_sphere(self, p + Vector3(0, 1.18, 0), 0.48, base,
+				Vector3(1.0, 0.92, 1.0), 0.0, true)
+			_sphere(self, p + Vector3(-0.28, 0.95, 0.18), 0.30, light,
+				Vector3.ONE, 0.0, true)
+			_sphere(self, p + Vector3(0.30, 1.02, -0.16), 0.32, acc,
+				Vector3.ONE, 0.0, true)
+		"sand":
+			_no_fade(_box(self, p + Vector3(0, 0.02, 0), Vector3(0.98, 0.08, 0.98), base))
+			for i in 6:
+				var h1 := float(_hash2(x * 7 + i, y * 11, 257) % 100) / 100.0
+				_no_fade(_box(self, p + Vector3(-0.3 + h1 * 0.6, 0.07,
+					-0.4 + float(i) * 0.16), Vector3(0.42, 0.02, 0.05), light))
+		"unknown_black":
+			_no_fade(_box(self, p + Vector3(0, 0.03, 0), Vector3(0.98, 0.06, 0.98), base))
 		_:
 			_box(self, p + Vector3(0, 0.40, 0), Vector3(0.80, 0.80, 0.80), base)
 
@@ -3455,20 +4340,20 @@ void fragment() {
 	float n2 = noise(p * 6.7 - vec2(t * 0.31, -t * 0.19));
 	float n3 = noise(p * 13.0 + vec2(-t * 0.45, t * 0.36));
 	float caustic = pow(clamp(n1 * 0.55 + n2 * 0.35 + n3 * 0.25, 0.0, 1.15), 3.0);
-	vec3 deep = base_color.rgb * 0.72;
-	vec3 shallow = base_color.rgb * 1.18 + vec3(0.04, 0.07, 0.08);
+	vec3 deep = base_color.rgb * 0.90;
+	vec3 shallow = base_color.rgb * 1.00 + vec3(0.01, 0.02, 0.02);
 	vec3 col = mix(deep, shallow, clamp(n1 * 0.7 + n2 * 0.45, 0.0, 1.0));
-	col += mix(vec3(1.0), base_color.rgb * 1.7, 0.72) * caustic * 0.38;
+	col += mix(vec3(1.0), base_color.rgb * 1.7, 0.72) * caustic * 0.07;
 	vec2 cell = floor(p * 9.0);
 	float h = hash(cell);
 	float twinkle = smoothstep(0.92, 1.0, sin(t * (2.0 + h * 3.0) + h * 40.0));
 	vec2 fpos = fract(p * 9.0) - 0.5;
 	float glint = twinkle * smoothstep(0.30, 0.0, length(fpos)) * step(0.55, h);
-	col += vec3(1.0) * glint * 0.85;
+	col += vec3(1.0) * glint * 0.28;
 	ALBEDO = col;
-	ROUGHNESS = 0.14;
-	SPECULAR = 0.65;
-	EMISSION = mix(vec3(1.0), base_color.rgb * 1.8, 0.65) * glint * 0.35;
+	ROUGHNESS = 0.28;
+	SPECULAR = 0.45;
+	EMISSION = mix(vec3(1.0), base_color.rgb * 1.8, 0.65) * glint * 0.10;
 }
 """
 	var m := ShaderMaterial.new()
@@ -3488,16 +4373,10 @@ func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
 	# Deep blue, not teal: the old (0.16,0.30,0.42) side face
 	# read as a green frame around lowered water.
 	_box(self, p + Vector3(0, -0.32, 0), Vector3(1.0, 0.2, 1.0),
-		Color(0.05, 0.15, 0.34))
-	var wcol := Color(0.14, 0.42, 0.72)
-	var warr: Array = _water_pal_entry.get("base", [])
-	if warr.size() >= 3:
-		wcol = wcol.lerp(Color(float(warr[0]), float(warr[1]),
-			float(warr[2])).srgb_to_linear(), 0.85)
+		_pal_entry(_water_pal_entry, Color(0.05, 0.15, 0.34), -1, 1.0))
+	# Water colour is the water chip's own sampled colour.
+	var wcol := _pal_entry(_water_pal_entry, Color(0.14, 0.42, 0.72), 0, 1.0)
 	wcol = _adapt_color(wcol)
-	if wcol.g > wcol.b * 0.92:
-		# Teal/green sampled water must not frame itself green.
-		wcol.g = wcol.b * 0.92
 	var mi := MeshInstance3D.new()
 	var mesh := BoxMesh.new()
 	mesh.size = Vector3(1.0, 0.06, 1.0)
@@ -3550,11 +4429,20 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 			if not top_item2.is_empty():
 				_circle_item(holder2, top_item2)
 		return
-	var wood := Color(0.255, 0.125, 0.060)
-	var wood_light := Color(0.340, 0.180, 0.090)
-	var wood_dark := Color(0.145, 0.065, 0.032)
-	var brass := Color(0.760, 0.500, 0.165)
-	var brass_dark := Color(0.500, 0.315, 0.095)
+	var wood := _pal(x, y, Color(0.255, 0.125, 0.060), -1, 0.85)
+	var wood_light := _pal_accent(x, y, Color(0.340, 0.180, 0.090)) \
+		if locked else _pal(x, y, Color(0.340, 0.180, 0.090), 1, 0.9)
+	var wood_dark := wood.darkened(0.45)
+	var brass := _pal(x, y, Color(0.760, 0.500, 0.165), 1, 0.75)
+	# A chest chip whose saturated colour is not wood/brass
+	# (default-r: red bands on a black/grey chest) keeps that
+	# colour on its bands and lid instead of generic brass,
+	# which read as a brown TV (2026-12-23 live report).
+	var chest_acc := _pal_accent(x, y, brass)
+	if chest_acc.s > 0.45:
+		brass = chest_acc
+		wood_light = chest_acc
+	var brass_dark := brass.darkened(0.35)
 	var holder := Node3D.new()
 	holder.position = p
 	add_child(holder)
@@ -3776,7 +4664,8 @@ func _mist_cell(p: Vector3, x: int, y: int) -> void:
 		var h := 0.24 + float(i) * 0.28
 		var puff := _sphere(self, p + Vector3(rng.randf_range(-0.16, 0.16),
 			h, rng.randf_range(-0.16, 0.16)), rng.randf_range(0.5, 0.68),
-			Color(0.82, 0.86, 0.90, 0.16 - float(i) * 0.025),
+			Color(_pal(x, y, Color(0.82, 0.86, 0.90), 0, 1.0),
+				0.16 - float(i) * 0.025),
 			Vector3(1.15, 0.42, 1.15))
 		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
@@ -3798,7 +4687,7 @@ func _grass_tuft(p: Vector3, x: int, y: int) -> void:
 func _flowers(p: Vector3, x: int, y: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = _hash2(x, y, 31)
-	var cols := [Color(0.95, 0.45, 0.55), Color(0.98, 0.85, 0.35), Color(0.95, 0.95, 0.95)]
+	var cols := [_pal_accent(x, y, Color(0.95, 0.45, 0.55)), _pal(x, y, Color(0.98, 0.85, 0.35), 1, 1.0), Color(0.95, 0.95, 0.95)]
 	for i in 9:
 		var off := Vector3(rng.randf_range(-0.38, 0.38), 0.0,
 			rng.randf_range(-0.38, 0.38))
@@ -3949,28 +4838,50 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			var d_wall := pow(dc.r - wc2.r, 2.0) + pow(dc.g - wc2.g, 2.0) + pow(dc.b - wc2.b, 2.0)
 			if dc.s < 0.20 or d_metal < d_wall:
 				is_metal = true
-	# Non-metal walls are brick (user decision 2026-12-22): the
-	# body is pale mortar and individual bricks with staggered
-	# joints and colour variation sit on the exposed faces. The
-	# secret brick door ($) uses the exact same formula.
-	var plaster := _vary(Color(0.58, 0.60, 0.64), x, y, 0.03) if is_metal \
-		else _vary(_pal(pal_x, pal_y, Color(0.76, 0.68, 0.58), 0, 0.55)
-		if pal_x >= 0 else _pal_entry(secret_entry, Color(0.76, 0.68, 0.58), 0, 0.55), x, y, 0.03)
-	_box(holder, p + Vector3(0, 0.14, 0), Vector3(1.0, 0.28, 1.0),
-		Color(0.38, 0.40, 0.44) if is_metal else Color(0.55, 0.52, 0.50))
+	# Wall colour and face design are the wall chip's own
+	# (sheet7 / sheet8), sampled in every sheet: Astral01 is
+	# plain peach / plain grey speckle with no brick courses,
+	# Mansion is wood planks, cyber a dark circuit panel,
+	# Field foliage, Base grey-brown brick.  Hardcoded grey
+	# metal + brown brick for every sheet matched none of
+	# them (2026-12-23 live report, BMP/model side by side).
+	# Secret doors borrow the plain wall entry + design, so
+	# they stay indistinguishable.
+	var wcidx := y * _map_w + x
+	var cell_pal2: Dictionary = _palette
+	if wcidx < _cell_palette_grid.size() \
+			and _cell_palette_grid[wcidx] is Dictionary \
+			and not (_cell_palette_grid[wcidx] as Dictionary).is_empty():
+		cell_pal2 = _cell_palette_grid[wcidx]
+	var wall_entry: Dictionary = cell_pal2.get("3" if is_metal else "2", {})
+	if wall_entry.is_empty():
+		wall_entry = secret_entry
+	var design := String(_ctx_profile.get(
+		"metal_design" if is_metal else "wall_design", ""))
+	if design == "":
+		design = "panel" if bool(_ctx_profile.get("panel", false)) else "brick"
+	var base_col := _pal_entry(wall_entry,
+		Color(0.58, 0.60, 0.64) if is_metal else Color(0.62, 0.45, 0.34), 0, 1.0)
+	var dark_col := _pal_entry(wall_entry, base_col.darkened(0.30), -1, 1.0)
+	var light_col := _pal_entry(wall_entry, base_col.lightened(0.25), 1, 1.0)
+	var accent_arr: Array = wall_entry.get("accent", [])
+	var accent_col := Color(float(accent_arr[0]), float(accent_arr[1]),
+		float(accent_arr[2])).srgb_to_linear() if accent_arr.size() >= 3 \
+		else light_col
+	# Mortar/grout body behind brick, block and tile faces is
+	# the chip's light tone; other designs show the base tone.
+	var plaster := _vary(light_col, x, y, 0.02) \
+		if design in ["brick", "block", "tile", "cracked_wall"] else _vary(base_col, x, y, 0.02)
+	if design in ["plank", "shelf"]:
+		plaster = _vary(dark_col, x, y, 0.02)
+	_box(holder, p + Vector3(0, 0.14, 0), Vector3(1.0, 0.28, 1.0), dark_col)
 	_box(holder, p + Vector3(0, wall_h / 2.0 + 0.1, 0), Vector3(1.0, wall_h, 1.0), plaster)
-	# Wall-top cap in the chip's dark tone: thick/shared walls would
-	# otherwise show a wide white slab where the roof would be.
-	# Cap colour is unified per wall kind/mapset, never per cell:
-	# adjacent cells with different chip ids must read as one
-	# continuous wall top (2026-12-22 user report).
+	# Wall-top cap in the chip's own tone (slightly darkened),
+	# unified per wall kind/mapset, never per cell.
 	_box(holder, p + Vector3(0, wall_h + 0.10, 0), Vector3(0.96, 0.05, 0.96),
-		Color(0.40, 0.42, 0.46) if is_metal
-		else _pal_entry(_wall_pal_entry, Color(0.66, 0.57, 0.45), -1, 0.55))
-	# Timber frame band under the eaves on exposed faces, plus a
-	# storey band so multi-storey facades read as stacked floors.
-	var timber := Color(0.32, 0.34, 0.38) if is_metal else Color(0.42, 0.30, 0.20)
-	var bands := [wall_h - 0.02]
+		base_col.darkened(0.08))
+	var timber := dark_col
+	var bands := [wall_h - 0.02] if design in ["brick", "block", "plank", "cracked_wall"] else []
 	if stories > 1:
 		bands.append(WALL_H + 0.1)
 	for band_y in bands:
@@ -3982,86 +4893,146 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			_box(holder, p + Vector3(0.5, band_y, 0), Vector3(0.05, 0.12, 1.0), timber)
 		if not (_part_at(x - 1, y) in WALL_PARTS):
 			_box(holder, p + Vector3(-0.5, band_y, 0), Vector3(0.05, 0.12, 1.0), timber)
-	# Face texture on exposed sides: horizontal courses with offset
-	# vertical joints (brick/plaster feel in the chip's dark tone),
-	# deterministic speckle blocks, and a dark base strip (AO) so
-	# the wall meets the ground with weight. Flat plaster alone read
-	# as untextured card.
-	var course := plaster.darkened(0.16) if is_metal \
-		else _pal(pal_x, pal_y, plaster.darkened(0.13), -1, 0.5) if pal_x >= 0 \
-		else _pal_entry(secret_entry, plaster.darkened(0.13), -1, 0.5)
+	# Face pattern on exposed sides, following the chip design.
 	for dir_v2 in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var dir2: Vector2i = dir_v2
 		if _part_at(x + dir2.x, y + dir2.y) in WALL_PARTS:
 			continue
 		var face_off := Vector3(dir2.x * 0.5, 0, dir2.y * 0.5)
 		var tang := Vector3(dir2.y, 0, dir2.x)
-		var panel_wall := bool(_ctx_profile.get("panel", false))
-		if panel_wall:
-			# Dark panel sheet (cyber, viewed): circuit traces and
-			# glowing nodes on a dark panel, no brick courses.
-			var trace := _pal(pal_x, pal_y, Color(0.45, 0.62, 0.85), 1, 0.75) \
-				if pal_x >= 0 else Color(0.45, 0.62, 0.85)
-			for row in 3:
-				var ly2 := 0.35 + float(row) * (wall_h - 0.5) / 3.0
-				var seg_off := -0.22 if (row + x + y) % 2 == 0 else 0.18
-				var bp2: Vector3 = p + face_off * 1.02 + tang * seg_off + Vector3(0, ly2, 0)
-				if dir2.y != 0:
-					_box(holder, bp2, Vector3(0.52, 0.025, 0.03), trace, 0.35)
-				else:
-					_box(holder, bp2, Vector3(0.03, 0.025, 0.52), trace, 0.35)
-				var node_p: Vector3 = p + face_off * 1.03 + tang * (seg_off + 0.28) + Vector3(0, ly2, 0)
-				_sphere(holder, node_p, 0.035, Color(0.95, 0.15, 0.15),
-					Vector3.ONE, 0.8)
-		elif not is_metal:
-			# Brick courses: staggered joints, per-brick colour
-			# variation, mortar gaps showing the pale body.
-			var brick_base := _pal(pal_x, pal_y, Color(0.60, 0.34, 0.24), 0, 0.35) \
-				if pal_x >= 0 else _pal_entry(secret_entry, Color(0.60, 0.34, 0.24), 0, 0.35)
-			var rows := 7
-			for row in rows:
-				var by := 0.20 + (float(row) + 0.5) * (wall_h - 0.12) / float(rows)
-				var bh := (wall_h - 0.12) / float(rows) - 0.035
-				var centers: Array = [-0.375, -0.125, 0.125, 0.375] \
-					if row % 2 == 0 else [-0.44, -0.25, 0.0, 0.25, 0.44]
-				for ci in centers.size():
-					var off: float = centers[ci]
-					var bw := 0.11 if absi(int(off * 100.0)) == 44 else 0.215
-					var hv := float(_hash2(x * 7 + ci * 13 + dir2.x * 3,
-						y * 11 + row * 17 + dir2.y * 5, 97) % 100) / 100.0
-					var bcol := brick_base.lightened(hv * 0.16 - 0.05)
-					if hv > 0.82:
-						bcol = bcol.darkened(0.18)
-					var bp: Vector3 = p + face_off * 1.02 + tang * off + Vector3(0, by, 0)
-					if dir2.y != 0:
-						_box(holder, bp, Vector3(bw, bh, 0.03), bcol)
-					else:
-						_box(holder, bp, Vector3(0.03, bh, bw), bcol)
-		for row in range(1, 4) if is_metal else []:
-			var ly := 0.28 + float(row) * (wall_h - 0.28) / 4.0
+		var face_box := func(off: float, yy: float, wdt: float, hgt: float,
+				col: Color, emit: float = 0.0) -> void:
+			var bp: Vector3 = p + face_off * 1.02 + tang * off + Vector3(0, yy, 0)
 			if dir2.y != 0:
-				_box(holder, p + face_off + Vector3(0, ly, 0),
-					Vector3(0.98, 0.035, 0.03), course)
+				_box(holder, bp, Vector3(wdt, hgt, 0.03), col, emit)
 			else:
-				_box(holder, p + face_off + Vector3(0, ly, 0),
-					Vector3(0.03, 0.035, 0.98), course)
-			var joff := 0.25 if (row + x + y) % 2 == 0 else -0.25
-			_box(holder, p + face_off + tang * joff + Vector3(0, ly - 0.16, 0),
-				Vector3(0.035 if dir2.y != 0 else 0.03, 0.30,
-					0.03 if dir2.y != 0 else 0.035), course)
+				_box(holder, bp, Vector3(0.03, hgt, wdt), col, emit)
+		match design:
+			"panel":
+				# Circuit traces and glowing nodes on the panel.
+				for row in 3:
+					var ly2 := 0.35 + float(row) * (wall_h - 0.5) / 3.0
+					var seg_off := -0.22 if (row + x + y) % 2 == 0 else 0.18
+					face_box.call(seg_off, ly2, 0.52, 0.025, light_col, 0.35)
+					var node_p: Vector3 = p + face_off * 1.03 \
+						+ tang * (seg_off + 0.28) + Vector3(0, ly2, 0)
+					_sphere(holder, node_p, 0.035, accent_col, Vector3.ONE, 0.8)
+				face_box.call(0.0, wall_h - 0.06, 0.98, 0.04, dark_col)
+				face_box.call(0.0, 0.16, 0.98, 0.04, dark_col)
+			"cracked_wall":
+				# Ruined masonry (Desolate): irregular courses,
+				# missing/dark stones, stair-step cracks running
+				# down the face.
+				for row in 6:
+					var by2 := 0.20 + (float(row) + 0.5) * (wall_h - 0.12) / 6.0
+					var bh2 := (wall_h - 0.12) / 6.0 - 0.045
+					var centers2: Array = [-0.375, -0.125, 0.125, 0.375] \
+						if row % 2 == 0 else [-0.44, -0.25, 0.0, 0.25, 0.44]
+					for ci2 in centers2.size():
+						var hv7 := float(_hash2(x * 7 + ci2 * 13 + dir2.x * 3,
+							y * 11 + row * 17 + dir2.y * 5, 97) % 100) / 100.0
+						if hv7 > 0.88:
+							continue  # fallen stone: mortar shows
+						var bcol3 := base_col.lightened(hv7 * 0.22 - 0.10)
+						if hv7 < 0.22:
+							bcol3 = dark_col
+						face_box.call(float(centers2[ci2]), by2,
+							0.11 if absi(int(float(centers2[ci2]) * 100.0)) == 44 else 0.215,
+							bh2, bcol3)
+				for crack in 3:
+					var cx0 := -0.34 + float(crack) * 0.32 + float(_hash2(x + crack * 7, y + dir2.x, 149) % 20) / 100.0
+					for step_i in 7:
+						face_box.call(cx0 + float(step_i % 2) * 0.055 - float(step_i) * 0.018,
+							wall_h - 0.12 - float(step_i) * (wall_h - 0.30) / 7.0,
+							0.035, (wall_h - 0.30) / 7.0 + 0.02,
+							Color(0.05, 0.04, 0.035))
+			"brick", "block":
+				var rows := 7 if design == "brick" else 4
+				for row in rows:
+					var by := 0.20 + (float(row) + 0.5) * (wall_h - 0.12) / float(rows)
+					var bh := (wall_h - 0.12) / float(rows) - 0.035
+					var centers: Array = [-0.375, -0.125, 0.125, 0.375] \
+						if row % 2 == 0 else [-0.44, -0.25, 0.0, 0.25, 0.44]
+					if design == "block":
+						centers = [-0.25, 0.25] if row % 2 == 0 else [-0.44, 0.0, 0.44]
+					for ci in centers.size():
+						var off: float = centers[ci]
+						var bw := 0.11 if absi(int(off * 100.0)) == 44 \
+							else (0.46 if design == "block" else 0.215)
+						if design == "block" and absi(int(off * 100.0)) == 44:
+							bw = 0.11
+						var hv := float(_hash2(x * 7 + ci * 13 + dir2.x * 3,
+							y * 11 + row * 17 + dir2.y * 5, 97) % 100) / 100.0
+						var bcol := base_col.lightened(hv * 0.14 - 0.04)
+						if hv > 0.82:
+							bcol = bcol.darkened(0.16)
+						face_box.call(off, by, bw, bh, bcol)
+			"tile":
+				for row in 4:
+					for ci in 4:
+						var hv2 := float(_hash2(x * 3 + ci, y * 5 + row, 101) % 100) / 100.0
+						face_box.call(-0.375 + ci * 0.25,
+							0.22 + (float(row) + 0.5) * (wall_h - 0.16) / 4.0,
+							0.225, (wall_h - 0.16) / 4.0 - 0.03,
+							base_col.lightened(hv2 * 0.12 - 0.03))
+			"shoji":
+				# Shoji screen wall: white paper panels in a
+				# dark wood lattice grid.
+				face_box.call(0.0, wall_h * 0.52, 0.94, wall_h - 0.16,
+					Color(0.93, 0.90, 0.82).srgb_to_linear())
+				for ci3 in 5:
+					face_box.call(-0.40 + float(ci3) * 0.20, wall_h * 0.52,
+						0.035, wall_h - 0.12, dark_col)
+				for row2 in 5:
+					face_box.call(0.0, 0.22 + float(row2) * (wall_h - 0.30) / 4.0,
+						0.94, 0.035, dark_col)
+			"plank_h":
+				# Horizontal wood boards (Galley ship walls).
+				for row in 7:
+					var hy := 0.18 + (float(row) + 0.5) * (wall_h - 0.10) / 7.0
+					face_box.call(0.0, hy, 0.98, (wall_h - 0.10) / 7.0 - 0.025,
+						base_col.lightened(0.10 if row % 2 == 0 else -0.04))
+					face_box.call(-0.22 if row % 2 == 0 else 0.24, hy,
+						0.03, (wall_h - 0.10) / 7.0 - 0.02, dark_col)
+			"plank":
+				for ci in 5:
+					var hv3 := float(_hash2(x * 3 + ci, y, 103) % 100) / 100.0
+					face_box.call(-0.40 + ci * 0.20, wall_h / 2.0 + 0.08,
+						0.175, wall_h - 0.06, base_col.lightened(hv3 * 0.14 - 0.04))
+			"stripes":
+				for row in 6:
+					var scol: Color = [base_col, dark_col, light_col][row % 3]
+					face_box.call(0.0, 0.18 + (float(row) + 0.5) * (wall_h - 0.10) / 6.0,
+						0.98, (wall_h - 0.10) / 6.0 - 0.02, scol)
+			"shelf":
+				for row in 3:
+					var sy := 0.35 + float(row) * (wall_h - 0.5) / 3.0
+					face_box.call(0.0, sy - 0.16, 0.94, 0.05, dark_col)
+					for ci in 5:
+						var bcol2: Color = [base_col, light_col, accent_col][(row + ci) % 3]
+						face_box.call(-0.36 + ci * 0.18, sy, 0.13, 0.30, bcol2)
+			"foliage":
+				for i in 9:
+					var hv4 := float(_hash2(x * 9 + i, y * 7, 107) % 100) / 100.0
+					var off4 := -0.38 + float(i % 3) * 0.38 + (hv4 - 0.5) * 0.10
+					var yy4 := 0.35 + float(i / 3) * (wall_h - 0.5) / 3.0
+					var blob_p: Vector3 = p + face_off * 1.04 + tang * off4 + Vector3(0, yy4, 0)
+					_sphere(holder, blob_p, 0.20,
+						[base_col, dark_col, light_col][i % 3],
+						Vector3(1.0, 0.9, 0.45) if dir2.y != 0 else Vector3(0.45, 0.9, 1.0),
+						0.0, true)
+			_:  # plain: speckle only, no courses (Astral01 etc.)
+				for i in 10:
+					var hv5 := float(_hash2(x * 11 + i * 3, y * 13 + i, 109) % 100) / 100.0
+					var hv6 := float(_hash2(x * 5 + i, y * 17 + i * 7, 113) % 100) / 100.0
+					face_box.call(-0.42 + hv5 * 0.84,
+						0.25 + hv6 * (wall_h - 0.35), 0.07, 0.05,
+						light_col if i % 2 == 0 else dark_col)
 		_box(holder, p + face_off + Vector3(0, 0.10, 0),
 			Vector3(0.98 if dir2.y != 0 else 0.04, 0.20,
 				0.04 if dir2.y != 0 else 0.98), Color(0.10, 0.09, 0.08, 0.35))
-	# Cornice / eave trim on the wall top (the default building
-	# finish: no inferred roof, see _detect_buildings). Exterior and
-	# courtyard faces get a layered ledge protruding outward only,
-	# so the interior stays open; interior faces get a flush rim.
-	# One eave tone per mapset/wall kind. Building-component or
-	# per-cell colour changes made continuous walls look patched.
-	var eave_col := _pal_entry(_wall_pal_entry,
-		Color(0.55, 0.38, 0.26), -1, 0.7)
-	if is_metal:
-		eave_col = Color(0.45, 0.47, 0.51)
+	# Cornice / eave trim in the chip's dark tone.
+	var eave_col := dark_col
 	for dir_v in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
 		var dir: Vector2i = dir_v
 		var nx := x + dir.x
@@ -4100,10 +5071,12 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 		# chip palette in strongly made the leaf grey like the
 		# chip's stone frame, so the door read as metal even in a
 		# brick wall; keep only a slight tint from the chip.
-		var panel_door := bool(_ctx_profile.get("panel", false))
-		var door_col := _pal(x, y, Color(0.16, 0.22, 0.32), 0, 0.9) if panel_door \
-			else _vary(Color(0.42, 0.46, 0.52), x, y, 0.03) if is_metal \
-			else _vary(_pal(x, y, Color(0.45, 0.30, 0.18), 0, 0.25), x, y, 0.03)
+		var panel_door := design == "panel"
+		# Door leaf is the door chip's own colour in every
+		# sheet (Astral01 brown double door, cyber dark panel,
+		# default grey), not a generic wood/steel tint.
+		var door_col := _vary(_pal(x, y, Color(0.45, 0.30, 0.18), 0, 1.0), x, y, 0.02)
+		var door_dark := _pal(x, y, door_col.darkened(0.35), -1, 1.0)
 		for face_v in faces:
 			var dh := Node3D.new()
 			dh.position = p
@@ -4116,22 +5089,31 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 				_box(dh, Vector3(0.05, 0.62, 0.5), Vector3(0.42, 1.24, 0.03),
 					Color(0.10, 0.08, 0.07))
 			else:
-				_box(dh, Vector3(0, 0.62, 0.5), Vector3(0.52, 1.24, 0.07), door_col)
-			_box(dh, Vector3(0, 1.28, 0.52), Vector3(0.66, 0.1, 0.06), timber)
-			for py in [0.32, 0.62, 0.92]:
-				_box(dh, Vector3(0, py, 0.545), Vector3(0.44, 0.03, 0.02),
-					door_col.darkened(0.30))
+				# Double leaf with centre seam and panel insets,
+				# as drawn in the door chips of most sheets.
+				_box(dh, Vector3(0, 0.62, 0.485), Vector3(0.64, 1.30, 0.04), door_dark)
+				for lx in [-0.155, 0.155]:
+					_box(dh, Vector3(lx, 0.62, 0.51), Vector3(0.29, 1.24, 0.05), door_col)
+					_box(dh, Vector3(lx, 0.92, 0.54), Vector3(0.20, 0.42, 0.02),
+						door_col.lightened(0.10))
+					_box(dh, Vector3(lx, 0.34, 0.54), Vector3(0.20, 0.42, 0.02),
+						door_col.darkened(0.08))
+			_box(dh, Vector3(0, 1.30, 0.52), Vector3(0.70, 0.1, 0.06), timber)
 			if is_metal:
 				for rx in [-0.18, 0.18]:
 					for ry in [0.22, 1.02]:
 						_sphere(dh, Vector3(rx, ry, 0.55), 0.028,
 							Color(0.62, 0.66, 0.72))
 			if part == "locked_door" and not panel_door:
-				_box(dh, Vector3(0.17, 0.62, 0.55), Vector3(0.12, 0.20, 0.04),
-					Color(0.78, 0.64, 0.28))
-				_box(dh, Vector3(0.17, 0.50, 0.58), Vector3(0.16, 0.16, 0.07),
-					Color(0.42, 0.43, 0.47))
-				_sphere(dh, Vector3(0.17, 0.64, 0.58), 0.035, Color(0.10, 0.09, 0.08))
+				# Chip 12: a broad shield plate with a keyhole
+				# across the upper door, in the chip's light tone.
+				var shield := _sphere(dh, Vector3(0, 0.88, 0.55), 0.30,
+					_pal(x, y, Color(0.72, 0.74, 0.78), 1, 1.0),
+					Vector3(1.05, 0.85, 0.22))
+				shield.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				_box(dh, Vector3(0, 0.90, 0.63), Vector3(0.07, 0.16, 0.03),
+					Color(0.08, 0.07, 0.06))
+				_sphere(dh, Vector3(0, 0.98, 0.63), 0.045, Color(0.08, 0.07, 0.06))
 			elif panel_door:
 				# Cyber door chip (viewed): a glowing orb on the
 				# dark panel, blue for a door, red when locked.
@@ -4155,7 +5137,7 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			wh.position = p
 			wh.rotation_degrees.y = float(face_v)
 			holder.add_child(wh)
-			_window_panel(wh, Vector3(0, 0.95, 0.5), 0.0)
+			_window_panel(wh, Vector3(0, 0.95, 0.5), 0.0, dark_col, _pal(x, y, Color(1.0, 0.82, 0.45), 1, 0.9))
 	# Secret doors also get the upper windows a plain wall would:
 	# any difference at all would be a clue.
 	if stories > 1 and not (part in ["door", "door_open", "locked_door"]):
@@ -4379,8 +5361,8 @@ func _glass_wall_cell(p: Vector3, x: int, y: int) -> void:
 	# no roof or eave on top of it.
 	var holder := Node3D.new()
 	_register_wall_holder(holder, x, y)
-	var glass_col := _pal(x, y, Color(0.62, 0.82, 0.92, 0.42), 0, 0.7)
-	glass_col.a = 0.42
+	var glass_col := _pal(x, y, Color(0.62, 0.82, 0.92, 0.42), 0, 1.0)
+	glass_col.a = 0.55
 	var cube := _box(holder, p + Vector3(0, 0.78, 0),
 		Vector3(0.96, 1.56, 0.96), glass_col)
 	cube.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -4388,7 +5370,7 @@ func _glass_wall_cell(p: Vector3, x: int, y: int) -> void:
 	# little so the block has internal depth instead of reading as
 	# an empty transparent box.
 	var core_col := glass_col.lightened(0.35)
-	core_col.a = 0.35
+	core_col.a = 0.22
 	var core := _box(holder, p + Vector3(0.05, 0.74, -0.04),
 		Vector3(0.58, 1.24, 0.58), core_col)
 	core.rotation_degrees.y = 12.0
@@ -4411,7 +5393,7 @@ func _glass_wall_cell(p: Vector3, x: int, y: int) -> void:
 			var streak := _box(holder, pos,
 				Vector3(0.42 if d.y != 0 else 0.015, 0.10,
 					0.015 if d.y != 0 else 0.42),
-				Color(1, 1, 1, 0.40), 0.25)
+				Color(1, 1, 1, 0.25), 0.15)
 			streak.rotation_degrees = Vector3(0, 0, -32) if d.y != 0 \
 				else Vector3(32, 0, 0)
 			streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -4430,7 +5412,7 @@ func _fence_segments(x: int, y: int, part: String) -> Array:
 	for d_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 		var d: Vector2i = d_v
 		var np := _part_at(x + d.x, y + d.y)
-		if np in ["fence", "bars"]:
+		if np in ["fence", "bars", "rail_fence", "chain_fence"]:
 			dirs.append(d)
 		elif np in ["wall", "window_wall", "glass_wall", "rock_wall", "cliff"]:
 			anchors.append(d)
@@ -4494,6 +5476,58 @@ func _bars_variant() -> String:
 			return "frame" if _map_style == "dungeon" else "pillar"
 
 
+func _rail_fence_cell(p: Vector3, x: int, y: int) -> void:
+	# Chip 9 on default-family sheets is a framed rail fence:
+	# pale (white on default) posts and three horizontal rails,
+	# with plain ground showing through the openings -- the
+	# white part is the fence and behind it is just ground
+	# (2026-12-23 live report; it was built as a shelf with
+	# green/white blocks, i.e. fence and ground inverted).
+	# Frame colour comes from the chip itself (_pal_fence), so
+	# black 2syoku, purple night, mint kaitei and cream volcano
+	# keep their own fence; the floor under it is the
+	# surrounding ground, laid by the caller.  Panels follow
+	# only connected directions like bars/fence, so corners
+	# turn and a missing cell stays an opening.  Posts reach
+	# below the ground plane like every other model.
+	var holder := Node3D.new()
+	_register_wall_holder(holder, x, y)
+	var frame := _vary(_pal_fence(x, y, Color(0.92, 0.92, 0.90)), x, y, 0.03)
+	var outline := _pal_fence(x, y, Color(0.32, 0.32, 0.32), -1)
+	var hi := frame.lightened(0.10)
+	var post_at := func(pos: Vector3) -> void:
+		_box(holder, pos + Vector3(0, 0.36, 0),
+			Vector3(0.11, 1.22, 0.11), frame)
+		_box(holder, pos + Vector3(0, 0.99, 0),
+			Vector3(0.16, 0.07, 0.16), outline)
+	for seg in _fence_segments(x, y, "rail_fence"):
+		var d: Vector2i = seg["dir"]
+		var dv := Vector3(d.x, 0, d.y)
+		var len: float = seg["len"]
+		# Three rails (low / waist / head) with the dark shadow
+		# line under each that the chip draws, and a pale top
+		# edge on the head rail.
+		for h in [0.18, 0.50, 0.82]:
+			var rail_pos := p + dv * (len * 0.5) + Vector3(0, h, 0)
+			var rail_size := Vector3(len, 0.13, 0.09) if d.x != 0 \
+				else Vector3(0.09, 0.13, len)
+			_box(holder, rail_pos, rail_size, frame)
+			var shade_pos := p + dv * (len * 0.5) + Vector3(0, h - 0.085, 0)
+			var shade_size := Vector3(len, 0.04, 0.10) if d.x != 0 \
+				else Vector3(0.10, 0.04, len)
+			_box(holder, shade_pos, shade_size, outline)
+		var top_pos := p + dv * (len * 0.5) + Vector3(0, 0.90, 0)
+		var top_size := Vector3(len, 0.035, 0.11) if d.x != 0 \
+			else Vector3(0.11, 0.035, len)
+		_box(holder, top_pos, top_size, hi)
+		# Posts at the chip's thirds: one inside this half-cell
+		# and one on the boundary (drawn once, by the east /
+		# south cell, or at a terminal end post).
+		post_at.call(p + dv * 0.17)
+		if seg["end_post"] or d.x > 0 or d.y > 0:
+			post_at.call(p + dv * len)
+
+
 func _bars_cell(p: Vector3, x: int, y: int) -> void:
 	# Terrain I is iron bars in every mapset. The town chip reads as
 	# pale stone pillars with dark iron between them; keep that
@@ -4513,8 +5547,7 @@ func _bars_cell(p: Vector3, x: int, y: int) -> void:
 	# themselves stay iron grey in every mapset.
 	var variant := _bars_variant()
 	var framed := variant in ["frame", "gate"]
-	var iron := _pal(x, y, Color(0.36, 0.38, 0.42), 0,
-		0.55 if framed else 0.22)
+	var iron := _pal(x, y, Color(0.36, 0.38, 0.42), 0, 1.0)
 	var dark := iron.darkened(0.30)
 	var bar_col := iron.lightened(0.10)
 	# Pillar tone follows the sheet: Darkness pillars are blue-grey,
@@ -4529,7 +5562,7 @@ func _bars_cell(p: Vector3, x: int, y: int) -> void:
 			stone_base = Color(0.52, 0.56, 0.50)
 		"desolate.bmp", "ruin.bmp":
 			stone_base = Color(0.68, 0.63, 0.54)
-	var stone := _vary(_pal(x, y, stone_base, 1, 0.35), x, y, 0.04)
+	var stone := _vary(_pal(x, y, stone_base, 1, 1.0), x, y, 0.04)
 	if framed:
 		stone = dark
 	_iron_post(holder, p, stone, dark, variant == "orb")
@@ -4606,18 +5639,25 @@ func _eave_segment(holder: Node3D, p: Vector3, dir: Vector2i,
 
 
 
-func _window_panel(parent: Node, pos: Vector3, rot_y: float) -> void:
+func _window_panel(parent: Node, pos: Vector3, rot_y: float,
+		frame_col: Color = Color(0.42, 0.30, 0.20),
+		glass_col: Color = Color(1.0, 0.82, 0.45)) -> void:
+	# Frame/glass follow the window chip of the sheet in use.
 	var holder := Node3D.new()
 	holder.position = pos
 	holder.rotation_degrees.y = rot_y
 	parent.add_child(holder)
-	_box(holder, Vector3.ZERO, Vector3(0.46, 0.56, 0.06), Color(0.42, 0.30, 0.20))
-	var win_col := Color(0.72, 0.86, 0.98) \
-		if bool(_ctx_profile.get("panel", false)) else Color(1.0, 0.82, 0.45)
-	_box(holder, Vector3(0, 0, 0.02), Vector3(0.36, 0.46, 0.04),
-		win_col, 0.55)
-	_box(holder, Vector3(0, 0, 0.045), Vector3(0.05, 0.46, 0.02), Color(0.42, 0.30, 0.20))
-	_box(holder, Vector3(0, 0, 0.045), Vector3(0.36, 0.05, 0.02), Color(0.42, 0.30, 0.20))
+	_box(holder, Vector3(0, -0.06, 0), Vector3(0.52, 0.62, 0.06), frame_col)
+	var arch := _cylinder(holder, Vector3(0, 0.25, 0), 0.26, 0.06, frame_col)
+	arch.rotation_degrees.x = 90.0
+	_box(holder, Vector3(0, -0.06, 0.02), Vector3(0.42, 0.52, 0.04),
+		glass_col, 0.45)
+	var arch_g := _cylinder(holder, Vector3(0, 0.25, 0.02), 0.20, 0.04,
+		glass_col, 0.45)
+	arch_g.rotation_degrees.x = 90.0
+	_box(holder, Vector3(0, 0.02, 0.045), Vector3(0.05, 0.72, 0.02), frame_col)
+	_box(holder, Vector3(0, 0.08, 0.045), Vector3(0.42, 0.05, 0.02), frame_col)
+	_box(holder, Vector3(0, -0.42, 0.03), Vector3(0.56, 0.07, 0.10), frame_col)
 
 
 func _tree(p: Vector3, x: int, y: int) -> void:
@@ -4627,10 +5667,11 @@ func _tree(p: Vector3, x: int, y: int) -> void:
 	# Slight position jitter and trunk tilt break the lattice feel
 	# without moving the tree out of its cell.
 	var off := Vector3(rng.randf_range(-0.09, 0.09), 0, rng.randf_range(-0.09, 0.09))
-	var trunk := _cylinder(self, p + off + Vector3(0, 0.42 * s, 0), 0.11 * s, 0.84 * s, Color(0.45, 0.32, 0.20))
+	var trunk := _cylinder(self, p + off + Vector3(0, 0.42 * s, 0), 0.11 * s, 0.84 * s,
+		_pal(x, y, Color(0.45, 0.32, 0.20), -1, 1.0))
 	trunk.rotation_degrees = Vector3(rng.randf_range(-3.0, 3.0), 0, rng.randf_range(-3.0, 3.0))
 	var greens := [Color(0.24, 0.52, 0.26), Color(0.30, 0.60, 0.28), Color(0.20, 0.46, 0.30)]
-	var g: Color = _pal(x, y, greens[_hash2(x, y, 53) % greens.size()], -1, 0.75)
+	var g: Color = _pal(x, y, greens[_hash2(x, y, 53) % greens.size()], 0, 1.0)
 	# Rounded canopy from overlapping spheres of varied size and
 	# squash, never a cube of leaves.
 	for i in 16:
@@ -4654,8 +5695,8 @@ func _angular_rock(parent: Node, pos: Vector3, radius: float,
 	# read as potatoes (user report 2026-12-23), so no _sphere here.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
-	var lon := 9
-	var lat := 6
+	var lon := 12
+	var lat := 8
 	var lean := rng.randf_range(-0.16, 0.16)
 	var grid: Array = []
 	for j in lat + 1:
@@ -4663,9 +5704,13 @@ func _angular_rock(parent: Node, pos: Vector3, radius: float,
 		var row: Array = []
 		for i in lon:
 			var th := TAU * float(i) / float(lon)
-			var disp := rng.randf_range(0.72, 1.18)
+			# Gentle displacement: strong per-vertex noise
+			# on a coarse sphere read as a cone / pyramid,
+			# while the chip rock is a round boulder
+			# (2026-12-23 live report).
+			var disp := rng.randf_range(0.90, 1.08)
 			if j == 0 or j == lat:
-				disp = rng.randf_range(0.85, 1.05)
+				disp = rng.randf_range(0.92, 1.0)
 			var v := Vector3(cos(phi) * cos(th), sin(phi),
 				cos(phi) * sin(th)) * disp
 			v.x += v.y * lean
@@ -4729,7 +5774,7 @@ func _rock_tone(col: Color) -> Color:
 	# keeping the mapset's hue as a tint only.
 	var lum := 0.299 * col.r + 0.587 * col.g + 0.114 * col.b
 	var grey := Color(lum, lum, lum, col.a)
-	return col.lerp(grey, 0.55).darkened(0.08)
+	return col.lerp(grey, 0.18)
 
 
 func _rock(p: Vector3, x: int, y: int) -> void:
@@ -4740,13 +5785,13 @@ func _rock(p: Vector3, x: int, y: int) -> void:
 	# Main boulder plus two broken-off shards at its foot and a
 	# couple of small angular pebbles: one rock with a silhouette,
 	# not a pile of round lumps.
-	var main_r := rng.randf_range(0.34, 0.44)
+	var main_r := rng.randf_range(0.40, 0.47)
 	_angular_rock(self,
-		p + Vector3(rng.randf_range(-0.06, 0.06), main_r * 0.52,
-			rng.randf_range(-0.06, 0.06)),
+		p + Vector3(rng.randf_range(-0.04, 0.04), main_r * 0.46,
+			rng.randf_range(-0.04, 0.04)),
 		main_r, base_col, _hash2(x, y, 67),
-		Vector3(rng.randf_range(0.95, 1.18), rng.randf_range(0.82, 1.02),
-			rng.randf_range(0.85, 1.05)),
+		Vector3(rng.randf_range(0.98, 1.10), rng.randf_range(0.74, 0.88),
+			rng.randf_range(0.90, 1.02)),
 		rng.randf_range(0.0, 360.0))
 	for i in 2:
 		var a := rng.randf_range(0.0, TAU)
@@ -4890,6 +5935,16 @@ func _lava_cell(p: Vector3, x: int, y: int) -> void:
 			rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
+func _well_at(root: Node3D) -> void:
+	var holder := Node3D.new()
+	root.add_child(holder)
+	_cylinder(holder, Vector3(0, 0.26, 0), 0.36, 0.52, Color(0.58, 0.57, 0.60))
+	_cylinder(holder, Vector3(0, 0.5, 0), 0.29, 0.06, Color(0.15, 0.28, 0.40))
+	for dx in [-0.34, 0.34]:
+		_box(holder, Vector3(dx, 0.75, 0), Vector3(0.08, 1.0, 0.08), Color(0.45, 0.32, 0.20))
+	_box(holder, Vector3(0, 1.28, 0), Vector3(1.0, 0.08, 0.85), Color(0.72, 0.34, 0.26))
+
+
 func _well(p: Vector3) -> void:
 	_cylinder(self, p + Vector3(0, 0.26, 0), 0.36, 0.52, Color(0.58, 0.57, 0.60))
 	_cylinder(self, p + Vector3(0, 0.5, 0), 0.29, 0.06, Color(0.15, 0.28, 0.40))
@@ -4904,14 +5959,19 @@ func _lamp(p: Vector3) -> void:
 	_cone(self, p + Vector3(0, 1.42, 0), 0.22, 0.18, Color(0.25, 0.26, 0.30))
 
 
-func _signpost(p: Vector3) -> void:
-	_box(self, p + Vector3(0, 0.5, 0), Vector3(0.09, 1.0, 0.09), Color(0.48, 0.35, 0.22))
-	var board := _box(self, p + Vector3(0.14, 0.88, 0), Vector3(0.62, 0.2, 0.05),
-		Color(0.72, 0.55, 0.34))
-	board.rotation_degrees.y = -18.0
-	var board2 := _box(self, p + Vector3(-0.12, 0.64, 0), Vector3(0.55, 0.18, 0.05),
-		Color(0.66, 0.50, 0.31))
-	board2.rotation_degrees.y = 24.0
+func _signpost(p: Vector3, x: int = -1, y: int = -1) -> void:
+	# Board colour is the sign chip's own (Astral01 pale blue
+	# sign, Base wooden sign); post is its dark tone.
+	var board_col := _pal(x, y, Color(0.72, 0.55, 0.34), 0, 1.0) if x >= 0 \
+		else Color(0.72, 0.55, 0.34)
+	var post_col := _pal(x, y, Color(0.48, 0.35, 0.22), -1, 1.0) if x >= 0 \
+		else Color(0.48, 0.35, 0.22)
+	_box(self, p + Vector3(0, 0.42, 0), Vector3(0.09, 0.84, 0.09), post_col)
+	_box(self, p + Vector3(0, 0.98, 0), Vector3(0.78, 0.42, 0.06), post_col)
+	_box(self, p + Vector3(0, 0.98, 0.04), Vector3(0.68, 0.32, 0.03), board_col)
+	for ly in [1.06, 0.98, 0.90]:
+		_box(self, p + Vector3(0, ly, 0.06), Vector3(0.52, 0.035, 0.015),
+			post_col)
 
 
 func _crate(p: Vector3) -> void:
@@ -5240,9 +6300,11 @@ func _build_object(obj: Dictionary) -> void:
 	var root := Node3D.new()
 	var gigant := String(obj.get("gigant", ""))
 	var big := gigant == "B" or bool(obj.get("big", false))
+	var root_y := maxf(_terrain_h_at(x, y), 0.0)
+	if _part_at(x, y) in ["water", "deep_water", "water_edge"]:
+		root_y = -0.12  # sit on the lowered water surface
 	root.position = _cell_pos(x, y) \
-		+ Vector3(0.5 if big else 0.0, maxf(_terrain_h_at(x, y), 0.0),
-			0.5 if big else 0.0)
+		+ Vector3(0.5 if big else 0.0, root_y, 0.5 if big else 0.0)
 	if big:
 		root.scale = Vector3(1.85, 1.85, 1.85)
 	root.rotation_degrees.y = {"F": 0.0, "S": 0.0, "R": 90.0, "E": 90.0,
@@ -5308,6 +6370,7 @@ func _build_object(obj: Dictionary) -> void:
 		"gate": _obj_gate(root, col)
 		"banner": _obj_banner(root, col)
 		"signboard": _signpost_at(root)
+		"well": _well_at(root)
 		"ship": _obj_ship(root, col)
 		"water_tub": _obj_water_tub(root)
 		"pot": _obj_pot(root)
@@ -5565,18 +6628,20 @@ func _obj_fountain(r: Node3D) -> void:
 	_sphere(r, Vector3(0, 1.05, 0), 0.1, Color(0.55, 0.78, 0.95), Vector3(1, 1.3, 1))
 
 
-func _obj_magic_circle(r: Node3D, col: Color) -> void:
+func _obj_magic_circle(r: Node3D, col: Color, shape: String = "hex") -> void:
 	# Gate magic circle, procedural (user reference image
 	# 2026-12-23: "this kind is fine" - glowing blue-violet-pink
 	# circle, runes, light rising; material not reused/copied).
 	# Flat on the floor, never stacked tiers (stairs misread).
-	var cyan := Color(0.45, 0.85, 1.0)
-	var violet := Color(0.62, 0.45, 1.0)
-	var pink := Color(1.0, 0.55, 0.95)
+	var cyan := col
+	var violet := Color.from_hsv(fmod(col.h + 0.12, 1.0),
+		clampf(col.s, 0.25, 0.95), clampf(col.v, 0.45, 1.0))
+	var pink := Color.from_hsv(fmod(col.h + 0.85, 1.0),
+		clampf(col.s * 0.8, 0.2, 0.9), clampf(col.v, 0.5, 1.0))
 	# Translucent violet disc under the rings.
 	var disc := _cylinder(r, Vector3(0, 0.012, 0), 0.47, 0.012,
-		Color(0.35, 0.25, 0.75, 0.35))
-	disc.material_override = _mat(Color(0.35, 0.25, 0.75, 0.35), 0.5)
+		Color(violet.r, violet.g, violet.b, 0.30))
+	disc.material_override = _mat(Color(violet.r, violet.g, violet.b, 0.30), 0.5)
 	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for spec in [[0.46, 0.020, cyan], [0.42, 0.012, pink],
 			[0.34, 0.016, violet], [0.16, 0.012, cyan]]:
@@ -5589,16 +6654,19 @@ func _obj_magic_circle(r: Node3D, col: Color) -> void:
 		ring.position = Vector3(0, 0.03, 0)
 		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		r.add_child(ring)
-	# Hexagram + triangle lines.
-	for i in 3:
+	# Hexagram (hex) / pentagram (pent) / triangle (tri) lines,
+	# following the sheet's own magic-circle chip.
+	for i in (3 if shape == "hex" else 0):
 		var line := _box(r, Vector3(0, 0.028, 0),
 			Vector3(0.68, 0.012, 0.028), cyan, 1.2)
 		line.rotation_degrees.y = float(i) * 60.0
 		line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	for i in 3:
-		var ang := TAU * float(i) / 3.0 + PI / 2.0
+	var star_n := 5 if shape == "pent" else 3
+	var star_step := 2 if shape == "pent" else 1
+	for i in star_n:
+		var ang := TAU * float(i * star_step) / float(star_n) + PI / 2.0
 		var a := Vector3(cos(ang) * 0.34, 0.028, sin(ang) * 0.34)
-		var ang2 := TAU * float(i + 1) / 3.0 + PI / 2.0
+		var ang2 := TAU * float((i + 1) * star_step) / float(star_n) + PI / 2.0
 		var b := Vector3(cos(ang2) * 0.34, 0.028, sin(ang2) * 0.34)
 		var seg := _box(r, (a + b) * 0.5,
 			Vector3(a.distance_to(b), 0.012, 0.024), pink, 1.2)
@@ -7064,7 +8132,7 @@ func _grain_texture() -> ImageTexture:
 				lerpf(mid[((my0 + 1) % 64) * 64 + mx0],
 					mid[((my0 + 1) % 64) * 64 + (mx0 + 1) % 64], mfx), mfy)
 			var fine := float(_hash2(xx, yy, 167) % 100) / 100.0
-			var v: float = 0.965 + smooth * 0.012 + msmooth * 0.010 + fine * 0.010
+			var v: float = 0.925 + smooth * 0.055 + msmooth * 0.040 + fine * 0.030
 			img.set_pixel(xx, yy, Color(v, v, v))
 	img.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(img)
@@ -7111,7 +8179,7 @@ func _box(parent: Node, pos: Vector3, size: Vector3, color: Color,
 
 
 func _cylinder(parent: Node, pos: Vector3, radius: float, height: float,
-		color: Color) -> MeshInstance3D:
+		color: Color, emission: float = 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var mkey := "cyl|%.3f,%.3f" % [radius, height]
 	if not _mesh_cache.has(mkey):
@@ -7123,14 +8191,14 @@ func _cylinder(parent: Node, pos: Vector3, radius: float, height: float,
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
-	mi.material_override = _mat(color)
+	mi.material_override = _mat(color, emission)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 	return mi
 
 
 func _cone(parent: Node, pos: Vector3, radius: float, height: float,
-		color: Color) -> MeshInstance3D:
+		color: Color, emission: float = 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var mkey := "cone|%.3f,%.3f" % [radius, height]
 	if not _mesh_cache.has(mkey):
@@ -7142,7 +8210,7 @@ func _cone(parent: Node, pos: Vector3, radius: float, height: float,
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
-	mi.material_override = _mat(color)
+	mi.material_override = _mat(color, emission)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 	return mi
@@ -7183,8 +8251,8 @@ func _sphere(parent: Node, pos: Vector3, radius: float, color: Color,
 const _BYTE_TO_CHIP_ID := {
 	0x20: 0, 0x6F: 1, 0x23: 2, 0x48: 3, 0x7C: 4, 0x3D: 5, 0x5B: 6,
 	0x7B: 7, 0x49: 10, 0x54: 13, 0x40: 14, 0x5F: 15, 0x3A: 17,
-	0x2B: 18, 0x78: 19, 0x25: 20, 0x73: 21, 0x2F: 22, 0x3E: 27,
-	0x3C: 31, 0x3F: 25,
+	0x2B: 18, 0x78: 19, 0x25: 20, 0x73: 21, 0x2F: 22, 0x3E: 32,
+	0x3C: 32, 0x3F: 25,
 	# Every terrain byte has a model; nothing falls into the
 	# invisible/empty hole (2026-12-23 sweep).  Secret doors read
 	# as their wall, deep water as water, barriers/storehouse as
@@ -7192,6 +8260,9 @@ const _BYTE_TO_CHIP_ID := {
 	0x24: 2, 0x5A: 3, 0x5E: 15, 0x2E: 0, 0x21: 0, 0x61: 0,
 	0x2A: 0, 0x7E: 22, 0x2D: 0, 0x5C: 0, 0x26: 0,
 }
+# No stairs chip exists in the original sheet: stairs are
+# objects (bm_kaidan etc.), never terrain.  Gate byte > is
+# chip 17 magic circle, signboard overlay is chip 18.
 # Chip sheet index per terrain byte (wphi/NeoPHI table), for palette
 # sampling from a runtime chip BMP. Secret doors / barriers / deep
 # water never reach the client as distinct bytes (server dd_char
@@ -7633,6 +8704,189 @@ func _mapset_style(sheet: String) -> Dictionary:
 	return {"style": "town", "mapset": "RealTown"}
 
 
+func _chip_wall_design(img: Image, idx: int, sheet_low: String) -> String:
+	# Wall face design of one chip (7 brick wall / 8 metal wall),
+	# judged from the chip's own pixels in every sheet, not from
+	# the base sheet: Astral01 walls are plain peach / plain
+	# grey speckle, Mansion is wood, cyber is a dark circuit
+	# panel, Field is foliage, Galley is stripes.  Building
+	# every wall as grey brick courses matched none of those
+	# (2026-12-23 live report, BMP/model side by side).
+	# Viewed special sheets first (whole-sheet contact check).
+	var special := {
+		"mansion": "plank", "library_m": "plank", "residence": "plank",
+		"ship": "plank", "shiro": "plank", "yu_rei": "plank",
+		"sandland": "stripes", "galley": "plank_h",
+		"library": "shelf", "tile_roofed": "tile",
+		"cyber": "panel", "universe01": "panel", "universe02": "panel",
+		"invadership01": "panel", "invadership02": "panel",
+		"spaceship01": "panel", "spaceship02": "panel",
+		"spaceship03": "panel",
+	}
+	if special.has(sheet_low) and idx in [7, 8]:
+		return String(special[sheet_low])
+	if sheet_low == "gehenna" and idx in [0, 1, 2]:
+		# Gehenna ground viewed: skulls embedded in dark earth.
+		return "skull_ground"
+	if sheet_low in ["shiro", "shiro2"] and idx in [0, 1, 4]:
+		# Shiro (Japanese castle) viewed: the floor is tatami.
+		return "tatami"
+	if sheet_low in ["shiro", "shiro2"] and idx == 8:
+		return "shoji"
+	if sheet_low in ["library", "library_m", "mansion", "residence"] and idx in [0, 1, 2]:
+		# Library/mansion viewed: wood plank floor.
+		return "plank"
+	if sheet_low in ["galley", "ship"] and idx in [0, 1, 2]:
+		# Galley viewed: a wooden ship -- floor and walls are
+		# all wood planking, not dirt / brick (2026-12-23).
+		return "plank"
+	if sheet_low == "desolate" and idx == 0:
+		# Desolate chip 0 viewed: cracked dry wasteland earth.
+		return "cracked"
+	if sheet_low == "desolate" and idx in [7, 8]:
+		# Desolate walls viewed: cracked ruined masonry.
+		return "cracked_wall"
+	if sheet_low == "castle" and idx == 0:
+		# Castle chip 0 viewed: a diamond-pattern stone paving
+		# (light diamond, dark diagonal outline, darker corner
+		# triangles), not plain dirt (2026-12-23 live report).
+		return "diamond"
+	if sheet_low == "2syoku" and idx in [0, 1, 2, 5]:
+		# Default in black and white: space / grass / flower /
+		# plate are dotted plain ground, not brick paving
+		# (2026-12-23 live report: the floor read as brick,
+		# but it is ordinary dirt ground).
+		return "plain"
+	var cx := (idx % 16) * 32
+	var cy := (idx / 16) * 48
+	var lum_grid: Array = []
+	var px: Array = []
+	for yy in 48:
+		var row: Array = []
+		for xx in 32:
+			if img.get_pixel(cx + xx + 512, cy + yy).r > 0.5:
+				var c := img.get_pixel(cx + xx, cy + yy)
+				row.append(c.get_luminance())
+				px.append(c)
+			else:
+				row.append(-1.0)
+		lum_grid.append(row)
+	if px.is_empty():
+		return "plain"
+	var mean := 0.0
+	var mean_col := Color(0, 0, 0)
+	for c_v in px:
+		mean += (c_v as Color).get_luminance()
+		mean_col += c_v
+	mean /= float(px.size())
+	mean_col /= float(px.size())
+	var var_sum := 0.0
+	for c_v in px:
+		var d := (c_v as Color).get_luminance() - mean
+		var_sum += d * d
+	var sd := sqrt(var_sum / float(px.size()))
+	# Body rows: rows mostly covered, first 32 of them (the
+	# visible chip; below that is the hidden strip).
+	var rows: Array = []
+	for yy in 48:
+		var covered := 0
+		for xx in 32:
+			if float(lum_grid[yy][xx]) >= 0.0:
+				covered += 1
+		if covered > 24:
+			rows.append(yy)
+	if rows.size() > 32:
+		rows = rows.slice(0, 32)
+	if rows.is_empty():
+		return "plain"
+	var row_mean: Array = []
+	for yy_v in rows:
+		var yy := int(yy_v)
+		var sum := 0.0
+		var n := 0
+		for xx in 32:
+			if float(lum_grid[yy][xx]) >= 0.0:
+				sum += float(lum_grid[yy][xx])
+				n += 1
+		row_mean.append(sum / float(maxi(n, 1)))
+	var col_mean: Array = []
+	for xx in 32:
+		var sum := 0.0
+		var n := 0
+		for yy_v in rows:
+			var yy := int(yy_v)
+			if float(lum_grid[yy][xx]) >= 0.0:
+				sum += float(lum_grid[yy][xx])
+				n += 1
+		col_mean.append(sum / float(maxi(n, 1)))
+	var sorted_rows := row_mean.duplicate()
+	sorted_rows.sort()
+	var med_row := float(sorted_rows[sorted_rows.size() / 2])
+	var sorted_cols := col_mean.duplicate()
+	sorted_cols.sort()
+	var med_col := float(sorted_cols[sorted_cols.size() / 2])
+	var dark_rows := 0
+	for v in row_mean:
+		if float(v) < med_row - 0.07:
+			dark_rows += 1
+	var dark_cols := 0
+	for v in col_mean:
+		if float(v) < med_col - 0.07:
+			dark_cols += 1
+	var he := 0
+	var ve := 0
+	var n_px := 0
+	for ri in rows.size():
+		var yy := int(rows[ri])
+		for xx in 32:
+			var lv := float(lum_grid[yy][xx])
+			if lv < 0.0:
+				continue
+			n_px += 1
+			if xx < 31 and float(lum_grid[yy][xx + 1]) >= 0.0 \
+					and absf(lv - float(lum_grid[yy][xx + 1])) > 0.16:
+				ve += 1
+			if ri + 1 < rows.size():
+				var ny := int(rows[ri + 1])
+				if float(lum_grid[ny][xx]) >= 0.0 \
+						and absf(lv - float(lum_grid[ny][xx])) > 0.16:
+					he += 1
+	var he_r := float(he) / float(maxi(n_px, 1))
+	var ve_r := float(ve) / float(maxi(n_px, 1))
+	# Sparse dark speckle on a bright ground (dirt / snow
+	# dots) is plain ground: the dot rows are not mortar
+	# lines, however many rows contain a dot.
+	var dark_px := 0
+	for c_v in px:
+		if (c_v as Color).get_luminance() < 0.35:
+			dark_px += 1
+	if mean > 0.75 and float(dark_px) / float(maxi(px.size(), 1)) < 0.15:
+		return "plain"
+	if mean_col.g > mean_col.r + 0.08 and mean_col.g > mean_col.b + 0.08 \
+			and he_r > 0.10:
+		return "foliage"
+	if sd < 0.09 and he_r < 0.08 and ve_r < 0.08:
+		return "plain"
+	if dark_cols >= 4 and ve_r > he_r * 1.4:
+		return "plank"
+	if dark_rows >= 3 and dark_cols >= 3 and dark_rows <= 6:
+		return "tile"
+	if dark_rows >= 6:
+		return "brick"
+	if dark_rows >= 3:
+		return "block"
+	if sd < 0.14:
+		return "plain"
+	return "block"
+
+
+func _all_chip_designs(img: Image, sheet_low: String) -> Array:
+	var out: Array = []
+	for idx in 32:
+		out.append(_chip_wall_design(img, idx, sheet_low))
+	return out
+
+
 func _sample_palette(sheet: String) -> Dictionary:
 	# Representative colours from the runtime chip BMP, when the
 	# user's graphics folder has it. The BMP is read, never bundled
@@ -7646,8 +8900,59 @@ func _sample_palette(sheet: String) -> Dictionary:
 		return {}
 	if _palette_cache.has(sheet):
 		return _palette_cache[sheet]
+	if sheet.to_lower() == "2syoku":
+		# 2syoku = default monochromed (2026-12-23 user
+		# instruction): same chips, same designs, colours
+		# reduced to luminance.  Sampling the 2syoku BMP
+		# itself made its white dirt read as snow and its
+		# dotted ground as brick paving.
+		var def_pal := _sample_palette("default")
+		if not def_pal.is_empty():
+			var mono_pal: Dictionary = def_pal.duplicate(true)
+			for key in mono_pal:
+				var entry_v: Variant = mono_pal[key]
+				if entry_v is Dictionary:
+					var entry: Dictionary = entry_v
+					for ckey in ["base", "dark", "light", "accent"]:
+						var arr: Array = entry.get(ckey, [])
+						if arr.size() >= 3:
+							var lum := Color(float(arr[0]), float(arr[1]),
+								float(arr[2])).get_luminance()
+							entry[ckey] = [lum, lum, lum]
+					mono_pal[key] = entry
+			var prof: Dictionary = mono_pal.get("_sheet", {})
+			prof["mono"] = true
+			prof["panel"] = false
+			mono_pal["_sheet"] = prof
+			_palette_cache[sheet] = mono_pal
+			return mono_pal
 	var pal := {}
-	var path := _find_graphic(sheet)
+	# Chip sheet lookup must not stop at a same-named character
+	# graphic (shiro.bmp exists as both a chip sheet and a
+	# character): scan candidates, prefer chip folders, and
+	# require the 1024-wide chip-sheet shape.
+	var path := ""
+	var cand_dirs: Array = []
+	for dir_v in _graphics_candidates():
+		if "chip" in String(dir_v).get_file().to_lower():
+			cand_dirs.push_front(String(dir_v))
+		else:
+			cand_dirs.append(String(dir_v))
+	for dir_v in cand_dirs:
+		var da := DirAccess.open(String(dir_v))
+		if da == null:
+			continue
+		for file in da.get_files():
+			if file.to_lower() == (sheet + ".bmp").to_lower():
+				var cand := String(dir_v).path_join(file)
+				var probe := Image.new()
+				if probe.load(cand) == OK and probe.get_width() >= 1024:
+					path = cand
+					break
+		if path != "":
+			break
+	if path == "":
+		path = _find_graphic(sheet)
 	if path != "":
 		var img := Image.new()
 		if img.load(path) == OK and img.get_width() >= 1024:
@@ -7674,10 +8979,26 @@ func _sample_palette(sheet: String) -> Dictionary:
 				var sorted_px := px.duplicate()
 				sorted_px.sort_custom(func(a: Color, b: Color) -> bool:
 					return a.get_luminance() < b.get_luminance())
-				var pick := func(frac: float) -> Array:
+				# Base is the chip's mean colour (its overall tone
+				# side by side with the BMP); the luminance-median
+				# pixel landed on mortar, outline or highlight and
+				# shifted the hue.  Dark/light keep the base hue,
+				# scaled by the chip's own luminance spread, instead
+				# of picking extreme pixels of another colour.
+				var mean_col := Color(0, 0, 0)
+				for c_v in px:
+					mean_col += c_v
+				mean_col /= float(px.size())
+				var lum_at := func(frac: float) -> float:
 					var c: Color = sorted_px[clampi(
 						int(sorted_px.size() * frac), 0, sorted_px.size() - 1)]
-					return [c.r, c.g, c.b]
+					return c.get_luminance()
+				var mean_lum := maxf(mean_col.get_luminance(), 0.02)
+				var dark_f := clampf(float(lum_at.call(0.18)) / mean_lum, 0.45, 0.85)
+				var light_f := clampf(float(lum_at.call(0.82)) / mean_lum, 1.08, 1.45)
+				var scaled := func(f: float) -> Array:
+					return [minf(mean_col.r * f, 1.0),
+						minf(mean_col.g * f, 1.0), minf(mean_col.b * f, 1.0)]
 				# Accent: the most saturated colour that actually
 				# covers part of the chip (door orbs, circle glow).
 				var accent := [0.5, 0.5, 0.5]
@@ -7688,16 +9009,16 @@ func _sample_palette(sheet: String) -> Dictionary:
 					if c.v > 0.18 and score > accent_score:
 						accent_score = score
 						accent = [c.r, c.g, c.b]
-				pal["sheet%d" % idx] = {"base": pick.call(0.5),
-					"dark": pick.call(0.15), "light": pick.call(0.85),
+				pal["sheet%d" % idx] = {"base": [mean_col.r, mean_col.g, mean_col.b],
+					"dark": scaled.call(dark_f), "light": scaled.call(light_f),
 					"accent": accent,
 					"cover": float(px.size()) / 1536.0,
 					"bw": max_x - min_x + 1}
 			# Category id -> sheet index (terrain byte chain).
 			var chip_index := {0: 0, 17: 1, 18: 2, 13: 3, 15: 4, 16: 4,
 				1: 5, 14: 6, 2: 7, 3: 8, 10: 9, 5: 10, 6: 11, 7: 12,
-				4: 13, 19: 14, 20: 15, 22: 16, 28: 16, 27: 17, 31: 17,
-				32: 18, 25: 31, 21: 0, 8: 8, 9: 7, 11: 0, 12: 0,
+				4: 13, 19: 14, 20: 15, 22: 16, 28: 16, 27: 0, 31: 0,
+				32: 17, 25: 31, 21: 0, 8: 8, 9: 7, 11: 0, 12: 0,
 				23: 0, 24: 0, 26: 4, 29: 0, 30: 11}
 			for cid in chip_index:
 				var key := "sheet%d" % int(chip_index[cid])
@@ -7705,6 +9026,59 @@ func _sample_palette(sheet: String) -> Dictionary:
 					pal[str(cid)] = pal[key]
 			if pal.has("17"):
 				pal["ground"] = pal["17"]
+			# Rail-fence colour from chip 9 itself.  That chip is
+			# a framed fence (white/light rails and posts on
+			# default) with plain ground showing through the
+			# openings, so the chip mean mixes fence + ground
+			# speckle and read as a green/white shelf
+			# (2026-12-23 live report).  Exclude colours close
+			# to chip 0's ground (base and speckle accent),
+			# cluster the rest, and take the cluster that covers
+			# the frame: count weighted toward lighter colours,
+			# so the pale frame wins over its dark outline while
+			# a black frame (2syoku, ground white) still wins
+			# over the excluded ground.  Accent keeps the most
+			# common dark cluster as the outline/shadow colour.
+			var gbase_arr: Array = (pal.get("sheet0", {}) as Dictionary).get("base", [0.8, 0.8, 0.6])
+			var gacc_arr: Array = (pal.get("sheet0", {}) as Dictionary).get("accent", [0.5, 0.8, 0.3])
+			var gbase := Color(float(gbase_arr[0]), float(gbase_arr[1]), float(gbase_arr[2]))
+			var gacc := Color(float(gacc_arr[0]), float(gacc_arr[1]), float(gacc_arr[2]))
+			var fclusters := {}
+			for yy in 48:
+				for xx in range(288, 320):
+					if img.get_pixel(xx + 512, yy).r <= 0.5:
+						continue
+					var c := img.get_pixel(xx, yy)
+					var dg := Vector3(c.r - gbase.r, c.g - gbase.g, c.b - gbase.b).length()
+					var da := Vector3(c.r - gacc.r, c.g - gacc.g, c.b - gacc.b).length()
+					if dg < 0.18 or da < 0.18:
+						continue
+					var q := Color(floorf(c.r * 8.0) / 8.0 + 0.0625,
+						floorf(c.g * 8.0) / 8.0 + 0.0625,
+						floorf(c.b * 8.0) / 8.0 + 0.0625)
+					var qk := q.to_html()
+					var ent: Dictionary = fclusters.get(qk, {"n": 0, "c": q})
+					ent["n"] = int(ent["n"]) + 1
+					fclusters[qk] = ent
+			var fence_col := Color(0.92, 0.92, 0.90)
+			var fence_score := -1.0
+			var outline_col := Color(0.30, 0.30, 0.30)
+			var outline_n := -1
+			for qk in fclusters:
+				var ent2: Dictionary = fclusters[qk]
+				var qc: Color = ent2["c"]
+				var score := float(ent2["n"]) * (0.35 + qc.get_luminance())
+				if score > fence_score:
+					fence_score = score
+					fence_col = qc
+				if qc.get_luminance() < 0.45 and int(ent2["n"]) > outline_n:
+					outline_n = int(ent2["n"])
+					outline_col = qc
+			pal["fence"] = {"base": [fence_col.r, fence_col.g, fence_col.b],
+				"dark": [outline_col.r, outline_col.g, outline_col.b],
+				"light": [minf(fence_col.r * 1.06, 1.0),
+					minf(fence_col.g * 1.06, 1.0), minf(fence_col.b * 1.06, 1.0)],
+				"accent": [outline_col.r, outline_col.g, outline_col.b]}
 			# Sheet design profile from the actual pixels.
 			if not sheet_px.is_empty():
 				var achromatic := 0
@@ -7739,7 +9113,23 @@ func _sample_palette(sheet: String) -> Dictionary:
 					# Dark saturated wall chip = panel/circuit wall
 					# (cyber), not brick courses.
 					"panel": wall_col.get_luminance() < 0.24 and wall_col.s > 0.30,
+					# Wall face design per wall chip, from its pixels.
+					"wall_design": _chip_wall_design(img, 7, sheet.to_lower()),
+					"metal_design": _chip_wall_design(img, 8, sheet.to_lower()),
+					"designs": _all_chip_designs(img, sheet.to_lower()),
 				}
+	if sheet.to_lower() == "darkness" and pal.has("_sheet"):
+		# Shapes/designs are Base's; only the colours are
+		# Darkness's own sampled dark blue.
+		var base_prof: Dictionary = _sample_palette("Base").get("_sheet", {})
+		if not base_prof.is_empty():
+			var prof2: Dictionary = pal["_sheet"]
+			prof2["designs"] = base_prof.get("designs", [])
+			prof2["wall_design"] = base_prof.get("wall_design", "")
+			prof2["metal_design"] = base_prof.get("metal_design", "")
+			prof2["mono"] = false
+			prof2["panel"] = false
+			pal["_sheet"] = prof2
 	_palette_cache[sheet] = pal
 	return pal
 
@@ -7944,12 +9334,13 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		var cell: Dictionary = cells[i]
 		var byte := int(cell.get("chip", 0x20))
 		var attr := int(cell.get("attr", 0))
-		# Transfer gate (T_TGATE) arrives as the pair "><":
-		# chip 18, the magic circle.  Reading only the first
-		# byte made it stairs-up (2026-12-23 live report).
-		var is_gate_pair := byte == 0x3E and (attr & 0x3C) == 0x3C
-		chip_ids.append(32 if is_gate_pair else int(_BYTE_TO_CHIP_ID.get(byte, 0)))
-		stairs_dirs.append("" if is_gate_pair else ("up" if byte == 0x3E else ("down" if byte == 0x3C else "")))
+		# Transfer gate (T_TGATE): dd_m57 sends the single byte
+		# '>' (chip 17, the magic circle); the classic pair "><"
+		# never reaches this (chip, attr) frame, and attr is
+		# area/roof/item/message bits, not '<'.  Gating on
+		# attr & 0x3C made real gates stairs (2026-12-23 report).
+		chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 0)))
+		stairs_dirs.append("down" if byte == 0x3C else "")
 		heights.append(int(cell.get("height", 0)))
 		# attr lower 2 bits select the mapset slot (#mapset-define),
 		# exactly as NeoPHI picks the chip sheet per cell.
@@ -8057,10 +9448,8 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 				(n as Node).free()
 		_slab_nodes.clear()
 		_slab_dims = Vector2i(w, h)
-		_slab_nodes.append(_no_fade(_box(self, Vector3(0, -0.48, 0),
-			Vector3(w + 1.2, 0.55, h + 1.2), Color(0.03, 0.04, 0.07))))
-		_slab_nodes.append(_no_fade(_box(self, Vector3(0, -0.25, 0),
-			Vector3(w + 1.2, 0.14, h + 1.2), Color(0.04, 0.06, 0.11))))
+		_slab_nodes.append(_no_fade(_box(self, Vector3(0, -0.62, 0),
+			Vector3(w - 0.04, 0.55, h - 0.04), Color(0.03, 0.04, 0.07))))
 	# Cells diff.
 	var seen_cells := {}
 	_water_nodes.clear()
@@ -8309,12 +9698,13 @@ func _signboard(parent: Node3D, p: Vector3, hard: bool) -> void:
 	var ink := Color(0.35, 0.33, 0.30)
 	var h := Node3D.new()
 	h.position = p
+	h.scale = Vector3.ONE * 0.82
 	parent.add_child(h)
 	if hard:
-		_box(h, Vector3(0, 0.78, 0.46), Vector3(0.72, 0.44, 0.06), wood)
-		_box(h, Vector3(0, 0.78, 0.50), Vector3(0.60, 0.33, 0.02), paper)
+		_box(h, Vector3(0, 0.78, 0.52), Vector3(0.72, 0.44, 0.06), wood)
+		_box(h, Vector3(0, 0.78, 0.56), Vector3(0.60, 0.33, 0.02), paper)
 		for i in 3:
-			_box(h, Vector3(0, 0.87 - float(i) * 0.09, 0.515),
+			_box(h, Vector3(0, 0.87 - float(i) * 0.09, 0.575),
 				Vector3(0.46 - float(i % 2) * 0.12, 0.035, 0.01), ink)
 	else:
 		_box(h, Vector3(0, 0.30, 0), Vector3(0.09, 0.62, 0.09), wood_dark)
@@ -8441,13 +9831,17 @@ func _apply_tod(delta: float) -> void:
 			phase = "night"
 	elif _map_style == "dungeon":
 		phase = "dungeon"
+	# Same rebalance as _build_environment: less sun, more
+	# ambient, so vertical faces do not collapse dark while
+	# pale top faces clip (2026-12-23 default report).  Phase
+	# moods keep their relative levels and tints.
 	var target: Array = {
-		"day": [0.88, 0.44, Color(1.0, 0.96, 0.88)],
-		"morning": [0.72, 0.40, Color(1.0, 0.88, 0.72)],
-		"evening": [0.58, 0.34, Color(1.0, 0.70, 0.48)],
-		"night": [0.30, 0.26, Color(0.65, 0.75, 1.0)],
-		"dungeon": [0.88, 0.50, Color(1.0, 0.96, 0.88)],
-	}.get(phase, [0.88, 0.44, Color(1.0, 0.96, 0.88)])
+		"day": [0.80, 0.96, Color(1.0, 0.98, 0.94)],
+		"morning": [0.68, 0.86, Color(1.0, 0.90, 0.76)],
+		"evening": [0.55, 0.72, Color(1.0, 0.74, 0.54)],
+		"night": [0.30, 0.50, Color(0.68, 0.78, 1.0)],
+		"dungeon": [0.80, 0.90, Color(1.0, 0.98, 0.94)],
+	}.get(phase, [0.80, 0.96, Color(1.0, 0.98, 0.94)])
 	var rate := 1.5
 	if _tod_fade_ms > 0:
 		rate = clampf(3000.0 / float(_tod_fade_ms), 0.05, 3.0)
@@ -8719,10 +10113,8 @@ func _build_eagle_preview(event: Dictionary) -> Dictionary:
 				# on top (NeoPHI PhiEagleView form).
 				persons.append(Vector2i(x, y))
 				attr = 0
-			var gate_pair := byte == 0x3E and (attr & 0x3C) == 0x3C
-			chip_ids.append(32 if gate_pair else int(_BYTE_TO_CHIP_ID.get(byte, 0)))
-			stairs_dirs.append("" if gate_pair else ("up" if byte == 0x3E \
-				else ("down" if byte == 0x3C else "")))
+			chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 0)))
+			stairs_dirs.append("down" if byte == 0x3C else "")
 			heights.append(0)
 			var cell_sheet := String(_mapset_defines.get(attr & 0x03, sheet)).to_lower()
 			if cell_sheet == "":
@@ -9154,12 +10546,7 @@ func _actor_markers(entry: Dictionary, cn: int, status: int) -> void:
 			ami.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			holder.add_child(ami)
 			_buff_auras.append(amat)
-	if status == 0x01:
-		var slash := _box(holder, Vector3(0, 0.22, 0),
-			Vector3(0.5, 0.05, 0.05), Color(1.0, 0.62, 0.25), 0.6)
-		slash.rotation_degrees.z = -35
-		slash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	elif status in [0x20, 0x21, 0x22]:
+	if status in [0x20, 0x21, 0x22]:
 		var ring := _cylinder(holder, Vector3(0, -1.45, 0), 0.42, 0.04,
 			Color(0.45, 0.70, 1.0, 0.55))
 		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -9518,6 +10905,28 @@ func _load_neophi_ini_common() -> void:
 		_bgm_deactivate = bool(cfg.get_value("Sound", "PlayBgmDeactivate", false))
 		_se_enabled = bool(cfg.get_value("Sound", "PlaySe", true))
 		_master_always = bool(cfg.get_value("MasterMagic", "MasterMagicMenu", false))
+		# Layout keys shared with NeoPHI.ini (2026-12-23 audit).
+		_automap_size_px = clampi(int(cfg.get_value("Map", "AutoMapSize", _automap_size_px)), 128, 512)
+		if cfg.has_section_key("Disp", "LogFloatW") and cfg.has_section_key("Disp", "LogFloatH"):
+			var lw := float(cfg.get_value("Disp", "LogFloatW", 0))
+			var lh := float(cfg.get_value("Disp", "LogFloatH", 0))
+			if lw > 0.0 and lh > 0.0:
+				_log_rect_cfg = Rect2(float(cfg.get_value("Disp", "LogFloatX", 0)), float(cfg.get_value("Disp", "LogFloatY", 0)), lw, lh)
+		if cfg.has_section_key("Disp", "InputFloatW") and cfg.has_section_key("Disp", "InputFloatH"):
+			var iw := float(cfg.get_value("Disp", "InputFloatW", 0))
+			var ih := float(cfg.get_value("Disp", "InputFloatH", 0))
+			if iw > 0.0 and ih > 0.0:
+				_chat_rect_cfg = Rect2(float(cfg.get_value("Disp", "InputFloatX", 0)), float(cfg.get_value("Disp", "InputFloatY", 0)), iw, ih)
+		if cfg.has_section_key("Disp", "TalkButtonX") and cfg.has_section_key("Disp", "TalkButtonY"):
+			var bx := float(cfg.get_value("Disp", "TalkButtonX", -1))
+			var by := float(cfg.get_value("Disp", "TalkButtonY", -1))
+			if bx >= 0.0 and by >= 0.0:
+				_talk_pos_cfg = Vector2(bx, by)
+		if cfg.has_section_key("Disp", "ToolbarX") and cfg.has_section_key("Disp", "ToolbarY"):
+			var tx := float(cfg.get_value("Disp", "ToolbarX", -1))
+			var ty := float(cfg.get_value("Disp", "ToolbarY", -1))
+			if tx >= 0.0 and ty >= 0.0:
+				_toolbar_pos_cfg = Vector2(tx, ty)
 		return
 
 
@@ -9553,16 +10962,16 @@ func _load_config(path: String = "") -> bool:
 	_move_repeat_start_ms = clampi(int(cfg.get_value("phia", "move_repeat_start_ms", 200)), 0, 1000)
 	_log_font_manual = clampi(int(cfg.get_value("phia", "log_font", 0)), 0, 48)
 	_chat_font_manual = clampi(int(cfg.get_value("phia", "chat_font", 0)), 0, 48)
-	_log_rect_cfg = Rect2(float(cfg.get_value("phia", "log_x", 0)), float(cfg.get_value("phia", "log_y", 0)), float(cfg.get_value("phia", "log_w", 0)), float(cfg.get_value("phia", "log_h", 0)))
-	_chat_rect_cfg = Rect2(float(cfg.get_value("phia", "chat_x", 0)), float(cfg.get_value("phia", "chat_y", 0)), float(cfg.get_value("phia", "chat_w", 0)), float(cfg.get_value("phia", "chat_h", 0)))
+	if float(cfg.get_value("phia", "log_w", 0)) > 0.0:
+		_log_rect_cfg = Rect2(float(cfg.get_value("phia", "log_x", 0)), float(cfg.get_value("phia", "log_y", 0)), float(cfg.get_value("phia", "log_w", 0)), float(cfg.get_value("phia", "log_h", 0)))
+	if float(cfg.get_value("phia", "chat_w", 0)) > 0.0:
+		_chat_rect_cfg = Rect2(float(cfg.get_value("phia", "chat_x", 0)), float(cfg.get_value("phia", "chat_y", 0)), float(cfg.get_value("phia", "chat_w", 0)), float(cfg.get_value("phia", "chat_h", 0)))
 	_toolbar_cols = int(cfg.get_value("phia", "toolbar_cols", 0))
 	_layout_v = int(cfg.get_value("phia", "layout_v", 0))
 	if _layout_v < 3:
 		# v0.1.7 NeoPHI size parity: old PHIA auto-placement and
 		# oversized defaults must not fossilise.  Intentional
 		# NeoPHI.ini values were already read above.
-		_log_rect_cfg = Rect2()
-		_chat_rect_cfg = Rect2()
 		_toolbar_cols = 0
 		_log_time = true
 		if int(cfg.get_value("phia", "menu_font", 20)) == 18:
@@ -9573,7 +10982,7 @@ func _load_config(path: String = "") -> bool:
 		_menu_font_size = clampi(int(cfg.get_value("phia", "menu_font", _menu_font_size)), 10, 48)
 		_palette_icon_size = clampi(int(cfg.get_value("phia", "palette_icon", _palette_icon_size)), 0, 64)
 	_tab_font_size = _menu_font_size
-	_automap_size_px = clampi(int(cfg.get_value("phia", "automap_size", 256)), 128, 512)
+	_automap_size_px = clampi(int(cfg.get_value("phia", "automap_size", _automap_size_px)), 128, 512)
 	if cfg.has_section_key("phia", "window_w"):
 		var pww := int(cfg.get_value("phia", "window_w", 1280))
 		_window_width = pww if pww >= 320 else 1280
@@ -9583,7 +10992,8 @@ func _load_config(path: String = "") -> bool:
 	_shadow_enabled = bool(cfg.get_value("phia", "shadow", true))
 	_log_delete_tag = bool(cfg.get_value("phia", "log_delete_tag", false))
 	_log_save_time = bool(cfg.get_value("phia", "log_save_time", true))
-	_talk_pos_cfg = Vector2(float(cfg.get_value("phia", "talk_x", -1)), float(cfg.get_value("phia", "talk_y", -1)))
+	if cfg.has_section_key("phia", "talk_x"):
+		_talk_pos_cfg = Vector2(float(cfg.get_value("phia", "talk_x", -1)), float(cfg.get_value("phia", "talk_y", -1)))
 	if cfg.has_section_key("phia", "map_zoom_mode"):
 		_map_zoom_mode = 1 if int(cfg.get_value("phia", "map_zoom_mode", 0)) == 1 else 0
 		_map_zoom_fixed = clampi(int(cfg.get_value("phia", "map_zoom_fixed", 3)), 1, 8)
@@ -9682,8 +11092,8 @@ func _save_config() -> void:
 	cfg.set_value("phia", "log_delete_tag", _log_delete_tag)
 	cfg.set_value("phia", "log_save_time", _log_save_time)
 	if _talk_button != null:
-		cfg.set_value("phia", "talk_x", _talk_button.position.x)
-		cfg.set_value("phia", "talk_y", _talk_button.position.y)
+		cfg.set_value("phia", "talk_x", _talk_pos_cfg.x)
+		cfg.set_value("phia", "talk_y", _talk_pos_cfg.y)
 	cfg.set_value("phia", "palette_icon", _palette_icon_size)
 	cfg.set_value("phia", "map_zoom_mode", _map_zoom_mode)
 	cfg.set_value("phia", "map_zoom_fixed", _map_zoom_fixed)
@@ -9925,7 +11335,7 @@ func _update_automap_image() -> void:
 	if _automap_rect == null:
 		return
 	var img := Image.create(63, 63, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0.03, 0.04, 0.07, 1.0))
+	img.fill(Color(0.03, 0.04, 0.07, 0.72))
 	# Every terrain byte has an automap colour (NeoPHI form);
 	# unlisted bytes fell back to flat grey and covered the
 	# whole recorded area (2026-12-23 live report).
@@ -9939,7 +11349,7 @@ func _update_automap_image() -> void:
 		0x7C: Color(0.65, 0.6, 0.55), 0x3D: Color(0.55, 0.75, 0.8),
 		0x5B: Color(0.6, 0.45, 0.3), 0x7B: Color(0.5, 0.35, 0.25),
 		0x49: Color(0.55, 0.55, 0.6), 0x2F: Color(0.7, 0.6, 0.45),
-		0x3E: Color(0.9, 0.8, 0.5), 0x3C: Color(0.9, 0.8, 0.5),
+		0x3E: Color(0.95, 0.45, 0.75), 0x3C: Color(0.9, 0.8, 0.5),
 		0x73: Color(0.75, 0.7, 0.55), 0x2E: Color(0.75, 0.7, 0.55),
 		0x21: Color(0.75, 0.7, 0.55), 0x61: Color(0.75, 0.7, 0.55),
 		0x24: Color(0.55, 0.35, 0.25), 0x5A: Color(0.6, 0.62, 0.65),
@@ -9951,12 +11361,9 @@ func _update_automap_image() -> void:
 			if _automap_cells.has(key) and int(_automap_cells[key]) != 0x3F:
 				img.set_pixel(dx + 31, dy + 31, colors.get(int(_automap_cells[key]), Color(0.75, 0.7, 0.55)))
 	# Self marker like NeoPHI: white ring, red centre.
-	for ring in [Vector2i(31, 29), Vector2i(31, 33), Vector2i(29, 31), Vector2i(33, 31),
-			Vector2i(30, 30), Vector2i(32, 30), Vector2i(30, 32), Vector2i(32, 32)]:
+	for ring in [Vector2i(31, 30), Vector2i(31, 32), Vector2i(30, 31), Vector2i(32, 31)]:
 		img.set_pixel(ring.x, ring.y, Color.WHITE)
-	for dy2 in range(30, 33):
-		for dx2 in range(30, 33):
-			img.set_pixel(dx2, dy2, Color(1.0, 0.25, 0.25))
+	img.set_pixel(31, 31, Color(1.0, 0.25, 0.25))
 	_automap_rect.texture = ImageTexture.create_from_image(img)
 	if _automap_north != null:
 		var scale_f := clampf(float(_automap_size_px) / 256.0, 0.75, 1.75)
@@ -10902,7 +12309,10 @@ func _refresh_presets(announce: bool) -> void:
 
 func _neophi_presets() -> Array:
 	var out: Array = []
-	for root_v in _asset_bases():
+	var preset_roots: Array = [_app_dir(), _character_dir_path]
+	if _graphics_dir != "":
+		preset_roots.append(_graphics_dir)
+	for root_v in preset_roots:
 		var root := String(root_v)
 		var ini := _child_file_ci(root, "NeoPHI.ini")
 		if ini != "":
@@ -11229,16 +12639,36 @@ func _scan_character_root(root: String, out: Array, seen: Dictionary) -> void:
 
 
 func _character_entries() -> Array:
+	# Cached: the Character menu rebuilds on every popup, and a
+	# full scan walks every asset root (app folder, Downloads,
+	# Desktop, Documents, home...) listing directories and
+	# parsing .phirc files, which made only this menu heavy
+	# (2026-12-23 live report).  Rescan at most every 60s, or
+	# when character data was saved/imported (dirty flag).
+	var now := Time.get_ticks_msec()
+	if not _character_entries_dirty \
+			and now - _character_entries_cache_msec < 60000:
+		return _character_entries_cache
 	_character_diagnostics.clear()
 	var out: Array = []
 	var seen: Dictionary = {}
 	# NeoPHI layout: *.chara beside the app. Legacy characters/
 	# and user data are read too, so old PHIA data still opens.
+	# Only the places character data actually lives.  Scanning
+	# every asset base (home, Downloads, Desktop, Documents and
+	# their subfolders) on menu open took ~2s with ~20 characters
+	# registered (2026-12-23 live report).
 	var roots: Array = [_character_dir_path, _app_dir(),
 		_app_dir().path_join("characters"), "user://", "user://characters"]
-	roots.append_array(_asset_bases())
+	if _graphics_dir != "":
+		roots.append(_graphics_dir)
+	var scanned := {}
 	for root_v in roots:
-		_scan_character_root(_global_path(String(root_v)), out, seen)
+		var root := _global_path(String(root_v)).simplify_path()
+		if scanned.has(root):
+			continue
+		scanned[root] = true
+		_scan_character_root(root, out, seen)
 	for entry in _neophi_presets():
 		var name := String(entry.get("name", ""))
 		if name != "NeoPHI.ini" and not seen.has(name.to_lower()):
@@ -11246,6 +12676,9 @@ func _character_entries() -> Array:
 			out.append(entry)
 	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return String(a.get("name", "")) < String(b.get("name", "")))
+	_character_entries_cache = out
+	_character_entries_cache_msec = now
+	_character_entries_dirty = false
 	return out
 
 func _save_character_data(display_name: String, issued_id: String,
@@ -11268,6 +12701,7 @@ func _save_character_data(display_name: String, issued_id: String,
 	if not PhiCharacters.write_phirc(_global_path(root), folder_display,
 			issued_id, host, port):
 		return ""
+	_character_entries_dirty = true
 	return folder_display
 
 
@@ -11304,6 +12738,7 @@ func _open_character(entry: Dictionary, connect_now: bool) -> void:
 
 
 func _refresh_characters() -> void:
+	_character_entries_dirty = true
 	_connect_characters = _character_entries()
 	if _char_option == null:
 		return
@@ -11663,12 +13098,13 @@ func _place_log_chat() -> void:
 
 
 func _clamp_float(panel: PanelContainer) -> void:
-	var vp := get_viewport().get_visible_rect().size
-	if vp.x < 100.0:
-		vp = Vector2(1280, 1024)
+	# NeoPHI clamps floats inside the map area, never over the
+	# status band (2026-12-23 screenshot: Chat covered HP/MP).
+	var area := _map_area_rect()
+	panel.size = Vector2(minf(panel.size.x, area.size.x), minf(panel.size.y, area.size.y))
 	panel.position = Vector2(
-		clampf(panel.position.x, 0.0, maxf(0.0, vp.x - panel.size.x)),
-		clampf(panel.position.y, 0.0, maxf(0.0, vp.y - panel.size.y)))
+		clampf(panel.position.x, area.position.x, area.position.x + maxf(0.0, area.size.x - panel.size.x)),
+		clampf(panel.position.y, area.position.y, area.position.y + maxf(0.0, area.size.y - panel.size.y)))
 
 
 func _float_font(manual: int, panel: PanelContainer) -> int:
@@ -12030,7 +13466,10 @@ func _layout_neophi_chrome() -> void:
 		_automap_panel.visible = (_online or _connecting or _explicit_map or _test_features) and _automap_enabled
 	if _toolbar_panel != null and not _toolbar_moved:
 		_toolbar_panel.reset_size()
-		_toolbar_panel.position = Vector2(area.position.x + area.size.x - _toolbar_panel.size.x - 8.0, area.position.y + 8.0)
+		if _toolbar_pos_cfg.x >= 0.0:
+			_toolbar_panel.position = Vector2(clampf(_toolbar_pos_cfg.x, area.position.x, area.position.x + area.size.x - _toolbar_panel.size.x), clampf(_toolbar_pos_cfg.y, area.position.y, area.position.y + area.size.y - _toolbar_panel.size.y))
+		else:
+			_toolbar_panel.position = Vector2(area.position.x + area.size.x - _toolbar_panel.size.x - 8.0, area.position.y + 8.0)
 		# If automap occupies right-top, toolbar sits below it only
 		# when it would overlap; user drag always wins afterwards.
 		if _automap_panel != null and _automap_panel.visible and Rect2(_toolbar_panel.position, _toolbar_panel.size).intersects(Rect2(_automap_panel.position, _automap_panel.size)):
@@ -12053,7 +13492,10 @@ func _layout_neophi_chrome() -> void:
 			_talk_button.position = _talk_pos_cfg
 		elif not _talk_moved:
 			_talk_button.position = Vector2(area.position.x + 10.0, area.position.y + area.size.y - d - 10.0)
+		_talk_button.position = Vector2(clampf(_talk_button.position.x, area.position.x, area.position.x + area.size.x - d), clampf(_talk_button.position.y, area.position.y, area.position.y + area.size.y - d))
 		_talk_button.modulate = Color(1, 1, 1, 1.0 if _online else 0.55)
+	if _compass_view != null:
+		_compass_view.move_to_front()
 	if _log_panel != null and _log_rect_cfg.size.x <= 0.0:
 		_place_log_chat()
 
@@ -12400,6 +13842,8 @@ func _build_neophi_menu_bar() -> void:
 		popup.add_theme_font_size_override("font_size", _menu_font_size)
 		_menu_popups.append(popup)
 		popup.about_to_popup.connect(_refresh_menu_checks)
+		popup.about_to_popup.connect(func() -> void: _menu_popup_open = true)
+		popup.popup_hide.connect(func() -> void: _menu_popup_open = false)
 		for item_v in menu[1]:
 			var item := String(item_v)
 			if item == "-":
@@ -15522,17 +16966,20 @@ func _build_chip_preview(sheet: String) -> Dictionary:
 	# 1 grass, 2 flower, 3 tree, 4 water, 5 plate, 6 rock,
 	# 7 brick wall, 8 metal wall, 9 bars, 10 glass, 11 door,
 	# 12 locked door, 13 window, 14 circle, 15 locked circle,
-	# 16 bridge, 17 stairs/gate mark, 18 signpost, 19/20 orb
-	# markers, 21 wall plaque, 22/23 circle variants, 24-30
-	# water variants, 31 unknown.  Indexing the category table
+	# 16 mist, 17 magic circle (gate), 18 signpost, 19 orb,
+	# 20 wall plaque, 21/22 circle variants, 23 sheet credit,
+	# 24-30 water variants, 31 unknown.  Indexing the category table
 	# by sheet number directly showed every chip as the wrong
 	# part (2026-12-23 live report: non-base sheets were not
 	# replacements of the original chips at all).
 	var sheet_cid := [0, 17, 18, 13, 15, 1, 14, 2, 3, 10, 5, 6, 7, 4,
-		19, 20, 28, 27, 32, 19, 0, 19, 20, 20, 15, 15, 15, 15, 15,
+		19, 20, 22, 32, 0, 19, 0, 19, 20, 0, 15, 15, 15, 15, 15,
 		15, 15, 25]
-	var cells: Array = sheet_cid.duplicate()
-	var sample := {"width": 16, "height": 2, "cells": cells,
+	var cells: Array = sheet_cid.slice(0, 16)
+	for blank in 32:
+		cells.append(0)
+	cells.append_array(sheet_cid.slice(16, 32))
+	var sample := {"width": 16, "height": 4, "cells": cells,
 		"mapset": String(cls.get("mapset", "RealTown")),
 		"style": String(cls.get("style", "town")),
 		"chip_sheet": sheet, "palette": _sample_palette(sheet)}
@@ -15562,15 +17009,51 @@ func _build_chip_preview(sheet: String) -> Dictionary:
 	# only chips reachable from a server byte; decorative and
 	# indistinguishable-in-game chips included, user 2026-12-23).
 	set_meta("chip_preview", true)
+	for i in 32:
+		_chip_id_grid[(i / 16) * 48 + (i % 16)] = 100 + i
 	# Decorative chips with no terrain category of their own.
-	_part_grid[18] = "magic_circle"
-	_part_grid[19] = "signpost"
-	_part_grid[20] = "orb_marker"
-	_part_grid[21] = "plaque"
-	for wi in range(24, 31):
-		_part_grid[wi] = "water_edge"
+	var sheet_low := sheet.to_lower()
+	_part_grid[50] = "signpost"
+	if sheet_low == "library":
+		_part_grid[50] = "book"
+	elif sheet_low in ["invadership01", "invadership02", "spaceship01",
+			"spaceship02", "spaceship03", "universe01", "universe02", "cyber"]:
+		_part_grid[50] = "sign_electronic"
+	elif sheet_low in ["default-r", "x'mas"]:
+		_part_grid[50] = "statue"
+	elif sheet_low == "town_v":
+		_part_grid[50] = "lamp_post"
+	_part_grid[51] = "orb_marker"
+	if sheet_low == "kb_ruin":
+		_part_grid[51] = "console"
+	elif sheet_low == "primordial":
+		_part_grid[51] = "crystal"
+	_part_grid[52] = "plaque"
+	if sheet_low == "library":
+		_part_grid[52] = "book"
+	elif sheet_low in ["cyber", "default-r", "x'mas"]:
+		_part_grid[52] = "statue" if sheet_low != "cyber" else "device"
+	elif sheet_low in ["kb_ruin", "primordial"]:
+		_part_grid[52] = "sign_electronic"
+	elif sheet_low == "shiro":
+		_part_grid[52] = "pillar"
+	# 21 open+orb / 22 closed+gem keep circle parts; 23 credit;
+	# 24 pool, 25 ornament water, 26 checker, 27 plain water,
+	# 28 shore edge, 29 pool, 30 ornament water, 31 black.
+	if sheet_low == "kb_ruin":
+		_part_grid[53] = "red_door"
+		_part_grid[54] = "bollard"
+	_part_grid[55] = "credit"
+	_part_grid[56] = "pool"
+	_part_grid[57] = "water_ornament"
+	_part_grid[58] = "checker_floor"
+	_part_grid[59] = "water"
+	_part_grid[60] = "water_edge"
+	_part_grid[61] = "pool"
+	_part_grid[62] = "water_ornament"
+	_part_grid[63] = "unknown_black"
 	var before_children := get_child_count()
-	for y in 2:
+	for y in 4:
 		for x in 16:
 			_build_cell(x, y, _chip_opts_grid[y * 16 + x])
 	var built: Array = []
@@ -15586,15 +17069,15 @@ func _build_chip_preview(sheet: String) -> Dictionary:
 	for i in labels.size():
 		labels[i] = ""
 	for byte_value in MapView.CHIP_BYTE_TO_INDEX:
+		if int(byte_value) in [0x20, 0x73]:
+			continue  # space / storehouse: no label character
 		for idx in MapView.CHIP_BYTE_TO_INDEX[byte_value]:
 			if int(idx) < labels.size():
 				labels[int(idx)] = (str(labels[int(idx)]) + " " + char(byte_value)).strip_edges()
 	for i in 32:
 		var x := i % 16
-		var y := i / 16
+		var y := (i / 16) * 3
 		var text := str(i)
-		if i == 18:
-			text += " ><"
 		if String(labels[i]) != "":
 			text += " " + String(labels[i])
 		holder.add_child(_preview_label(text,
@@ -15716,7 +17199,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.66")
+	check.call("version", VERSION == "0.1.70")
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -15797,8 +17280,8 @@ func _run_test_v012() -> void:
 	_tabs = saved_tabs
 	_active_tab = saved_active
 	_refresh_tab_bar()
-	check.call("stairs bytes", int(_BYTE_TO_CHIP_ID[0x3E]) == 27
-		and int(_BYTE_TO_CHIP_ID[0x3C]) == 31)
+	check.call("gate byte magic circle", int(_BYTE_TO_CHIP_ID[0x3E]) == 32
+		and int(_BYTE_TO_CHIP_ID[0x3C]) == 32)
 	check.call("kb parts", String(_object_entry("kb-set01", "B").get("part", "")) == "sign_inn"
 		and String(_object_entry("kb-set03", "F").get("part", "")) == "stairs_down_obj"
 		and String(_object_entry("kb-set04", "L").get("part", "")) == "flames"

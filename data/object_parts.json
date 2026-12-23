@@ -42,18 +42,16 @@
    "part": "lantern"
   },
   "elb_ob01:B": {
-   "part": "bed",
-   "color": "#e8e4da"
+   "part": "table_long"
   },
   "elb_ob01:R": {
-   "part": "crystal_table"
+   "part": "table_long"
   },
   "elb_ob01:F": {
-   "part": "cabinet"
+   "part": "table_long"
   },
   "elb_ob01:L": {
-   "part": "fireplace",
-   "color": "#8a8d92"
+   "part": "table_long"
   },
   "elb_ob02:B": {
    "part": "cabinet",
@@ -333,9 +331,146 @@
   },
   "bm_kaidan": {
    "part": "stairs_obj"
+  },
+  "LANU_Table1": {
+   "part": "table_round",
+   "color": "#8a6a44"
+  },
+  "LANU_Table2": {
+   "part": "table_long",
+   "color": "#7a5a38"
+  },
+  "LANU_Table3": {
+   "part": "table_long",
+   "color": "#9a7a50"
+  },
+  "LANU_Bench": {
+   "part": "stool",
+   "color": "#8a6a44"
+  },
+  "LANU_Piano": {
+   "part": "cabinet",
+   "color": "#2a2a30"
+  },
+  "LANU_CounterM1": {
+   "part": "counter"
+  },
+  "LANU_CounterM2": {
+   "part": "counter"
+  },
+  "LANU_CounterW1": {
+   "part": "counter"
+  },
+  "LANU_CounterW2": {
+   "part": "counter"
+  },
+  "LANU_ShelfT": {
+   "part": "bookshelf"
+  },
+  "LANU_BarrelM": {
+   "part": "barrel"
+  },
+  "LANU_Basket": {
+   "part": "basket"
+  },
+  "LANU_BasketB": {
+   "part": "basket"
+  },
+  "LANU_BasketBr": {
+   "part": "basket"
+  },
+  "LANU_BasketV": {
+   "part": "basket"
+  },
+  "LANU_Oakchair": {
+   "part": "chair"
+  },
+  "LANU_Zbox": {
+   "part": "chest"
+  },
+  "Rg_FlagBlue": {
+   "part": "flag"
+  },
+  "Rg_FlagGray": {
+   "part": "flag"
+  },
+  "Rg_FlagRed": {
+   "part": "flag"
+  },
+  "Rg_FlagWBlue": {
+   "part": "flag"
+  },
+  "Rg_FlagWGray": {
+   "part": "flag"
+  },
+  "Rg_FlagWRed": {
+   "part": "flag"
+  },
+  "Rg_LampWall": {
+   "part": "lantern"
+  },
+  "Rg_LampWall2": {
+   "part": "lantern"
+  },
+  "XmasTree1": {
+   "part": "flowers"
+  },
+  "XmasTree2": {
+   "part": "flowers"
+  },
+  "tree": {
+   "part": "flowers"
+  },
+  "tansu": {
+   "part": "cabinet"
+  },
+  "bm_hako": {
+   "part": "chest"
+  },
+  "bm_t_hako2": {
+   "part": "chest"
+  },
+  "hune01": {
+   "part": "ship"
+  },
+  "hune02": {
+   "part": "ship"
+  },
+  "hune04": {
+   "part": "ship"
+  },
+  "bm_n_hune": {
+   "part": "ship"
+  },
+  "ship": {
+   "part": "ship"
   }
  },
  "patterns": [
+  {
+   "match": "*well*",
+   "part": "well"
+  },
+  {
+   "match": "*ido*",
+   "part": "well"
+  },
+  {
+   "match": "*fountain*",
+   "part": "fountain"
+  },
+  {
+   "match": "*table*",
+   "part": "table_long"
+  },
+  {
+   "match": "*tsukue*",
+   "part": "table_long"
+  },
+  {
+   "match": "*desk*",
+   "part": "table_long"
+  },
   {
    "match": "*gate*",
    "part": "magic_circle",

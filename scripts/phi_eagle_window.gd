@@ -146,16 +146,19 @@ func _build() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color.BLACK
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.75, 0.82, 0.95)
-	env.ambient_light_energy = 0.44
+	env.ambient_light_color = Color(0.94, 0.93, 0.90)
+	env.ambient_light_energy = 0.96
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.tonemap_exposure = 0.96
+	env.tonemap_exposure = 1.12
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.0
+	env.adjustment_saturation = 0.93
 	env_node.environment = env
 	_viewport.add_child(env_node)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -38, 0)
-	sun.light_energy = 0.88
-	sun.light_color = Color(1.0, 0.96, 0.88)
+	sun.light_energy = 0.80
+	sun.light_color = Color(1.0, 0.98, 0.94)
 	# Compatibility では影有効ライトだけ明るくなるため、メイン
 	# 画面と同じく影有効＋不透明度0で明るさを揃える。
 	sun.shadow_enabled = true
@@ -163,9 +166,9 @@ func _build() -> void:
 	sun.shadow_caster_mask = 0
 	_viewport.add_child(sun)
 	var fill := DirectionalLight3D.new()
-	fill.rotation_degrees = Vector3(-38, 142, 0)
-	fill.light_energy = 0.30
-	fill.light_color = Color(0.82, 0.90, 1.0)
+	fill.rotation_degrees = Vector3(-18, 38, 0)
+	fill.light_energy = 0.85
+	fill.light_color = Color(0.96, 0.95, 0.93)
 	fill.shadow_enabled = false
 	_viewport.add_child(fill)
 	_camera = Camera3D.new()

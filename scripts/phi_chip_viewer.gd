@@ -172,14 +172,29 @@ func _build() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.10, 0.12, 0.20)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.75, 0.78, 0.85)
-	env.ambient_light_energy = 0.85
+	env.ambient_light_color = Color(0.94, 0.93, 0.90)
+	env.ambient_light_energy = 1.18
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	env.tonemap_exposure = 1.05
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.0
+	env.adjustment_saturation = 0.93
 	env_node.environment = env
 	_viewport.add_child(env_node)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-50, -35, 0)
-	sun.light_energy = 1.15
+	sun.light_energy = 0.82
+	sun.light_color = Color(1.0, 0.98, 0.94)
 	_viewport.add_child(sun)
+	# South fill, as on the main board: without it the faces
+	# the camera actually sees (south/east) got ambient only
+	# and read far darker than the chip while tops clipped.
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(-18, 38, 0)
+	fill.light_energy = 0.85
+	fill.light_color = Color(0.96, 0.95, 0.93)
+	fill.shadow_enabled = false
+	_viewport.add_child(fill)
 	var camera := Camera3D.new()
 	camera.fov = 46.0
 	_viewport.add_child(camera)
@@ -187,7 +202,7 @@ func _build() -> void:
 	# window is built hidden), leaving it staring horizontally
 	# over the board: the preview area was empty (2026-12-23 live
 	# report).  look_at_from_position works outside the tree.
-	camera.look_at_from_position(Vector3(0, 6.4, 7.9),
+	camera.look_at_from_position(Vector3(0, 8.6, 9.6),
 		Vector3(0, 0.2, 0), Vector3.UP)
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL

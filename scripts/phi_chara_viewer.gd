@@ -207,14 +207,29 @@ func _build() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.10, 0.12, 0.20)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.75, 0.78, 0.85)
-	env.ambient_light_energy = 0.85
+	env.ambient_light_color = Color(0.94, 0.93, 0.90)
+	env.ambient_light_energy = 1.18
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	env.tonemap_exposure = 1.05
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.0
+	env.adjustment_saturation = 0.93
 	env_node.environment = env
 	_viewport.add_child(env_node)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-50, -35, 0)
-	sun.light_energy = 1.15
+	sun.light_energy = 0.82
+	sun.light_color = Color(1.0, 0.98, 0.94)
 	_viewport.add_child(sun)
+	# South fill, as on the main board: without it the faces
+	# the camera actually sees (south/east) got ambient only
+	# and read far darker than the chip while tops clipped.
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(-18, 38, 0)
+	fill.light_energy = 0.85
+	fill.light_color = Color(0.96, 0.95, 0.93)
+	fill.shadow_enabled = false
+	_viewport.add_child(fill)
 	var camera := Camera3D.new()
 	camera.fov = 42.0
 	_viewport.add_child(camera)
