@@ -74,9 +74,21 @@ static func bubble_from_object_speech_line(text: String) -> Variant:
 		return null
 	if speaker == "DM":
 		return null
-	for bad in ["。", "、", "！", "？", "!", "?", "「", "」", "『", "』", ">", "＞"]:
+	for bad in ["。", "、", "！", "？", "!", "?", "「", "」", "『", "』", ">", "＞",
+			"[", "]", "(", ")", "（", "）"]:
 		if bad in speaker:
 			return null
+	# Board-list lines are not speech: reading a signboard sends
+	# "1) [ 5] Author (Sun Jul  6 20:13) DM > text" (and the
+	# search form " [ +3W,+3N] Author (date) text"), so the
+	# speech pattern above reads the whole prefix as the speaker
+	# and the sign text as the body (2026-12-26 live report,
+	# v0.1.98 guard missed it because the board is under the
+	# player's feet, not in the faced cell).  A real speaker
+	# name carries no brackets or date parentheses, and never
+	# ends in the DM marker.
+	if speaker.ends_with(" DM") or speaker.contains(") DM"):
+		return null
 	return [speaker, body]
 
 
@@ -121,7 +133,8 @@ static func bubble_from_dialogue_line(text: String) -> Variant:
 	# 台詞行とは見なさない。
 	if name != name.strip_edges():
 		return null
-	for bad in ["。", "、", "！", "？", "!", "?", "「", "」", "『", "』", ">", "＞"]:
+	for bad in ["。", "、", "！", "？", "!", "?", "「", "」", "『", "』", ">", "＞",
+			"[", "]", "(", ")", "（", "）"]:
 		if bad in name:
 			return null
 	var close := rest.rfind("」")

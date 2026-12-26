@@ -19,7 +19,18 @@ signal session_error(message: String)
 signal session_closed
 
 const CONNECT_TIMEOUT := 10.0
+# NeoPHI TRANSFER_TIMEOUT: confirm/reserve/trans may legitimately
+# take a while (character save/load between worlds); only the
+# TCP connect itself is bounded by CONNECT_TIMEOUT.
+const TRANSFER_TIMEOUT := 300.0
 const KEEPALIVE_AFTER := 120.0
+# NeoPHI MAX_LINES_PER_POLL shape: a login/transfer flood (old
+# 7-cell DMs especially) must not be processed in one frame, or
+# the main thread stalls and macOS shows the beachball
+# (2026-12-25 live report).  Leftover lines stay buffered and
+# are processed on the next poll, in order.
+const MAX_LINES_PER_POLL := 120
+const POLL_BUDGET_MSEC := 8
 
 var host := ""
 var port := 0
@@ -41,6 +52,7 @@ var _logout_deadline := 0.0
 # Parser state for the map frame being assembled.
 var _cells: Array = []
 var _chars: Array = []
+var _name_magnify: Dictionary = {}  # #ex-obj S: display name -> {w,h,z}
 var _map_w := 0
 var _map_h := 0
 var _map_dir := 0
@@ -119,6 +131,7 @@ func connect_to(p_host: String, p_port: int, p_char_id: String) -> void:
 	_in = PackedByteArray()
 	_cells = []
 	_chars = []
+	_name_magnify.clear()
 	_in_list = false
 	_in_more = false
 	_logged_in = false
@@ -165,7 +178,7 @@ func _close_now() -> void:
 	session_closed.emit()
 
 
-func poll() -> void:
+func poll(budget_msec: int = POLL_BUDGET_MSEC, max_lines: int = MAX_LINES_PER_POLL) -> void:
 	if _state == "idle" or _state == "closed":
 		return
 	_tcp.poll()
@@ -187,7 +200,7 @@ func poll() -> void:
 			session_closed.emit()
 		return
 	if status != StreamPeerTCP.STATUS_CONNECTED:
-		_drain()
+		_drain(budget_msec, max_lines)
 		_state = "closed"
 		if not _logout_pending:
 			session_error.emit("切断されました")
@@ -197,7 +210,7 @@ func poll() -> void:
 	if _transfer_stage == "trans":
 		_poll_transfer()
 	else:
-		_drain()
+		_drain(budget_msec, max_lines)
 		if _transfer_stage != "":
 			_poll_transfer()
 	if _logout_pending and Time.get_ticks_msec() / 1000.0 > _logout_deadline:
@@ -233,7 +246,7 @@ func _try_flush() -> void:
 		_out = _out.slice(sent)
 
 
-func _drain() -> void:
+func _drain(budget_msec: int = POLL_BUDGET_MSEC, max_lines: int = MAX_LINES_PER_POLL) -> void:
 	if _tcp.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 		return
 	var guard := 0
@@ -248,16 +261,32 @@ func _drain() -> void:
 		_last_recv_msec = Time.get_ticks_msec()
 		_keepalive_sent = false
 		_in.append_array(chunk)
-	# Split into lines on \n (strip a trailing \r).
-	while true:
-		var nl := _in.find(10)
+	# Split into lines on \n (strip a trailing \r).  Walk an
+	# offset and slice the remainder once: slicing _in per line
+	# made a flood O(n^2).  Stop at the per-poll budget and keep
+	# the rest for the next frame.
+	var offset := 0
+	var processed := 0
+	var deadline := Time.get_ticks_msec() + budget_msec
+	while processed < max_lines:
+		var nl := _in.find(10, offset)
 		if nl < 0:
 			break
-		var line := _in.slice(0, nl)
-		_in = _in.slice(nl + 1)
+		var line := _in.slice(offset, nl)
+		offset = nl + 1
 		if not line.is_empty() and line[line.size() - 1] == 13:
 			line = line.slice(0, line.size() - 1)
-		_process_line(line)
+		var heavy := _process_line(line)
+		processed += 1
+		# A finished map board is the expensive line: stop the
+		# poll there so its rebuild frame does not also chew
+		# through the rest of the flood (gate freeze, 2026-12-25).
+		if heavy:
+			break
+		if processed % 4 == 0 and Time.get_ticks_msec() >= deadline:
+			break
+	if offset > 0:
+		_in = _in.slice(offset)
 
 
 # ------------------------------------------------------------- parsing
@@ -266,78 +295,80 @@ func _emit(event: Dictionary) -> void:
 	event_received.emit(event)
 
 
-func _process_line(raw: PackedByteArray) -> void:
+# Returns true for a heavy line (finished map board) so the
+# drain can stop and leave the rest for the next frame.
+func _process_line(raw: PackedByteArray) -> bool:
 	if raw.is_empty():
-		return
+		return false
 	if _in_more:
 		if _starts(raw, "#end-more"):
 			_in_more = false
 			_emit({"type": "mode", "more": false})
 		else:
 			_emit({"type": "message", "text": Cp932.decode(raw)})
-		return
+		return false
 	var is_command := raw[0] == 0x23 and raw.size() > 1 \
 		and raw[1] != 0x23 and raw[1] != 0x20
 	if _starts(raw, "#v6 "):
 		_feed_v6(raw)
-		return
+		return false
 	if is_command:
 		# Terrain rows are binary; never decode them as text.
 		if _starts(raw, "#m57 M"):
 			_parse_mx_m(raw, 7, 7, 98, 18, 7)
-			return
+			return false
 		if _starts(raw, "#m81 M"):
 			_parse_mx_m(raw, 9, 9, 162, 18, 7)
-			return
+			return false
 		if _starts(raw, "#m121 M"):
 			_parse_mx_m(raw, 11, 11, 242, 19, 8)
-			return
+			return false
 		if _starts(raw, "#m315 M"):
 			_parse_mx_m(raw, 21, 15, 630, 19, 8)
-			return
+			return false
 		if _starts(raw, "#m57 H"):
 			_parse_mx_h(raw, 7, 7, 7)
-			return
+			return false
 		if _starts(raw, "#m121 H"):
 			_parse_mx_h(raw, 11, 11, 8)
-			return
+			return false
 		if _starts(raw, "#m315 H"):
 			_parse_mx_h(raw, 21, 15, 8)
-			return
+			return false
 		if _starts(raw, "#m57 E"):
 			_parse_mx_e(raw, 7, 7, 7)
-			return
+			return false
 		if _starts(raw, "#m121 E"):
 			_parse_mx_e(raw, 11, 11, 8)
-			return
+			return false
 		if _starts(raw, "#m315 E"):
 			_parse_mx_e(raw, 21, 15, 8)
-			return
+			return false
 		if _starts(raw, "#map M"):
 			_parse_map_m(raw)
-			return
+			return false
 		if _starts(raw, "#map C"):
 			_parse_map_c(raw)
-			return
+			return false
 		if _starts(raw, "#m57 O ") or _starts(raw, "#m81 O "):
 			_parse_m57_o(raw)
-			return
+			return false
 		if _starts(raw, "#m121 O ") or _starts(raw, "#m315 O "):
 			_parse_m121_o(raw)
-			return
+			return false
 		if _starts(raw, "#ex-eagleeye M "):
 			_parse_eagle_row(raw)
-			return
-		_dispatch(Cp932.decode(raw))
-		return
+			return false
+		return _dispatch(Cp932.decode(raw))
 	if _in_list:
 		if _list_lines.size() < 2000:
 			_list_lines.append(Cp932.decode(raw))
-		return
+		return false
 	_emit({"type": "message", "text": Cp932.decode(raw)})
+	return false
 
 
-func _dispatch(text: String) -> void:
+func _dispatch(text: String) -> bool:
 	if text.begins_with("#name "):
 		_logged_in = true
 		_emit({"type": "notice", "name": text.substr(6)})
@@ -364,6 +395,7 @@ func _dispatch(text: String) -> void:
 	elif text == "#m57 ." or text == "#m81 ." or text == "#m121 ." \
 			or text == "#m315 ." or text == "#map .":
 		_finish_map()
+		return true
 	elif text.begins_with("#m315 C ") or text.begins_with("#m121 C "):
 		var parts := text.split(" ", false)
 		if parts.size() >= 7:
@@ -430,6 +462,8 @@ func _dispatch(text: String) -> void:
 		_emit({"type": "eagleEye", "w": _eagle_w, "h": _eagle_h,
 			"self": {"x": _eagle_pos.x, "y": _eagle_pos.y},
 			"cells": _eagle_cells.duplicate()})
+	elif text.begins_with("#ex-obj S "):
+		_parse_ex_obj(text)
 	elif text.begins_with("#ex-pet "):
 		var pet := _parse_pet(text)
 		if not pet.is_empty():
@@ -461,6 +495,7 @@ func _dispatch(text: String) -> void:
 			"args": "" if sp < 0 else rest.substr(sp + 1),
 			"text": text})
 	# Everything else (unknown #ex-*) is ignored for now.
+	return false
 
 
 
@@ -507,7 +542,7 @@ func _begin_transfer(server: String) -> void:
 			_transfer_port = int(parts[1])
 	if _transfer_host.to_lower() != host.to_lower():
 		_transfer_stage = "confirm"
-		_transfer_deadline = Time.get_ticks_msec() / 1000.0 + CONNECT_TIMEOUT
+		_transfer_deadline = Time.get_ticks_msec() / 1000.0 + TRANSFER_TIMEOUT
 		_emit({"type": "transferConfirm", "host": _transfer_host,
 			"port": _transfer_port})
 		return
@@ -589,15 +624,18 @@ func _dst_read_lines() -> Array:
 		if chunk.is_empty():
 			break
 		_dst_in.append_array(chunk)
+	var offset := 0
 	while true:
-		var nl := _dst_in.find(10)
+		var nl := _dst_in.find(10, offset)
 		if nl < 0:
 			break
-		var line := _dst_in.slice(0, nl)
-		_dst_in = _dst_in.slice(nl + 1)
+		var line := _dst_in.slice(offset, nl)
+		offset = nl + 1
 		if not line.is_empty() and line[line.size() - 1] == 13:
 			line = line.slice(0, line.size() - 1)
 		out.append(line)
+	if offset > 0:
+		_dst_in = _dst_in.slice(offset)
 	return out
 
 
@@ -623,6 +661,15 @@ func _complete_transfer() -> void:
 	_transfer_stage = ""
 	_cells = []
 	_chars = []
+	# Do NOT clear _name_magnify on transfer: the server
+	# sends phi.bb (the #ex-obj S lines) at login only;
+	# the transfer arrival batch sends phi.inf alone, so
+	# clearing here lost every giant setting after a world
+	# move (2026-12-26 live report: the spirit statue was
+	# enlarged on connect but not after arriving by gate).
+	# NeoPHI/Philly keep the table across transfers the
+	# same way; a fresh connect still clears it above,
+	# where phi.bb is resent.
 	_in_list = false
 	_in_more = false
 	_abs_pos = null
@@ -649,7 +696,8 @@ func _poll_transfer() -> void:
 				_dst_out.append(10)
 				_dst_flush()
 				_transfer_stage = "reserve"
-				_transfer_deadline = now + CONNECT_TIMEOUT
+				_transfer_deadline = now + TRANSFER_TIMEOUT
+				_emit({"type": "message", "text": "転送先の予約待ち..."})
 			elif st == StreamPeerTCP.STATUS_ERROR or now > _transfer_deadline:
 				_fail_stay("転送先の世界が見つかりません", "#no-srv")
 		"reserve":
@@ -668,7 +716,7 @@ func _poll_transfer() -> void:
 					_send_queue.append("#trans %s %d" % [
 						_transfer_host, _transfer_port])
 					_transfer_stage = "trans"
-					_transfer_deadline = now + CONNECT_TIMEOUT
+					_transfer_deadline = now + TRANSFER_TIMEOUT
 					return
 				if text == "#rsv-no" or text == "#x":
 					_fail_stay("転送準備失敗", "#no-srv")
@@ -688,22 +736,27 @@ func _poll_transfer() -> void:
 					break
 				_last_recv_msec = Time.get_ticks_msec()
 				_in.append_array(chunk)
+			var offset := 0
 			while true:
-				var nl := _in.find(10)
+				var nl := _in.find(10, offset)
 				if nl < 0:
 					break
-				var line := _in.slice(0, nl)
-				_in = _in.slice(nl + 1)
+				var line := _in.slice(offset, nl)
+				offset = nl + 1
 				if not line.is_empty() and line[line.size() - 1] == 13:
 					line = line.slice(0, line.size() - 1)
 				var text := Cp932.decode(line)
 				if text == "#trs-ok":
+					_in = _in.slice(offset)
 					_complete_transfer()
 					return
 				if text == "#trs-no":
+					_in = _in.slice(offset)
 					_fail_trans()
 					return
 				_skipped_lines.append(line)
+			if offset > 0:
+				_in = _in.slice(offset)
 
 
 func _parse_disp_magic(text: String) -> Dictionary:
@@ -838,7 +891,30 @@ func _parse_map_m(raw: PackedByteArray) -> void:
 		_cells.append(cell)
 
 
+func _parse_ex_obj(text: String) -> void:
+	# Philly giant setting: "#ex-obj S <w> <h> <z> <display name>".
+	# w/h are the drawn size in sprite pixels (NeoPHI
+	# phi_parser._parse_ex_obj, same shape); z lifts the
+	# picture.  The key is the exact display name, not the
+	# graphic name.  Sent by the server (phi.bb) at login.
+	var parts := text.split(" ", false, 5)
+	if parts.size() != 6:
+		return
+	if not (parts[2].is_valid_int() and parts[3].is_valid_int()
+			and parts[4].is_valid_int()):
+		return
+	var obj_name := parts[5].strip_edges()
+	if obj_name.is_empty():
+		return
+	_name_magnify[obj_name] = {"w": int(parts[2]),
+		"h": int(parts[3]), "z": int(parts[4])}
+
+
 func _note_char(chara: Dictionary) -> void:
+	var magnify: Variant = _name_magnify.get(
+		String(chara.get("name", "")).strip_edges())
+	if magnify != null:
+		chara["magnify"] = magnify
 	if _chara_clear_pending:
 		_chars = []
 		_chara_clear_pending = false
@@ -859,6 +935,10 @@ func _parse_map_c(raw: PackedByteArray) -> void:
 		"name": Cp932.decode(raw.slice(15, 46)).strip_edges(false, true),
 		"gra": Cp932.decode(raw.slice(50, 65)).strip_edges(false, true),
 		"gigant": PackedByteArray([raw[66]]).get_string_from_ascii(),
+		# [68..69] type code, same tail as #m57 O.  It was not
+		# read here, so a legacy #map C actor always looked
+		# like code 0 (2026-12-26 WM guest report).
+		"default": _hex(raw.slice(68, 70)) if raw.size() >= 70 else 0,
 		"layer": 12,
 	})
 
@@ -1069,7 +1149,7 @@ func _parse_v6_o(raw: PackedByteArray) -> void:
 			return
 	if _v6_chars.size() >= 256:
 		return
-	_v6_chars.append({
+	var v6_chara := {
 		"id": _hex(raw.slice(7, 11)),
 		"x": (raw[12] - 0x30) * 10 + raw[13] - 0x30,
 		"y": (raw[15] - 0x30) * 10 + raw[16] - 0x30,
@@ -1081,7 +1161,12 @@ func _parse_v6_o(raw: PackedByteArray) -> void:
 		"default": _hex(raw.slice(73, 75)),
 		"status": _hex(raw.slice(52, 54)),
 		"cn": 0,
-	})
+	}
+	var v6_magnify: Variant = _name_magnify.get(
+		String(v6_chara.get("name", "")).strip_edges())
+	if v6_magnify != null:
+		v6_chara["magnify"] = v6_magnify
+	_v6_chars.append(v6_chara)
 
 
 func _finish_v6_map() -> void:

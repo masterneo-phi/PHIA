@@ -11,6 +11,7 @@ const PhiCombatFx := preload("res://scripts/combat_fx.gd")
 ## Sample screen lives in data/sample_town.json.
 
 const WALL_H := 1.32
+const WATER_Y := -0.20  # water surface height (was -0.12; lowered 2026-12-25 user proposal)
 # Per-chip replacements viewed cell by cell across all 81 local
 # sheets (contact sheet per chip index, 2026-12-23 user order:
 # compare every cell, not the overall colour/mood; a plate may
@@ -209,7 +210,8 @@ var _focus := Vector3(0.0, 0.4, 0.0)
 var _graphics_dir := ""
 var _graphics_cli := false
 var _voxel_cache: Dictionary = {}
-var _walk_actors: Array = []      # {frames: [MeshInstance3D, MeshInstance3D], phase: float}
+var _walk_actors: Array = []      # {frames: [Node3D, Node3D], phase: float}
+var _view_actors: Array = []      # front/side view-blend entries (all voxel actors)
 var _zzz_frames: Array = []        # sleeping Zzz: [frame0, frame1] node pairs
 var _items_tex_cache: Texture2D = null
 var _items_tex_tried := false
@@ -219,6 +221,8 @@ var _buildings: Array = []        # inferred buildings (see _detect_buildings)
 var _cell_building: Array = []    # building index per cell, -1 = none
 var _roof_config: Dictionary = {}
 var _roof_mode := "eaves"         # eaves (default) | auto | cutaway | always
+var _void_style := "hatchtrans"  # out-of-view: hatchtrans (default) | black | trans | hatch
+var _void_cli := false
 var _exterior_cells: Dictionary = {}
 var _player_cell := Vector2i(-1, -1)
 var _player_root: Node3D
@@ -289,6 +293,21 @@ var _sun: DirectionalLight3D
 var _fill: DirectionalLight3D
 var _ui_layer: CanvasLayer
 var _fx_overlay: Control
+var _map_mask: ColorRect
+# The navy mask outside the board outline is HARD (user
+# correction 2026-12-24: no fade on the outer mask, it stays
+# as it was).  What fades is the black of out-of-view cells
+# INSIDE the map: a cell turning '?' (0x3F) crossfades from
+# its previous geometry to the black slab, and a '?' cell
+# becoming visible crossfades back, over about 0.20 s with
+# smoothstep (user estimate 2026-12-24), so the black does
+# not pop in and out while walking.  Keyed by absolute cell
+# coordinate: {black 0..1, target 0/1, other holder,
+# other_built_origin}.  The current holder lives in
+# _cell_holders; "other" is the outgoing holder kept alive
+# only for the crossfade.
+const VIS_FADE_SEC := 0.20
+var _vis_fades: Dictionary = {}
 var _buff_auras: Array = []
 var _fx_cell_cache: Dictionary = {}
 var _log_label: RichTextLabel
@@ -326,6 +345,11 @@ var _test_pace_ms := 60
 var _origin := Vector2i.ZERO     # absolute coords of board cell (0,0)
 var _cell_holders: Dictionary = {}  # abs key -> {holder, sig, wall, water, built_origin}
 var _obj_holders: Dictionary = {}
+var _obj_accent := Color(0.85, 0.70, 0.30)  # BMP accent of current object
+var _obj_dark := Color(0.35, 0.26, 0.18)  # BMP dark tone of current object
+var _obj_light := Color(0.92, 0.90, 0.85)  # BMP light tone of current object
+var _obj_pal_cache: Dictionary = {}
+var _last_origin_delta := Vector2i.ZERO  # origin shift of latest rebuild
 var _roof_nodes: Array = []
 var _edge_nodes: Array = []
 var _slab_nodes: Array = []
@@ -345,17 +369,28 @@ var _test_fast_sent := 0
 var _pending_step_msec := 0
 var _latency_list: Array = []
 var _graphic_cache: Dictionary = {}
+var _graphic_index: Dictionary = {}  # lower bmp name -> [[dir_idx, path], ...]
+var _pending_map: Dictionary = {}  # latest map event, applied once per frame
+var _reapply_pending := false
+var _tab_save_dirty := false
+var _tab_save_msec := 0
+var _log_pending_bbcode := ""
+var _log_pending_was_bottom := true
 var _candidates_cache: Array = []
 var _mesh_cache: Dictionary = {}
 var _roof_sig := ""
 var _roof_built_origin := Vector2i.ZERO
+var _roof_built_dims := Vector2i.ZERO
 var _roof_color_cache: Dictionary = {}  # abs wall key -> palette index
 var _edge_sig := ""
 var _edge_built_origin := Vector2i.ZERO
+var _edge_built_dims := Vector2i.ZERO
 var _roof_panels_cache: Array = []
 var _overlay_nodes: Array = []
 var _overlay_sig := ""
+var _board_cells: Dictionary = {}  # abs "x,y" -> true (signboard overlay)
 var _overlay_built_origin := Vector2i.ZERO
+var _overlay_built_dims := Vector2i.ZERO
 var _sample_overlays: Array = []
 var _no_ui := false
 var _show_menu := false
@@ -409,6 +444,14 @@ var _se_enabled := true
 var _automap_enabled := true
 var _smooth_scroll := true
 var _scroll_duration := 0.17
+var _scroll_interval_ema := 0.0
+# Self character visual position: glides with the board scroll
+# (NeoPHI form: the character stays centred while the map
+# slides).  Snapping it to the authoritative cell each frame
+# made it teleport one cell against the terrain, then slide
+# back as the camera caught up (2026-12-24 live report).
+var _player_visual_pos := Vector3.ZERO
+var _player_visual_valid := false
 var _last_board_msec := 0
 var _map_align := 0
 var _log_image_enabled := true
@@ -440,6 +483,7 @@ var _se_next := 0
 var _bgm_area := ""
 var _bgm_override := ""
 var _bgm_current := ""
+var _bgm_missing := ""  # last track name not found; do not rescan/relog
 var _fx_img_asm := {}
 var _fx_img_wait := {}
 var _register_state := {}
@@ -488,13 +532,19 @@ var _graphic_guidance_shown := false
 # v0.1.2 NeoPHI-complete bundle
 var _test_v012 := false
 var _bench_board := ""
+var _stress_7 := 0
 var _show_connect := false
 var _show_register := false
 var _show_paths := false
 var _show_chip := false
 var _chip_batch_dir := ""
+var _audit_graphics_path := ""
 var _show_chara := false
 var _chara_sample_path := ""
+var _front_sample := false
+var _front_pitch := 10.0
+var _front_movie_dir := ""
+var _front_holder: Node3D = null
 var _show_sizes := false
 var _log_panel: PanelContainer
 var _chat_panel: PanelContainer
@@ -559,6 +609,7 @@ var _held_last_send := 0
 var _held_repeat_started := false
 var _held_seq_sent := false
 var _held_gate := false
+var _held_map_since_send := false
 var _held_last_dir := ""
 var _move_repeat_ms := 60
 var _mouse_move_queue: Array = []
@@ -592,6 +643,7 @@ var _detect_list_window: PhiAppraisalWindow
 var _analyze_list_window: PhiAppraisalWindow
 var _bubbles: Dictionary = {}
 var _bubble_faced_anchor: Node3D = null
+var _in_more := false  # #more..#end-more (board search / documents): never speech
 var _name_plates: Array = []
 var _search_hint_name := true  # NeoPHI [Map] SearchHintName
 var _hover_hint: PanelContainer
@@ -701,6 +753,11 @@ func _ready() -> void:
 				_roof_mode = "eaves"
 			if not (_roof_mode in ["eaves", "auto", "cutaway", "always"]):
 				_roof_mode = "eaves"
+		elif arg.begins_with("--void-style="):
+			_void_style = arg.trim_prefix("--void-style=")
+			_void_cli = true
+			if not (_void_style in ["black", "trans", "hatch", "hatchtrans"]):
+				_void_style = "hatchtrans"
 		elif arg.begins_with("--player="):
 			var pp := arg.trim_prefix("--player=").split(",")
 			if pp.size() == 2:
@@ -751,6 +808,9 @@ func _ready() -> void:
 			_test_v012 = true
 		elif arg.begins_with("--bench-board="):
 			_bench_board = arg.trim_prefix("--bench-board=")
+		elif arg.begins_with("--stress-7"):
+			_stress_7 = int(arg.trim_prefix("--stress-7=")) \
+				if arg.contains("=") else 240
 		elif arg == "--show-connect":
 			_show_connect = true
 		elif arg == "--show-register":
@@ -759,6 +819,8 @@ func _ready() -> void:
 			_show_paths = true
 		elif arg == "--show-chip":
 			_show_chip = true
+		elif arg.begins_with("--audit-graphics="):
+			_audit_graphics_path = arg.trim_prefix("--audit-graphics=")
 		elif arg.begins_with("--chip-batch="):
 			_chip_batch_dir = arg.trim_prefix("--chip-batch=")
 			_show_chip = true
@@ -769,6 +831,15 @@ func _ready() -> void:
 			_show_chara = true
 		elif arg.begins_with("--chara-sample="):
 			_chara_sample_path = arg.trim_prefix("--chara-sample=")
+		elif arg.begins_with("--front-movie="):
+			_front_movie_dir = arg.trim_prefix("--front-movie=")
+			_chara_sample_path = _front_movie_dir.path_join("frame_000.png")
+			_front_sample = true
+		elif arg.begins_with("--front-pitch="):
+			_front_pitch = float(arg.trim_prefix("--front-pitch="))
+		elif arg.begins_with("--front-sample="):
+			_chara_sample_path = arg.trim_prefix("--front-sample=")
+			_front_sample = true
 		elif arg == "--show-sizes":
 			_show_sizes = true
 		elif arg == "--show-eagle":
@@ -858,8 +929,37 @@ func _ready() -> void:
 		_on_connect_pressed()
 		if _test_tabs:
 			_run_test_tabs()
-	if _chara_sample_path != "":
-		_build_chara_sample()
+	if _audit_graphics_path != "":
+		_run_audit_graphics(_audit_graphics_path)
+		get_tree().quit()
+	elif _chara_sample_path != "":
+		if _front_sample:
+			_build_front_sample()
+		else:
+			_build_chara_sample()
+		if _front_movie_dir != "" and _front_holder != null:
+			DirAccess.make_dir_recursive_absolute(_front_movie_dir)
+			for fi in 36:
+				_front_holder.rotation_degrees.y = float(fi) * 10.0
+				# Settle the view crossfade at this angle.
+				for vent_v in _view_actors:
+					_apply_view_blend(vent_v, 1.0)
+				var walk_on := (fi / 3) % 2 == 0
+				for went_v in _walk_actors:
+					var wframes: Array = (went_v as Dictionary).get("frames", [])
+					if wframes.size() >= 2:
+						(wframes[0] as Node3D).visible = walk_on
+						(wframes[1] as Node3D).visible = not walk_on
+						(wframes[1] as Node3D).position.y = 0.0 if walk_on else 0.045
+						(wframes[1] as Node3D).rotation_degrees.x = 0.0 if walk_on else -3.0
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				var fimg := get_viewport().get_texture().get_image()
+				fimg.save_png(_front_movie_dir.path_join("frame_%03d.png" % fi))
+			print("PHIA front movie frames saved: ", _front_movie_dir)
+			get_tree().quit()
+			return
 		await get_tree().process_frame
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
@@ -919,6 +1019,17 @@ func _process(delta: float) -> void:
 	elif _log_scroll and _time < _stick_log_bottom_until:
 		_pin_log_bottom()
 	_time += delta
+	_flush_log_buffer()
+	if not _pending_map.is_empty():
+		var pending := _pending_map
+		_pending_map = {}
+		_reapply_pending = false
+		_apply_map(pending)
+	elif _reapply_pending:
+		_reapply_pending = false
+		_do_reapply_last_map()
+	if _tab_save_dirty and Time.get_ticks_msec() - _tab_save_msec >= 250:
+		_save_active_tab()
 	# Mouse-click movement steps are queued one at a time at
 	# the move-repeat interval; sending every step in the
 	# click frame teleported the character (2026-12-23 report).
@@ -972,7 +1083,13 @@ func _process(delta: float) -> void:
 	for tab_v in _tabs:
 		var tab_net: PhiNet = (tab_v as Dictionary)["net"]
 		if tab_net != null:
-			tab_net.poll()
+			# Background tabs get a small slice: each tab used to
+			# spend its own 8ms/120-line budget in the same frame,
+			# so a gate flood plus other tabs stacked up.
+			if tab_net == _net:
+				tab_net.poll()
+			else:
+				tab_net.poll(2, 30)
 	if _tabs.is_empty() and _net != null:
 		_net.poll()
 	if _online:
@@ -991,11 +1108,17 @@ func _process(delta: float) -> void:
 	if _online:
 		_update_pets(delta)
 		_update_fx(delta)
+	# One glide clock for board, actors and self: mismatched
+	# speeds read as judder against the terrain.  The delta is
+	# clamped so a single heavy rebuild frame cannot jump the
+	# scroll several cells at once; any remainder is completed
+	# when the next board arrives (lag never accumulates).
+	var scroll_delta := minf(delta, 0.034)
 	for key in (_actor_nodes if _online else {}):
 		var entry: Dictionary = _actor_nodes[key]
 		var root := entry["root"] as Node3D
 		if is_instance_valid(root):
-			root.position = entry["pos"] if not _smooth_scroll else root.position.move_toward(entry["pos"], delta / maxf(_scroll_duration * 0.5, 0.05))
+			root.position = entry["pos"] if not _smooth_scroll else root.position.move_toward(entry["pos"], scroll_delta / _scroll_duration)
 	_drive_map_zoom_growth()
 	var win_size := get_window().size
 	if win_size != _last_window_size:
@@ -1021,13 +1144,28 @@ func _process(delta: float) -> void:
 	_update_auto_camera(delta)
 	_yaw = lerpf(_yaw, _yaw_target, minf(1.0, delta * 7.0))
 	_dist = lerpf(_dist, _dist_target, minf(1.0, delta * 7.0))
-	_focus = _focus_target if not _smooth_scroll else _focus.move_toward(_focus_target, delta / _scroll_duration)
+	_focus = _focus_target if not _smooth_scroll else _focus.move_toward(_focus_target, scroll_delta / _scroll_duration)
 	if _player_root != null and is_instance_valid(_player_root):
-		# Self character never lags behind the board scroll:
-		# snap to the authoritative cell (NeoPHI keeps the
-		# character centred while the map moves).
-		_player_root.position = _player_pos
+		# Self character glides WITH the board: its visual
+		# target carries the same scroll lag as the camera
+		# focus, so on screen it stays centred while the
+		# terrain slides (NeoPHI smooth-scroll form).  The
+		# old snap to the authoritative cell teleported it
+		# one cell against the terrain every step, worst on
+		# 7-cell boards where cells are largest on screen
+		# (2026-12-24 live report: instant adjacent-cell move,
+		# motion-sick judder, smooth scroll seemingly gone).
+		if not _smooth_scroll or not _player_visual_valid:
+			_player_visual_pos = _player_pos
+			_player_visual_valid = true
+		else:
+			var visual_target := _player_pos + (_focus - _focus_target)
+			_player_visual_pos = _player_visual_pos.move_toward(
+				visual_target, scroll_delta / _scroll_duration)
+		_player_root.position = _player_visual_pos
 	_update_camera()
+	_update_map_mask(delta)
+	_update_vis_fades(delta)
 	_roof_tick_accum += delta
 	if _roof_tick_accum >= 0.1:
 		_update_roofs(_roof_tick_accum)
@@ -1043,6 +1181,7 @@ func _process(delta: float) -> void:
 		# water cells stay level with each other (no cell seams).
 		n.position.y = float(n.get_meta("base_y")) \
 			+ sin(_time * 1.6 + (n.position.x + n.position.z) * 0.8) * 0.008
+	_update_view_blends(delta)
 	# Walk animation: toggle the two sprite frames.
 	for i in range((_walk_actors.size() if _online else 0) - 1, -1, -1):
 		var entry: Dictionary = _walk_actors[i]
@@ -1144,8 +1283,11 @@ func _build_environment(style: String = "") -> void:
 	# back so sampled colours do not read denser than the BMP.
 	env.adjustment_enabled = true
 	env.adjustment_brightness = 1.0
-	env.adjustment_contrast = 1.0
-	env.adjustment_saturation = 0.93
+	# v0.1.87 texture pass: a whisper more contrast/saturation
+	# so the richer surface detail reads photoreal instead of
+	# washed; chip hues themselves are untouched.
+	env.adjustment_contrast = 1.045
+	env.adjustment_saturation = 0.96
 	# Subtle bloom so emissive things (magic circle, lava,
 	# lamps, orbs) glow photorealistically instead of reading
 	# as flat bright paint.  Threshold keeps ordinary chip
@@ -1182,7 +1324,7 @@ func _build_environment(style: String = "") -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52.0, -38.0, 0.0)
 	sun.light_energy = 0.80
-	sun.shadow_blur = 1.6
+	sun.shadow_blur = 2.3
 	sun.light_color = Color(1.0, 0.98, 0.94)
 	# Always keep shadow_enabled=true (see _apply_shadow): in the
 	# Compatibility renderer a shadow-enabled light is drawn
@@ -1243,9 +1385,238 @@ func _update_camera() -> void:
 		_camera.look_at(center, Vector3.UP)
 
 
+func _build_map_mask() -> void:
+	# Black map-area mask (2026-12-24 user instruction): like
+	# NeoPHI's fixed map rectangle, everything outside the
+	# board outline is masked black, for 7x7 / 11x11 / 21x15
+	# alike.  Without it the board's outer shape itself
+	# shakes up/down/left/right while scrolling (glide lag,
+	# dead-zone offset, edge cells popping in and out, tall
+	# objects protruding past the slab), which read as the
+	# whole screen juddering even after the scroll glide was
+	# fixed.  The mask quad is the board rectangle projected
+	# from the REST camera (board centre, current yaw/pitch/
+	# distance), recomputed every frame, so rotating or
+	# tilting the 3D camera reshapes the mask with the board
+	# (trapezoid, diamond, near-rectangle at zenith) while
+	# scroll lag never moves it.  A fragment shader tests
+	# point-in-convex-quad, so any angle works.
+	_map_mask = ColorRect.new()
+	_map_mask.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_map_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_map_mask.color = Color.BLACK
+	var sh := Shader.new()
+	sh.code = """
+shader_type canvas_item;
+uniform vec2 q0 = vec2(0.0);
+uniform vec2 q1 = vec2(1.0, 0.0);
+uniform vec2 q2 = vec2(1.0);
+uniform vec2 q3 = vec2(0.0, 1.0);
+uniform float aspect = 1.0;
+uniform sampler2D wallpaper : source_color, filter_linear_mipmap;
+float edge_dist(vec2 a, vec2 b, vec2 p) {
+	vec2 e = (b - a) * vec2(aspect, 1.0);
+	vec2 d = (p - a) * vec2(aspect, 1.0);
+	return (e.x * d.y - e.y * d.x) / max(length(e), 0.0001);
+}
+float quad_dist(vec2 a, vec2 b, vec2 c, vec2 d, vec2 p) {
+	float d0 = edge_dist(a, b, p);
+	float d1 = edge_dist(b, c, p);
+	float d2 = edge_dist(c, d, p);
+	float d3 = edge_dist(d, a, p);
+	float inside = min(min(d0, d1), min(d2, d3));
+	float inside_rev = min(min(-d0, -d1), min(-d2, -d3));
+	return max(inside, inside_rev);
+}
+void fragment() {
+	vec2 p = UV;
+	float dist_in = quad_dist(q0, q1, q2, q3, p);
+	// Hard edge: the outer mask never fades or feathers
+	// (user correction 2026-12-24).
+	float a = 1.0 - smoothstep(-0.0012, 0.0012, dist_in);
+	// Outside the hole is the wallpaper plate, darkened so
+	// the board stays the subject (NeoPHI form, user
+	// proposal 2026-12-24), with a thin frame line on the
+	// cut edge.
+	float wp_aspect = 1.7778;
+	vec2 cover = aspect > wp_aspect
+		? vec2(1.0, wp_aspect / aspect)
+		: vec2(aspect / wp_aspect, 1.0);
+	vec2 wp_uv = (UV - 0.5) * cover + 0.5;
+	// Deep navy like NeoPHI (red wallpaper is too harsh,
+	// user instruction 2026-12-24): keep only the wallpaper
+	// luminance as a faint texture over the navy.
+	float lum = dot(texture(wallpaper, wp_uv).rgb,
+		vec3(0.299, 0.587, 0.114));
+	vec3 col = vec3(0.035, 0.065, 0.17) * (0.72 + 0.55 * lum);
+	float frame = 1.0 - smoothstep(0.0012, 0.0024, abs(dist_in));
+	col = mix(col, vec3(0.30, 0.38, 0.58), frame * 0.85);
+	COLOR = vec4(col, max(a, frame));
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	mat.set_shader_parameter("wallpaper",
+		load("res://assets/wallpaper/wallpaper_1920x1080.png"))
+	_map_mask.material = mat
+	_map_mask.visible = false
+	_ui_layer.add_child(_map_mask)
+
+
+func _map_mask_quad() -> PackedVector2Array:
+	# Board rectangle corners projected from the rest camera:
+	# centre on the board centre, current yaw/pitch/distance,
+	# no scroll lag and no dead-zone offset, so the outline
+	# is fixed on screen while terrain glides inside it.
+	var quad := PackedVector2Array()
+	if _camera == null or _map_w_now <= 0 or _map_h_now <= 0:
+		return quad
+	var center := Vector3(0, 0.55, 0)
+	if _time < _shake_until:
+		center += Vector3(sin(_time * 91.0), cos(_time * 113.0),
+			sin(_time * 79.0)) * _shake_amp
+	var yr := deg_to_rad(_yaw)
+	var pr := deg_to_rad(_pitch)
+	var offset := Vector3(sin(yr) * cos(pr), sin(pr),
+		cos(yr) * cos(pr)) * _dist
+	var saved_pos := _camera.position
+	var saved_basis := _camera.global_transform.basis
+	_camera.position = center + offset
+	if _pitch >= 89.5:
+		_camera.look_at(center, Vector3(0, 0, -1))
+	else:
+		_camera.look_at(center, Vector3.UP)
+	var hw := float(_map_w_now) / 2.0
+	var hh := float(_map_h_now) / 2.0
+	for corner in [Vector3(-hw, 0, -hh), Vector3(hw, 0, -hh),
+			Vector3(hw, 0, hh), Vector3(-hw, 0, hh)]:
+		quad.append(_camera.unproject_position(corner))
+	_camera.position = saved_pos
+	_camera.global_transform.basis = saved_basis
+	return quad
+
+
+func _update_map_mask(_delta := 0.0) -> void:
+	# Hard outer mask: shown/hidden instantly with the board,
+	# shape follows the rest camera (rotation/tilt/zoom) but
+	# never animates on walk steps, size changes, transfer or
+	# connect/disconnect (user correction 2026-12-24: the
+	# fade belongs to the black out-of-view cells inside the
+	# map, not to this outer plate).
+	if _map_mask == null:
+		return
+	var show := _online and _map_w_now > 0 and _map_h_now > 0
+	var size := get_viewport().get_visible_rect().size
+	var quad := PackedVector2Array()
+	if show and size.x > 0.0 and size.y > 0.0:
+		var raw := _map_mask_quad()
+		if raw.size() == 4:
+			for pt in raw:
+				quad.append(pt / size)
+	if quad.size() != 4:
+		_map_mask.visible = false
+		return
+	_map_mask.visible = true
+	var mat := _map_mask.material as ShaderMaterial
+	for i in 4:
+		mat.set_shader_parameter("q%d" % i, quad[i])
+	mat.set_shader_parameter("aspect",
+		size.x / size.y if size.y > 0.0 else 1.0)
+
+
+func _holder_offset(built_origin: Vector2i,
+		built_dims: Vector2i) -> Vector3:
+	# Offset for a reused holder whose children were built at
+	# board coordinates of a (possibly different-sized) board.
+	# _cell_pos centres on the board, so the origin shift alone
+	# is not enough: on the 7x7 -> 11x11 promotion after a gate
+	# transfer the reused ground sat 2 cells south-east of its
+	# cell, leaving the north-west strip missing over the black
+	# base slab (2026-12-25 live report: ground plate missing
+	# at the same place, redrawn after moving away and back).
+	# The centre difference must come back out.
+	var dims := built_dims if built_dims.x > 0 \
+		else Vector2i(_map_w, _map_h)
+	return Vector3(
+		float(built_origin.x - _origin.x)
+			- float(_map_w - dims.x) / 2.0, 0.0,
+		float(built_origin.y - _origin.y)
+			- float(_map_h - dims.y) / 2.0)
+
+
+func _vis_fade_apply(key: String) -> void:
+	# Apply one out-of-view crossfade at its current blackness:
+	# the black side gets smoothstep(black), the visible side
+	# the rest.  The black holder sits 0.012 above the visible
+	# one so the coplanar ground/black slab tops do not
+	# z-fight while both are translucent.
+	var f: Dictionary = _vis_fades.get(key, {})
+	if f.is_empty():
+		return
+	var entry: Dictionary = _cell_holders.get(key, {})
+	if entry.is_empty() or not is_instance_valid(entry.get("holder")):
+		if is_instance_valid(f.get("other")):
+			(f["other"] as Node).free()
+		_vis_fades.erase(key)
+		return
+	var b := clampf(float(f["black"]), 0.0, 1.0)
+	var sm := b * b * (3.0 - 2.0 * b)
+	var target := float(f["target"])
+	var main_holder := entry["holder"] as Node3D
+	main_holder.position.y = 0.012 if target > 0.5 else 0.0
+	_set_alpha(main_holder, sm if target > 0.5 else 1.0 - sm, true)
+	var other := f.get("other") as Node3D
+	if other != null and is_instance_valid(other):
+		var built: Vector2i = f["other_built_origin"]
+		other.position = _holder_offset(built,
+			f.get("other_built_dims", Vector2i.ZERO))
+		other.position.y = 0.0 if target > 0.5 else 0.012
+		_set_alpha(other, 1.0 - sm if target > 0.5 else sm, true)
+
+
+func _update_vis_fades(delta: float) -> void:
+	if _vis_fades.is_empty():
+		return
+	for key in _vis_fades.keys():
+		var f: Dictionary = _vis_fades[key]
+		var target := float(f["target"])
+		var b := move_toward(float(f["black"]), target,
+			maxf(delta, 0.0) / VIS_FADE_SEC)
+		f["black"] = b
+		_vis_fade_apply(key)
+		if b == target and _vis_fades.has(key):
+			# Done: the current holder is back to the plain
+			# opaque state (original materials restored by
+			# _set_alpha at alpha 1) and the outgoing holder
+			# goes away, so sig reuse sees a normal cell.
+			var entry: Dictionary = _cell_holders.get(key, {})
+			if not entry.is_empty() \
+					and is_instance_valid(entry.get("holder")):
+				(entry["holder"] as Node3D).position.y = 0.0
+				_set_alpha(entry["holder"], 1.0, true)
+			if is_instance_valid(f.get("other")):
+				(f["other"] as Node).free()
+			_vis_fades.erase(key)
+
+
+func _clear_vis_fades() -> void:
+	# Transfer / board-size change / disconnect: snap to the
+	# plain state instead of fading across the jump.
+	for key in _vis_fades.keys():
+		var f: Dictionary = _vis_fades[key]
+		var entry: Dictionary = _cell_holders.get(key, {})
+		if not entry.is_empty() \
+				and is_instance_valid(entry.get("holder")):
+			(entry["holder"] as Node3D).position.y = 0.0
+			_set_alpha(entry["holder"], 1.0, true)
+		if is_instance_valid(f.get("other")):
+			(f["other"] as Node).free()
+	_vis_fades.clear()
+
 func _build_ui() -> void:
 	_ui_layer = CanvasLayer.new()
 	add_child(_ui_layer)
+	_build_map_mask()
 	_fx_overlay = preload("res://scripts/fx_overlay.gd").new()
 	_ui_layer.add_child(_fx_overlay)
 	var label := Label.new()
@@ -1700,9 +2071,22 @@ func _log_entry_bbcode(entry: Dictionary) -> String:
 	return out
 
 
+func _flush_log_buffer() -> void:
+	if _log_pending_bbcode == "" or _log_label == null:
+		_log_pending_bbcode = ""
+		return
+	var text := _log_pending_bbcode
+	_log_pending_bbcode = ""
+	_log_label.scroll_following = _log_scroll
+	_log_label.append_text(text)
+	if _log_pending_was_bottom and _log_scroll:
+		_pin_bottom_pending = true
+
+
 func _rebuild_log_view(keep_ratio: bool = true) -> void:
 	if _log_label == null:
 		return
+	_log_pending_bbcode = ""  # rebuilt from entries below
 	var bar := _log_label.get_v_scroll_bar()
 	var ratio := 1.0
 	var at_bottom := true
@@ -1754,16 +2138,16 @@ func _log_message(channel: String, plain: String, raw: String = "") -> void:
 			_log_entries.pop_front()
 			_log_lines.pop_front()
 		if _log_label != null:
-			var bar := _log_label.get_v_scroll_bar()
-			var was_bottom := true
-			if bar != null and bar.max_value > bar.page:
-				was_bottom = bar.value >= bar.max_value - bar.page - 36.0
-			_log_label.scroll_following = _log_scroll
-			_log_label.append_text(_log_entry_bbcode(entry) + "
-")
-			if was_bottom and _log_scroll:
-				_pin_bottom_pending = true
-		print("PHIA log: ", String(entry["display"]))
+			# Batch RichText appends to once per frame: a gate /
+			# login flood is hundreds of lines, and append_text
+			# plus a console print per line stalled the main
+			# thread (2026-12-25 gate freeze report).
+			if _log_pending_bbcode == "":
+				var bar := _log_label.get_v_scroll_bar()
+				_log_pending_was_bottom = true
+				if bar != null and bar.max_value > bar.page:
+					_log_pending_was_bottom = bar.value >= bar.max_value - bar.page - 36.0
+			_log_pending_bbcode += _log_entry_bbcode(entry) + "\n"
 		if _log_autosave:
 			_autosave_log_entry(entry)
 
@@ -2068,10 +2452,10 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	# (repeated live reports, incl. 11x11 after Eagle Eye).
 	var slab_col := Color(0.03, 0.04, 0.07)
 	var rim_col := Color(0.04, 0.06, 0.11)
-	_box(self, Vector3(0, -0.48, 0), Vector3(_map_w + 1.2, 0.55, _map_h + 1.2), slab_col)
-	# Slab tops at -0.20 / -0.18, below the lowered water surface
-	# (-0.12), so the diorama base never covers water cells.
-	_box(self, Vector3(0, -0.25, 0), Vector3(_map_w + 1.2, 0.14, _map_h + 1.2), rim_col)
+	_box(self, Vector3(0, -0.56, 0), Vector3(_map_w + 1.2, 0.55, _map_h + 1.2), slab_col)
+	# Slab tops below the lowered water surface (WATER_Y),
+	# so the diorama base never covers water cells.
+	_box(self, Vector3(0, -0.33, 0), Vector3(_map_w + 1.2, 0.14, _map_h + 1.2), rim_col)
 	for y in _map_h:
 		for x in _map_w:
 			_build_cell(x, y, _chip_opts_grid[y * _map_w + x])
@@ -2108,7 +2492,10 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 func _part_at(x: int, y: int) -> String:
 	if x < 0 or y < 0 or x >= _map_w or y >= _map_h:
 		return ""
-	return String(_part_grid[y * _map_w + x])
+	var idx := y * _map_w + x
+	if idx < 0 or idx >= _part_grid.size():
+		return ""
+	return String(_part_grid[idx])
 
 
 func _near_part(x: int, y: int, part: String) -> bool:
@@ -2136,19 +2523,21 @@ const NATURAL_PARTS := ["grass", "flower_grass", "dirt", "sand", "snow",
 
 func _compute_terrain_heights() -> void:
 	_terrain_h.clear()
-	var amp := 0.0
-	match _map_style:
-		"field":
-			amp = 0.38
-		"town":
-			amp = 0.20
-		_:
-			amp = 0.0   # dungeon floors stay flat
 	for y in _map_h:
 		for x in _map_w:
+			# Relief amplitude from this cell's own sheet style,
+			# not the centre sheet (mixed indoor/outdoor boards).
+			var amp := 0.0
+			match String(_mapset_style(_cell_sheet_at(x, y))["style"]):
+				"field":
+					amp = 0.38
+				"town":
+					amp = 0.20
+				_:
+					amp = 0.0   # dungeon floors stay flat
 			var part := _part_at(x, y)
 			if part in ["water", "deep_water"]:
-				_terrain_h.append(-0.12)
+				_terrain_h.append(WATER_Y)
 				continue
 			if part in ["cliff", "rock_wall"]:
 				_terrain_h.append(0.55)
@@ -2170,7 +2559,12 @@ func _compute_terrain_heights() -> void:
 			for dy in range(-2, 3):
 				for dx in range(-2, 3):
 					var np := _part_at(x + dx, y + dy)
-					if np == "":
+					if np == "" or np == "invisible":
+						# Out-of-view '?' cells must not flatten the
+						# visible ground toward them: that dip plus a
+						# flat black slab read as a hole / band in the
+						# field (2026-12-25 live image).  The black
+						# sheet follows this same height field.
 						continue
 					var dist := maxi(absi(dx), absi(dy))
 					if np in ["water", "deep_water"]:
@@ -2191,6 +2585,43 @@ func _compute_terrain_heights() -> void:
 			if cliff_near:
 				h += 0.12
 			_terrain_h.append(h)
+	# Out-of-view '?' cells inherit the surrounding height field
+	# by diffusion from visible neighbours, instead of sitting at
+	# h=0 while the grass undulates around them.  With the black
+	# sheet built from _terrain_h_smooth (same field as the
+	# terrain tiles) the black meets the visible ground flush at
+	# every shared edge: no step, no vertical slab side, no pit.
+	# A board that is all '?' stays at 0.
+	var has_visible := false
+	for i in _terrain_h.size():
+		if _part_at(i % _map_w, i / _map_w) != "invisible":
+			has_visible = true
+			break
+	if has_visible:
+		for pass_i in 96:
+			var changed := 0.0
+			for y in _map_h:
+				for x in _map_w:
+					if _part_at(x, y) != "invisible":
+						continue
+					var sum := 0.0
+					var n := 0
+					for d in [Vector2i(1, 0), Vector2i(-1, 0),
+							Vector2i(0, 1), Vector2i(0, -1)]:
+						var nx: int = x + d.x
+						var ny: int = y + d.y
+						if nx < 0 or ny < 0 or nx >= _map_w or ny >= _map_h:
+							continue
+						sum += float(_terrain_h[ny * _map_w + nx])
+						n += 1
+					if n == 0:
+						continue
+					var idx := y * _map_w + x
+					var nv := sum / float(n)
+					changed = maxf(changed, absf(nv - float(_terrain_h[idx])))
+					_terrain_h[idx] = nv
+			if changed < 0.0005:
+				break
 
 
 func _terrain_h_at(x: int, y: int) -> float:
@@ -2328,9 +2759,9 @@ func _flat_pattern(p: Vector3, x: int, y: int, base_col: Color) -> void:
 			# Tatami mat: pale green woven bands with a dark
 			# cloth edge (heri) along one side, alternating
 			# direction by cell parity like real tatami layout.
-			for r in 6:
-				line.call(Vector3(0, 0, -0.42 + float(r) * 0.168),
-					Vector3(0.96, 0.012, 0.15),
+			for r in 11:
+				line.call(Vector3(0, 0, -0.455 + float(r) * 0.091),
+					Vector3(0.96, 0.012, 0.082),
 					light if r % 2 == 0 else base_col)
 			var heri := 0.44 if (x + y) % 2 == 0 else -0.44
 			line.call(Vector3(heri, 0.004, 0), Vector3(0.10, 0.014, 0.98), dark)
@@ -2385,19 +2816,48 @@ func _flat_pattern(p: Vector3, x: int, y: int, base_col: Color) -> void:
 					Vector3(0.74, 0.016, 0.045), dark)
 				edge.rotation_degrees.y = float(sgn[2])
 		"brick", "block":
-			var rows := 5 if design == "brick" else 3
-			for r in rows + 1:
-				line.call(Vector3(0, 0, -0.5 + float(r) / float(rows)),
-					Vector3(1.0, 0.012, 0.03), dark)
+			# Like the wall face (2026-12-25 user request: ground
+			# / plate finer pattern, "壁みたいな感じで"): mortar
+			# bed, then individual bricks with per-brick tone
+			# steps and staggered courses, not groove lines only.
+			line.call(Vector3(0, -0.002, 0), Vector3(1.0, 0.010, 1.0), dark)
+			var rows := 7 if design == "brick" else 4
 			for r in rows:
-				var stag := 0.25 if r % 2 == 0 else 0.0
-				for cx2 in [-0.25 + stag, 0.25 + stag]:
-					line.call(Vector3(cx2, 0, -0.5 + (float(r) + 0.5) / float(rows)),
-						Vector3(0.03, 0.012, 1.0 / float(rows)), dark)
+				var cz := -0.5 + (float(r) + 0.5) / float(rows)
+				var bh := 1.0 / float(rows) - 0.028
+				var centers: Array = [-0.375, -0.125, 0.125, 0.375] \
+					if r % 2 == 0 else [-0.44, -0.25, 0.0, 0.25, 0.44]
+				if design == "block":
+					centers = [-0.25, 0.25] if r % 2 == 0 else [-0.44, 0.0, 0.44]
+				for ci in centers.size():
+					var off: float = centers[ci]
+					var bw := 0.11 if absi(int(off * 100.0)) == 44 \
+						else (0.46 if design == "block" else 0.215)
+					var hv := float(_hash2((x + _origin.x) * 7 + ci * 13,
+						(y + _origin.y) * 11 + r * 17, 97) % 100) / 100.0
+					var bcol := base_col.lightened(hv * 0.26 - 0.10)
+					if hv > 0.80:
+						bcol = bcol.darkened(0.22)
+					elif hv < 0.14:
+						bcol = bcol.lightened(0.10)
+					line.call(Vector3(off, 0.002 + hv * 0.004, cz),
+						Vector3(bw, 0.012, bh), bcol)
 		"tile":
-			for o in [-0.25, 0.0, 0.25]:
-				line.call(Vector3(o, 0, 0), Vector3(0.03, 0.012, 1.0), dark)
-				line.call(Vector3(0, 0, o), Vector3(1.0, 0.012, 0.03), dark)
+			# 6x6 individual tiles with per-tile tone over a
+			# grout bed, same construction as the wall tiles.
+			line.call(Vector3(0, -0.002, 0), Vector3(1.0, 0.010, 1.0), dark)
+			for r in 6:
+				for ci in 6:
+					var hv2 := float(_hash2((x + _origin.x) * 3 + ci,
+						(y + _origin.y) * 5 + r, 101) % 100) / 100.0
+					var tcol := base_col.lightened(hv2 * 0.20 - 0.07)
+					if hv2 > 0.85:
+						tcol = tcol.darkened(0.16)
+					line.call(Vector3(-0.5 + (float(ci) + 0.5) / 6.0,
+						0.002 + hv2 * 0.003,
+						-0.5 + (float(r) + 0.5) / 6.0),
+						Vector3(1.0 / 6.0 - 0.022, 0.012, 1.0 / 6.0 - 0.022),
+						tcol)
 		"plank":
 			# Wood plank floor: horizontal boards with dark
 			# seams, staggered butt joints and grain streaks.
@@ -2410,31 +2870,56 @@ func _flat_pattern(p: Vector3, x: int, y: int, base_col: Color) -> void:
 				var joint := -0.25 if (r + x + y) % 2 == 0 else 0.22
 				line.call(Vector3(joint, 0.004, pz),
 					Vector3(0.028, 0.014, 0.18), dark)
-				for gi2 in 3:
+				for gi2 in 6:
 					var gx2 := float(_hash2(x * 11 + r * 7 + gi2 * 13, y * 7 + r, 233) % 60) / 100.0 - 0.30
-					line.call(Vector3(gx2, 0.002, pz - 0.05 + float(gi2) * 0.05),
-						Vector3(0.30 + float(gi2) * 0.10, 0.010, 0.014), dark)
+					line.call(Vector3(gx2, 0.002, pz - 0.065 + float(gi2) * 0.026),
+						Vector3(0.24 + float(gi2 % 3) * 0.12, 0.010, 0.009), dark)
 		"stripes":
-			for r in 5:
-				line.call(Vector3(0, 0, -0.4 + float(r) * 0.2),
-					Vector3(1.0, 0.012, 0.09), light if r % 2 == 0 else dark)
+			for r in 9:
+				line.call(Vector3(0, 0, -0.444 + float(r) / 9.0),
+					Vector3(1.0, 0.012, 0.052),
+					light if r % 2 == 0 else dark)
 		"panel":
-			line.call(Vector3(0, 0, -0.44), Vector3(0.92, 0.012, 0.04), dark)
-			line.call(Vector3(0, 0, 0.44), Vector3(0.92, 0.012, 0.04), dark)
-			line.call(Vector3(-0.44, 0, 0), Vector3(0.04, 0.012, 0.92), dark)
-			line.call(Vector3(0.44, 0, 0), Vector3(0.04, 0.012, 0.92), dark)
+			# Sub-panels with per-panel tone and rivet dots,
+			# like the wall panel face, inside the outer frame.
+			for r in 3:
+				for ci in 3:
+					var hv3 := float(_hash2((x + _origin.x) * 5 + ci,
+						(y + _origin.y) * 7 + r, 103) % 100) / 100.0
+					line.call(Vector3(-0.30 + float(ci) * 0.30, 0,
+						-0.30 + float(r) * 0.30),
+						Vector3(0.27, 0.012, 0.27),
+						base_col.lightened(hv3 * 0.16 - 0.05))
+					for rx in [-0.11, 0.11]:
+						for rz in [-0.11, 0.11]:
+							line.call(Vector3(-0.30 + float(ci) * 0.30 + rx,
+								0.004, -0.30 + float(r) * 0.30 + rz),
+								Vector3(0.028, 0.014, 0.028), dark)
+			line.call(Vector3(0, 0.002, -0.44), Vector3(0.92, 0.012, 0.04), dark)
+			line.call(Vector3(0, 0.002, 0.44), Vector3(0.92, 0.012, 0.04), dark)
+			line.call(Vector3(-0.44, 0.002, 0), Vector3(0.04, 0.012, 0.92), dark)
+			line.call(Vector3(0.44, 0.002, 0), Vector3(0.04, 0.012, 0.92), dark)
 		"foliage", "plain", "shelf":
 			# Fine surface detail like the BMP's pixel speckle:
 			# many small light/dark grains, not a flat wash
 			# (2026-12-23: surface design far finer in BMP,
-			# texture quality low, especially ground).
-			for i in 26:
+			# texture quality low, especially ground; 2026-12-25:
+			# finer still, like the wall).  Two grain sizes:
+			# coarse patches plus a dense fine speckle.
+			for i in 14:
 				var h1 := float(_hash2(x * 7 + i * 3, y * 11 + i, 227) % 100) / 100.0
 				var h2 := float(_hash2(x * 5 + i, y * 13 + i * 7, 229) % 100) / 100.0
-				var gs := 0.035 + float(i % 4) * 0.016
+				var gs := 0.05 + float(i % 4) * 0.022
 				line.call(Vector3(-0.44 + h1 * 0.88, 0, -0.44 + h2 * 0.88),
 					Vector3(gs * 1.5, 0.012, gs),
 					light if i % 3 == 0 else dark)
+			for i in 44:
+				var h3 := float(_hash2(x * 17 + i * 7, y * 19 + i * 3, 231) % 100) / 100.0
+				var h4 := float(_hash2(x * 13 + i * 5, y * 23 + i * 11, 233) % 100) / 100.0
+				var gs2 := 0.018 + float(i % 3) * 0.010
+				line.call(Vector3(-0.46 + h3 * 0.92, 0.002, -0.46 + h4 * 0.92),
+					Vector3(gs2 * 1.4, 0.012, gs2),
+					light if i % 4 == 0 else dark)
 	_flat_merged(p, yy, merged)
 
 
@@ -2464,9 +2949,9 @@ func _flat_merged(p: Vector3, yy: float, merged: Array) -> void:
 	if not _mats.has("__flat"):
 		var mat := StandardMaterial3D.new()
 		mat.vertex_color_use_as_albedo = true
-		_apply_surface_texture(mat, 0.95)
+		_apply_surface_texture(mat, 1.25)
 		mat.uv1_triplanar = true
-		mat.uv1_scale = Vector3(2.6, 2.6, 2.6)
+		mat.uv1_scale = Vector3(2.60, 2.60, 2.60)
 		mat.roughness = 1.0
 		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_mats["__flat"] = mat
@@ -2510,6 +2995,7 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 			var f := 1.0 + wave * 0.022
 			f += _value_noise(wx, wy, 3.7, 911) * 0.055
 			f += _value_noise(wx, wy, 1.35, 919) * 0.038
+			f += _value_noise(wx, wy, 0.62, 943) * 0.020
 			f *= 1.0 + 0.024 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
 				* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
 			var stain := clampf((_value_noise(wx, wy, 2.3, 929) - 0.16) / 0.55, 0.0, 1.0)
@@ -2557,9 +3043,9 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 	if not _mats.has("__terrain"):
 		var mat := StandardMaterial3D.new()
 		mat.vertex_color_use_as_albedo = true
-		_apply_surface_texture(mat, 0.95)
+		_apply_surface_texture(mat, 1.25)
 		mat.uv1_triplanar = true
-		mat.uv1_scale = Vector3(2.6, 2.6, 2.6)
+		mat.uv1_scale = Vector3(2.60, 2.60, 2.60)
 		mat.roughness = 1.0
 		# Double-sided: the Eagle Eye top-down shot must not lose
 		# the ground to back-face culling.
@@ -2952,8 +3438,10 @@ func _player_building() -> int:
 			or _player_cell.x >= _map_w or _player_cell.y >= _map_h:
 		return -1
 	var idx := _player_cell.y * _map_w + _player_cell.x
+	if idx < 0 or idx >= _cell_building.size():
+		return -1
 	var bid: int = _cell_building[idx]
-	if bid < 0:
+	if bid < 0 or bid >= _buildings.size():
 		return -1
 	var b: Dictionary = _buildings[bid]
 	if (b["interior"] as Dictionary).has(idx) \
@@ -2980,7 +3468,6 @@ func _move_player(dx: int, dy: int, dir: String) -> void:
 			_pending_step_msec = _last_step_msec
 		while _step_times.size() > 0 and _last_step_msec - int(_step_times[0]) > 1000:
 			_step_times.pop_front()
-			return
 	if _player_root == null or _player_cell.x < 0:
 		return
 	_player_dir = dir
@@ -3002,11 +3489,14 @@ func _move_player(dx: int, dy: int, dir: String) -> void:
 		_focus_target = _player_pos + Vector3(0, 0.55, 0)
 
 
-func _set_alpha(node_v: Variant, alpha: float) -> void:
+func _set_alpha(node_v: Variant, alpha: float, force := false) -> void:
 	if not is_instance_valid(node_v):
 		return
 	var node := node_v as Node
-	if node.has_meta("no_fade"):
+	# no_fade (floor/ground) is exempt from occlusion and
+	# wall ghosting; the out-of-view black crossfade forces
+	# it, or the ground would pop while the walls dissolve.
+	if node.has_meta("no_fade") and not force:
 		return
 	var alpha_q := int(round(alpha * 20.0))
 	if int(node.get_meta("alpha_q", -1)) == alpha_q:
@@ -3017,39 +3507,93 @@ func _set_alpha(node_v: Variant, alpha: float) -> void:
 	# the original material (quantised, so fades reuse a few copies).
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
-		if not mi.has_meta("orig_mat"):
-			var cur_mat: Material = mi.material_override
-			# A node reused across board rebuilds may still carry
-			# an alpha duplicate; capturing that as the original
-			# made the part stay missing after the fade ended
-			# (2026-12-23 live report).  Recover the true original
-			# recorded on the duplicate.
-			if cur_mat != null and cur_mat.has_meta("phia_orig_mat"):
-				cur_mat = cur_mat.get_meta("phia_orig_mat")
+		if not mi.has_meta("orig_cast"):
+			# First fade touch captures the pre-fade state, so
+			# completion restores the exact original shadow /
+			# visibility (ground slabs cast nothing, hidden
+			# parts stay hidden).
+			mi.set_meta("orig_cast", mi.cast_shadow)
+			mi.set_meta("orig_visible", mi.visible)
+		var cur_mat: Material = mi.material_override
+		# A node reused across board rebuilds may still carry
+		# an alpha duplicate; capturing that as the original
+		# made the part stay missing after the fade ended
+		# (2026-12-23 live report).  Recover the true original
+		# recorded on the duplicate.  A different plain
+		# material means the node was repurposed, so recapture.
+		if cur_mat != null and cur_mat.has_meta("phia_orig_mat"):
+			cur_mat = cur_mat.get_meta("phia_orig_mat")
+		if not mi.has_meta("orig_mat") \
+				or (cur_mat != null
+					and cur_mat != mi.get_meta("orig_mat")
+					and alpha > 0.98):
 			mi.set_meta("orig_mat", cur_mat)
 		var orig: Material = mi.get_meta("orig_mat")
 		if alpha > 0.98 or orig == null:
 			mi.material_override = orig
-		else:
+			mi.transparency = 0.0
+		elif orig is ShaderMaterial:
+			# Water / cloud / character / contact-shadow parts
+			# carry ShaderMaterials.  duplicate() cast to
+			# StandardMaterial3D is null for them, and touching
+			# it aborted the fade mid-holder (script error,
+			# children skipped, alpha_q already latched).
+			# Per-instance transparency fades shader parts
+			# without touching the shared material.
+			mi.material_override = orig
+			mi.transparency = clampf(1.0 - alpha, 0.0, 1.0)
+		elif orig is StandardMaterial3D:
+			mi.transparency = 0.0
 			var key := "%d|%d" % [orig.get_instance_id(),
 				int(round(alpha * 20.0))]
 			if not _alpha_mats.has(key):
-				var dup := orig.duplicate() as StandardMaterial3D
-				dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-				dup.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-				dup.albedo_color.a *= alpha
-				dup.set_meta("phia_orig_mat", orig)
-				_alpha_mats[key] = dup
-			mi.material_override = _alpha_mats[key]
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
+				if _alpha_mats.size() > 4000:
+					# Bound the cache on long walks; nodes
+					# still using a duplicate keep it alive
+					# through material_override.
+					_alpha_mats.clear()
+				var dup := (orig as StandardMaterial3D).duplicate() \
+					as StandardMaterial3D
+				if dup != null:
+					dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					dup.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+					dup.albedo_color.a *= alpha
+					dup.set_meta("phia_orig_mat", orig)
+					_alpha_mats[key] = dup
+			if _alpha_mats.has(key):
+				mi.material_override = _alpha_mats[key]
+			else:
+				mi.transparency = clampf(1.0 - alpha, 0.0, 1.0)
+		else:
+			mi.material_override = orig
+			mi.transparency = clampf(1.0 - alpha, 0.0, 1.0)
+		mi.cast_shadow = int(mi.get_meta("orig_cast")) \
 			if alpha > 0.5 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.visible = alpha > 0.02
+		mi.visible = bool(mi.get_meta("orig_visible", true)) \
+			and alpha > 0.02
+	elif node is Label3D:
+		var lab := node as Label3D
+		if not lab.has_meta("orig_modulate"):
+			lab.set_meta("orig_modulate", lab.modulate)
+		var lc: Color = lab.get_meta("orig_modulate")
+		lc.a *= clampf(alpha, 0.0, 1.0)
+		lab.modulate = lc
+		lab.visible = alpha > 0.02
+	elif node is Sprite3D:
+		var spr := node as Sprite3D
+		if not spr.has_meta("orig_modulate"):
+			spr.set_meta("orig_modulate", spr.modulate)
+		var sc: Color = spr.get_meta("orig_modulate")
+		sc.a *= clampf(alpha, 0.0, 1.0)
+		spr.modulate = sc
+		spr.visible = alpha > 0.02
 	for child in node.get_children():
-		_set_alpha(child, alpha)
+		_set_alpha(child, alpha, force)
 
 
 func _update_roofs(delta: float) -> void:
-	if _camera == null:
+	if _camera == null or not is_instance_valid(_camera) \
+			or _map_w <= 0 or _map_h <= 0:
 		return
 	var k := minf(1.0, delta * 4.5)
 	var player_b := _player_building()
@@ -3105,7 +3649,11 @@ func _update_roofs(delta: float) -> void:
 			# neighbours and the far side of a dungeon mass stay solid)
 			# and only near the player, between camera and player.
 			var near_player := false
-			if int(b["id"]) == player_b and _player_cell.x >= 0:
+			if int(b["id"]) == player_b and _player_cell.x >= 0 \
+					and _player_cell.y >= 0 \
+					and _player_cell.x < _map_w \
+					and _player_cell.y < _map_h \
+					and _cell_pocket.size() == _map_w * _map_h:
 				var ppocket: int = _cell_pocket[_player_cell.y * _map_w + _player_cell.x]
 				var to_wall := Vector2(float(cx - _player_cell.x),
 					float(cy - _player_cell.y))
@@ -3134,7 +3682,12 @@ func _update_roofs(delta: float) -> void:
 			var cur := float((b["wall_alpha"] as Dictionary).get(idx, 1.0))
 			cur = lerpf(cur, target, k)
 			(b["wall_alpha"] as Dictionary)[idx] = cur
-			_set_alpha((b["wall_nodes"] as Dictionary)[idx], cur)
+			# A cell mid out-of-view crossfade keeps the fade's
+			# alpha; wall ghosting resumes on the next tick
+			# after the fade completes.
+			if not _vis_fades.has("%d,%d" % [_origin.x + cx,
+					_origin.y + cy]):
+				_set_alpha((b["wall_nodes"] as Dictionary)[idx], cur)
 
 
 	# Occlusion fade: walls / trees / rocks between the camera and
@@ -3154,6 +3707,8 @@ func _update_roofs(delta: float) -> void:
 			var cy := int(parts[1]) - _origin.y
 			if cx < 0 or cy < 0 or cx >= _map_w or cy >= _map_h:
 				continue
+			if _vis_fades.has(key):
+				continue
 			var part := _part_at(cx, cy)
 			if part in ["bars", "fence", "rail_fence", "glass_wall", "window_wall"]:
 				continue
@@ -3170,7 +3725,13 @@ func _update_roofs(delta: float) -> void:
 			if absf(cur - target) < 0.01 and target >= 0.99:
 				continue
 			cur = lerpf(cur, target, k)
-			_occl_alpha[key] = cur
+			if target >= 0.99 and cur > 0.99:
+				cur = 1.0
+				_occl_alpha.erase(key)
+			else:
+				if _occl_alpha.size() > 2048:
+					_occl_alpha.clear()
+				_occl_alpha[key] = cur
 			var entry: Dictionary = _cell_holders[key]
 			var node: Variant = entry.get("wall")
 			if node == null or not is_instance_valid(node):
@@ -3342,6 +3903,31 @@ func _pal_entry(entry: Dictionary, fallback: Color, shade: int = 0,
 	return fallback.lerp(c, blend)
 
 
+func _cell_pal_entry(x: int, y: int, key: String,
+		fallback_entry: Dictionary) -> Dictionary:
+	# Palette entry from this cell's own sheet, not the centre
+	# sheet: a Mansion room looking out at Town_Night sea took
+	# the centre (Mansion) water entry, whose water chip is a
+	# red carpet, so the sea rendered red (2026-12-25 live
+	# report).  Slot defines were correct; the colour source
+	# was centre-fixed.
+	var cidx := y * _map_w + x
+	if cidx >= 0 and cidx < _cell_palette_grid.size() \
+			and _cell_palette_grid[cidx] is Dictionary:
+		var pal: Dictionary = _cell_palette_grid[cidx]
+		if pal.has(key):
+			return pal[key]
+	return fallback_entry
+
+
+func _cell_sheet_at(x: int, y: int) -> String:
+	var cidx := y * _map_w + x
+	if cidx >= 0 and cidx < _cell_sheet_grid.size() \
+			and String(_cell_sheet_grid[cidx]) != "":
+		return String(_cell_sheet_grid[cidx])
+	return _chip_sheet.replace(".bmp", "")
+
+
 func _pal_wall(fallback: Color, shade: int = 0, blend: float = 0.85) -> Color:
 	# Palette colour of the plain wall chip itself. Secret doors
 	# use this so their colour matches a wall exactly instead of
@@ -3432,7 +4018,7 @@ func _space_ground_cell(p: Vector3, x: int, y: int) -> void:
 	match space_part:
 		"cobble":
 			_terrain_tile(p, x, y, _ordinary_ground_color(x, y)
-				if _map_style != "dungeon" else _pal_entry(space_pal,
+				if String(_mapset_style(_cell_sheet_at(x, y))["style"]) != "dungeon" else _pal_entry(space_pal,
 				Color(0.50, 0.51, 0.56)))
 		"floor_stone":
 			_terrain_tile(p, x, y, _ordinary_ground_color(x, y))
@@ -3502,6 +4088,126 @@ func _underlay_color(x: int, y: int) -> Color:
 	return _ordinary_ground_color(x, y)
 
 
+func _void_mat() -> Material:
+	# Shared material for out-of-view cells, in the style the
+	# user picked in the display menu (2026-12-26 trial):
+	#   black: pure black (the original, NeoPHI's black square)
+	#   trans: translucent black, the board base shows through
+	#   hatch: black / grey checker mesh (amigake)
+	#   hatchtrans: the same checker, translucent (the
+	#     default since v0.1.104, user decision 2026-12-26:
+	#     "網掛け半透明の合わせ技")
+	# Unshaded and fog-free so lighting / fog cannot lift it,
+	# double-sided so the top-down Eagle Eye shot keeps it.
+	# The crossfade multiplies alpha on top of either form
+	# (_set_alpha duplicates StandardMaterial3D, and uses
+	# per-instance transparency for the hatch shader).
+	var key := "__void_" + _void_style
+	if not _mats.has(key):
+		if _void_style in ["hatch", "hatchtrans"]:
+			var sh := Shader.new()
+			var alpha_line := "  ALPHA = 0.35;\n" \
+				if _void_style == "hatchtrans" else ""
+			var depth_mode := ", depth_prepass_alpha" \
+				if _void_style == "hatchtrans" else ""
+			sh.code = "shader_type spatial;\n" \
+				+ "render_mode unshaded, cull_disabled, fog_disabled, blend_mix" + depth_mode + ";\n" \
+				+ "varying vec3 wp;\n" \
+				+ "void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }\n" \
+				+ "void fragment() {\n" \
+				+ "  vec2 g = abs(NORMAL.y) > 0.5 ? wp.xz : wp.xy;\n" \
+				+ "  float c = mod(floor(g.x * 8.0) + floor(g.y * 8.0), 2.0);\n" \
+				+ "  ALBEDO = mix(vec3(0.0), vec3(0.38), c);\n" \
+				+ alpha_line \
+				+ "}\n"
+			var smat := ShaderMaterial.new()
+			smat.shader = sh
+			_mats[key] = smat
+		else:
+			var mat := StandardMaterial3D.new()
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			mat.disable_fog = true
+			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+			if _void_style == "trans":
+				mat.albedo_color = Color(0, 0, 0, 0.50)
+				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			else:
+				mat.albedo_color = Color.BLACK
+			_mats[key] = mat
+	return _mats[key]
+
+
+func _set_void_style(style: String) -> void:
+	if not (style in ["black", "trans", "hatch", "hatchtrans"]):
+		return
+	_void_style = style
+	_board_sig = ""
+	_log("視界外の表示: " + {"black": "黒", "trans": "透過黒",
+		"hatch": "網掛け（黒と灰色）",
+		"hatchtrans": "網掛け半透明（黒と灰色）"}[style])
+	_save_config()
+	_refresh_menu_checks()
+
+
+func _invisible_cell(p: Vector3, x: int, y: int) -> void:
+	# Out-of-view '?' cell: a black sheet following the same
+	# continuous height field as the terrain tiles
+	# (_terrain_h_smooth, with '?' heights diffused from the
+	# visible neighbours), not a flat box.  The old flat slab
+	# (top at +0.12, vertical sides) still read as a hole / black
+	# band in undulating grass (2026-12-25 live image): wherever
+	# the grass surface was above or below +0.12 a step and a
+	# pure-black side face showed.  A sheet on the shared field
+	# meets the neighbouring ground exactly at the shared edge,
+	# so the black is flush like NeoPHI's black square, at any
+	# camera angle and on the trailing ring alike.
+	var n := 6
+	var verts: Array = []
+	for j in n + 1:
+		for i in n + 1:
+			var fx := -0.5 + float(i) / float(n)
+			var fz := -0.5 + float(j) / float(n)
+			verts.append(Vector3(fx,
+				_terrain_h_smooth(float(x) + fx, float(y) + fz) + 0.001,
+				fz))
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for j in n:
+		for i in n:
+			var a := j * (n + 1) + i
+			for idx in [a, a + n + 2, a + 1, a, a + n + 1, a + n + 2]:
+				st.set_normal(Vector3.UP)
+				st.add_vertex(verts[idx])
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.position = p
+	mi.material_override = _void_mat()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.set_meta("no_fade", true)
+	add_child(mi)
+	# Skirt underneath, like the terrain slab: fills the step
+	# where the black meets lowered water / a cliff / the board
+	# edge, top just below the sheet's lowest corner so it never
+	# pokes through the sheet or shows a side against flush
+	# ground.
+	var corner_low := _terrain_h_at(x, y)
+	for cfx in [-0.5, 0.5]:
+		for cfz in [-0.5, 0.5]:
+			corner_low = minf(corner_low,
+				_terrain_h_smooth(float(x) + cfx, float(y) + cfz))
+	var skirt := _box(self, p + Vector3(0, corner_low - 0.265, 0),
+		Vector3(1.0, 0.52, 1.0), Color.BLACK)
+	skirt.material_override = _void_mat()
+	if _void_style in ["trans", "hatchtrans"]:
+		# Translucent pattern: no opaque skirt under the
+		# sheet, or two alpha layers stack back to black.
+		# The dark-navy board base shows through instead.
+		skirt.visible = false
+	skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	skirt.set_meta("no_fade", true)
+
+
 func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 	var cidx0 := y * _map_w + x
 	_ctx_profile = _cell_profile_grid[cidx0] \
@@ -3551,7 +4257,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			# with no depth or colour clue (user decision
 			# 2026-12-22): same geometry, same height, and the
 			# plain water chip's palette for both. The surface sits
-			# a little below the surrounding ground (top at -0.12
+			# a little below the surrounding ground (top at WATER_Y
 			# against ground top 0), with a wet bank strip where
 			# the water meets land.
 			_water_surface(p, x, y, true)
@@ -3703,8 +4409,28 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			# ground, no seam around it (user decision 2026-12-22).
 			# Only a shallow inset groove marks it as steppable.
 			_ground_tile(p, _vary(_underlay_color(x, y), x, y, 0.04))
-			_no_fade(_box(self, p + Vector3(0, -0.20, 0), Vector3(1.0, 0.45, 1.0),
-				_pal(x, y, Color(0.68, 0.64, 0.58))))
+			var plate_col := _pal(x, y, Color(0.68, 0.64, 0.58))
+			# Slightly raised stone slab embedded in the ground
+			# (2026-12-25 user proposal): top at +0.055 so the
+			# slab side reads, feet sink only a little.
+			_no_fade(_box(self, p + Vector3(0, -0.17, 0), Vector3(1.0, 0.45, 1.0),
+				plate_col))
+			# Fine face pattern like the wall tiles (2026-12-25
+			# user request): 4x4 inset panels with per-panel
+			# tone, aligned on the cell grid so a plate field
+			# reads as one continuous patterned floor.  The
+			# outer-edge groove below still marks the region.
+			var plate_pieces: Array = []
+			for r in 4:
+				for ci in 4:
+					var phv := float(_hash2((x + _origin.x) * 5 + ci,
+						(y + _origin.y) * 7 + r, 107) % 100) / 100.0
+					plate_pieces.append([
+						Vector3(-0.375 + float(ci) * 0.25, 0.002,
+							-0.375 + float(r) * 0.25),
+						Vector3(0.222, 0.008, 0.222),
+						plate_col.lightened(phv * 0.18 - 0.06)])
+			_flat_merged(p, 0.055, plate_pieces)
 			# Groove only on the outer edge of a plate region, so a
 			# run of plates is one flush square field with no seams
 			# between cells.
@@ -3713,7 +4439,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 				var d: Vector2i = d_v
 				if _part_at(x + d.x, y + d.y) == "plate":
 					continue
-				_no_fade(_box(self, p + Vector3(d.x * 0.38, 0.026, d.y * 0.38),
+				_no_fade(_box(self, p + Vector3(d.x * 0.38, 0.064, d.y * 0.38),
 					Vector3(0.80 if d.y != 0 else 0.04, 0.008,
 						0.04 if d.y != 0 else 0.80), groove))
 		"water_edge":
@@ -3785,14 +4511,7 @@ func _build_cell(x: int, y: int, _opts: Dictionary) -> void:
 			if bool(get_meta("chip_preview", false)):
 				_space_ground_cell(p, x, y)
 			else:
-				var void_slab := _box(self, p + Vector3(0, -0.26, 0),
-					Vector3(1.02, 0.52, 1.02), Color.BLACK)
-				var void_mat := StandardMaterial3D.new()
-				void_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-				void_mat.albedo_color = Color.BLACK
-				void_slab.material_override = void_mat
-				void_slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				void_slab.set_meta("no_fade", true)
+				_invisible_cell(p, x, y)
 			if bool(get_meta("chip_preview", false)):
 				_preview_marker(p, Color(0.9, 0.9, 0.95, 0.35))
 		"bed", \
@@ -3897,7 +4616,9 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 		"bed":
 			_box(self, p + Vector3(0, 0.16, 0), Vector3(0.86, 0.32, 0.96), dark)
 			_box(self, p + Vector3(0, 0.36, 0.10), Vector3(0.78, 0.14, 0.72), base)
-			_box(self, p + Vector3(0, 0.40, -0.34), Vector3(0.62, 0.16, 0.26), light)
+			# Pillow is white (user instruction 2026-12-25):
+			# the chip's light tone made it red on Mansion beds.
+			_box(self, p + Vector3(0, 0.40, -0.34), Vector3(0.62, 0.16, 0.26), Color(0.97, 0.96, 0.94))
 			_box(self, p + Vector3(0, 0.55, -0.46), Vector3(0.88, 0.70, 0.08), dark)
 		"stool":
 			_cylinder(self, p + Vector3(0, 0.34, 0), 0.30, 0.10, base)
@@ -4607,6 +5328,7 @@ func _cloud_mat(sky_col: Color) -> ShaderMaterial:
 shader_type spatial;
 render_mode specular_schlick_ggx, depth_draw_opaque;
 uniform vec4 sky_color : source_color;
+uniform float fade_alpha = 1.0;
 varying vec3 wp;
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -4638,7 +5360,7 @@ void fragment() {
 	vec3 sky = sky_color.rgb * (0.52 + 0.20 * fbm(p * 0.35 + 9.0));
 	vec3 col = mix(sky, cloud, density * 0.92);
 	ALBEDO = col;
-	ALPHA = 1.0;
+	ALPHA = fade_alpha;
 	ROUGHNESS = 1.0;
 	SPECULAR = 0.0;
 	EMISSION = col * 0.12;
@@ -4685,15 +5407,28 @@ void fragment() {
 	vec3 shallow = base_color.rgb * 1.00 + vec3(0.01, 0.02, 0.02);
 	vec3 col = mix(deep, shallow, clamp(n1 * 0.7 + n2 * 0.45, 0.0, 1.0));
 	col += mix(vec3(1.0), base_color.rgb * 1.7, 0.72) * caustic * 0.07;
+	// Ripple normal + fresnel sky + depth drift (v0.1.87):
+	// shades like water, not blue paint; identical for deep
+	// water so the two stay indistinguishable.
+	float e = 0.06;
+	float hx = noise((p + vec2(e, 0.0)) * 6.7 - vec2(t * 0.31, -t * 0.19))
+		- noise((p - vec2(e, 0.0)) * 6.7 - vec2(t * 0.31, -t * 0.19));
+	float hz = noise((p + vec2(0.0, e)) * 6.7 - vec2(t * 0.31, -t * 0.19))
+		- noise((p - vec2(0.0, e)) * 6.7 - vec2(t * 0.31, -t * 0.19));
+	NORMAL_MAP = vec3(0.5 + hx * 0.55, 0.5 + hz * 0.55, 1.0);
+	float depth_drift = noise(p * 0.55 + vec2(3.7, 8.1));
+	col = mix(col * 0.82, col * 1.04, depth_drift);
 	vec2 cell = floor(p * 9.0);
 	float h = hash(cell);
 	float twinkle = smoothstep(0.92, 1.0, sin(t * (2.0 + h * 3.0) + h * 40.0));
 	vec2 fpos = fract(p * 9.0) - 0.5;
 	float glint = twinkle * smoothstep(0.30, 0.0, length(fpos)) * step(0.55, h);
 	col += vec3(1.0) * glint * 0.28;
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	col = mix(col, vec3(0.55, 0.65, 0.80), fres * 0.38);
 	ALBEDO = col;
-	ROUGHNESS = 0.28;
-	SPECULAR = 0.45;
+	ROUGHNESS = 0.16;
+	SPECULAR = 0.68;
 	EMISSION = mix(vec3(1.0), base_color.rgb * 1.8, 0.65) * glint * 0.10;
 }
 """
@@ -4706,23 +5441,23 @@ void fragment() {
 
 func _water_surface(p: Vector3, x: int, y: int, bank: bool) -> void:
 	# Water surface a little below the surrounding ground: ground
-	# top is y=0, water top is y=-0.12. Every cell uses the same
+	# top is y=0, water top is y=WATER_Y. Every cell uses the same
 	# smooth material and colour (deep water included, so the two
 	# stay indistinguishable), hence no lattice seams. A dark wet
 	# strip along land-facing edges makes the step read as a
 	# shoreline.
 	# Deep blue, not teal: the old (0.16,0.30,0.42) side face
 	# read as a green frame around lowered water.
-	_box(self, p + Vector3(0, -0.32, 0), Vector3(1.0, 0.2, 1.0),
-		_pal_entry(_water_pal_entry, Color(0.05, 0.15, 0.34), -1, 1.0))
+	_box(self, p + Vector3(0, WATER_Y - 0.13, 0), Vector3(1.0, 0.2, 1.0),
+		_pal_entry(_cell_pal_entry(x, y, "15", _water_pal_entry), Color(0.05, 0.15, 0.34), -1, 1.0))
 	# Water colour is the water chip's own sampled colour.
-	var wcol := _pal_entry(_water_pal_entry, Color(0.14, 0.42, 0.72), 0, 1.0)
+	var wcol := _pal_entry(_cell_pal_entry(x, y, "15", _water_pal_entry), Color(0.14, 0.42, 0.72), 0, 1.0)
 	wcol = _adapt_color(wcol)
 	var mi := MeshInstance3D.new()
 	var mesh := BoxMesh.new()
 	mesh.size = Vector3(1.0, 0.06, 1.0)
 	mi.mesh = mesh
-	mi.position = p + Vector3(0, -0.15, 0)
+	mi.position = p + Vector3(0, WATER_Y - 0.03, 0)
 	mi.material_override = _water_mat(wcol)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
@@ -4755,7 +5490,7 @@ func _circle_cell(p: Vector3, x: int, y: int, locked: bool) -> void:
 		var shell := _box(holder2, Vector3(0, 0.48, 0),
 			Vector3(0.78, 0.78, 0.78), box_col)
 		shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var orb_arr2: Array = ((_palette.get(
+		var orb_arr2: Array = ((_cell_pal_entry(x, y,
 			"20" if locked else "19", {}) as Dictionary)
 			.get("accent", []) as Array)
 		var orb_col2 := Color(0.95, 0.12, 0.12) if locked \
@@ -4888,7 +5623,7 @@ func _circle_item(holder: Node3D, item: Dictionary) -> void:
 				Vector3(0.05, 0.05, 0.24), gold)
 			guard.rotation_degrees.y = -18
 			var grip := _cylinder(holder, Vector3(-0.33, 0.47, 0.11),
-				0.035, 0.16, Color(0.35, 0.24, 0.16))
+				0.035, 0.16, _obj_dark)
 			grip.rotation_degrees = Vector3(0, -18, 104)
 		"shield":
 			var sh := _cylinder(holder, Vector3(0, 0.52, 0), 0.24, 0.06, col)
@@ -5069,6 +5804,8 @@ func _resolve_door_metal(x: int, y: int, metal_n: int, brick_n: int) -> bool:
 	# as brick for a moment / from inside (2026-12-23 live
 	# report).  First confident reading wins for that cell.
 	var key := "%d,%d" % [_origin.x + x, _origin.y + y]
+	if _door_metal_cache.size() > 20000:
+		_door_metal_cache.clear()
 	# An unambiguous reading (only one wall material around the
 	# door) always wins, in both directions: a door first seen at
 	# the board edge with no neighbours could be cached as metal
@@ -5115,10 +5852,10 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	var secret_entry: Dictionary = {}
 	if part == "secret_door_metal":
 		pal_x = -1
-		secret_entry = _metal_pal_entry
+		secret_entry = _cell_pal_entry(x, y, "3", _metal_pal_entry)
 	elif part == "secret_door_brick":
 		pal_x = -1
-		secret_entry = _wall_pal_entry
+		secret_entry = _cell_pal_entry(x, y, "2", _wall_pal_entry)
 	# Metal wall (H) is grey like the original chip (user
 	# decision 2026-12-22); the secret metal door (Z) uses the
 	# exact same greys so it cannot be told apart.
@@ -5500,7 +6237,7 @@ func _wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 			elif panel_door:
 				# Cyber door chip (viewed): a glowing orb on the
 				# dark panel, blue for a door, red when locked.
-				var orb_arr: Array = ((_palette.get(
+				var orb_arr: Array = ((_cell_pal_entry(x, y,
 					"7" if part == "locked_door" else "6", {}) as Dictionary)
 					.get("accent", []) as Array)
 				var orb_col := Color(0.95, 0.12, 0.12) \
@@ -5644,6 +6381,13 @@ func _rock_mat() -> StandardMaterial3D:
 	m.uv1_triplanar = true
 	m.uv1_scale = Vector3(0.95, 0.95, 0.95)
 	m.roughness = 1.0
+	# Double-sided (v0.1.88, live report 2026-12-25: rock /
+	# mountain looked chipped with the polygon interior
+	# showing).  The rock mass is a hollow shell (height-field
+	# top + side strips); wherever a slit opened -- a taller
+	# cliff neighbour, the occlusion fade -- backface culling
+	# showed straight through the inside of the far wall.
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_mats["__rock"] = m
 	return m
 
@@ -5701,7 +6445,12 @@ func _rock_wall_cell(p: Vector3, x: int, y: int, part: String) -> void:
 	var levels := [99.0, 1.85, 1.6, 1.35, 1.1, 0.85, 0.6, 0.35, 0.1, -0.35]
 	for side in sides:
 		var d: Vector2i = side[0]
-		if _part_at(x + d.x, y + d.y) in ["rock_wall", "cliff"]:
+		# Skip only a same-part neighbour: identical height
+		# function, so the shared top edge matches exactly.
+		# cliff (base 2.3) against rock_wall (1.9), or a "rock"
+		# cell rendered as cliff, leaves a vertical slit into
+		# the hollow shell if the side is omitted (v0.1.88).
+		if _part_at(x + d.x, y + d.y) == part:
 			continue
 		var start: Vector2 = side[1]
 		var step: Vector2 = side[2]
@@ -5843,7 +6592,7 @@ func _iron_post(holder: Node3D, pos: Vector3, stone: Color,
 			Color(0.16, 0.34, 0.95), Vector3.ONE, 0.35)
 
 
-func _bars_variant() -> String:
+func _bars_variant(x: int = -1, y: int = -1) -> String:
 	# The same terrain is drawn differently by different chip sheets,
 	# and the 3D part follows the sheet in use (user principle
 	# 2026-12-22: if a chip's design was altered, match that design).
@@ -5851,7 +6600,8 @@ func _bars_variant() -> String:
 	# between them; Dun/Town_Gray/Snow/default show a heavy framed
 	# grille; Castle/Prison/Modern show a metal gate panel;
 	# TownMap/Town_Night cap the pillars with blue orbs.
-	match _chip_sheet:
+	var sheet_name := _cell_sheet_at(x, y) + ".bmp" if x >= 0 else _chip_sheet
+	match sheet_name:
 		"dun.bmp", "town_gray.bmp", "snow_field.bmp", "default.bmp":
 			return "frame"
 		"castle.bmp", "prison.bmp", "modern.bmp":
@@ -5859,7 +6609,7 @@ func _bars_variant() -> String:
 		"townmap.bmp", "town_night.bmp":
 			return "orb"
 		_:
-			return "frame" if _map_style == "dungeon" else "pillar"
+			return "frame" if String(_mapset_style(sheet_name.replace(".bmp", ""))["style"]) == "dungeon" else "pillar"
 
 
 func _rail_fence_cell(p: Vector3, x: int, y: int) -> void:
@@ -5931,7 +6681,7 @@ func _bars_cell(p: Vector3, x: int, y: int) -> void:
 	var segs := _fence_segments(x, y, "bars")
 	# Keep the sampled chip tone as a faint influence only; the bars
 	# themselves stay iron grey in every mapset.
-	var variant := _bars_variant()
+	var variant := _bars_variant(x, y)
 	var framed := variant in ["frame", "gate"]
 	var iron := _pal(x, y, Color(0.36, 0.38, 0.42), 0, 1.0)
 	var dark := iron.darkened(0.30)
@@ -5939,7 +6689,7 @@ func _bars_cell(p: Vector3, x: int, y: int) -> void:
 	# Pillar tone follows the sheet: Darkness pillars are blue-grey,
 	# Autumn reddish, Gloomy/Graveyard grey-green, the rest pale stone.
 	var stone_base := Color(0.64, 0.62, 0.57)
-	match _chip_sheet:
+	match _cell_sheet_at(x, y) + ".bmp":
 		"darkness.bmp":
 			stone_base = Color(0.42, 0.46, 0.72)
 		"autumn.bmp":
@@ -6368,22 +7118,48 @@ func _lava_cell(p: Vector3, x: int, y: int) -> void:
 			rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
-func _well_at(root: Node3D) -> void:
+func _well_at(root: Node3D, col: Color = Color(0.55, 0.54, 0.57)) -> void:
+	# A well, not a clay pipe (2026-12-25 live report): stone
+	# ring wall with a dark mouth, wooden posts, crossbar
+	# with rope and bucket, pitched roof.
 	var holder := Node3D.new()
 	root.add_child(holder)
-	_cylinder(holder, Vector3(0, 0.26, 0), 0.36, 0.52, Color(0.58, 0.57, 0.60))
-	_cylinder(holder, Vector3(0, 0.5, 0), 0.29, 0.06, Color(0.15, 0.28, 0.40))
-	for dx in [-0.34, 0.34]:
-		_box(holder, Vector3(dx, 0.75, 0), Vector3(0.08, 1.0, 0.08), Color(0.45, 0.32, 0.20))
-	_box(holder, Vector3(0, 1.28, 0), Vector3(1.0, 0.08, 0.85), Color(0.72, 0.34, 0.26))
+	_well_body(holder, Vector3.ZERO, col)
+
+
+func _well_body(parent: Node, p: Vector3,
+		col: Color = Color(0.55, 0.54, 0.57)) -> void:
+	var stone := col
+	var wood := _obj_dark.lightened(0.15)
+	for layer in 3:
+		for i in 10:
+			var a := TAU * (float(i) + 0.5 * float(layer % 2)) / 10.0
+			var blk := _box(parent,
+				p + Vector3(sin(a) * 0.34, 0.09 + 0.17 * float(layer),
+					cos(a) * 0.34),
+				Vector3(0.23, 0.16, 0.13),
+				stone.darkened(0.06 * float((i + layer) % 3)))
+			blk.rotation_degrees.y = rad_to_deg(a)
+	_cylinder(parent, p + Vector3(0, 0.50, 0), 0.30, 0.04,
+		Color(0.05, 0.08, 0.12))
+	for dx in [-0.40, 0.40]:
+		_box(parent, p + Vector3(dx, 0.75, 0), Vector3(0.09, 1.5, 0.09), wood)
+	var bar := _cylinder(parent, p + Vector3(0, 1.18, 0), 0.045, 0.86,
+		wood.darkened(0.1))
+	bar.rotation_degrees.z = 90.0
+	_cylinder(parent, p + Vector3(0, 0.92, 0), 0.012, 0.52,
+		Color(0.75, 0.68, 0.52))
+	_cylinder(parent, p + Vector3(0, 0.60, 0), 0.11, 0.16,
+		Color(0.50, 0.38, 0.24))
+	for sgn in [-1.0, 1.0]:
+		var roof := _box(parent,
+			p + Vector3(0, 1.62, sgn * 0.24),
+			Vector3(1.05, 0.05, 0.58), Color(0.62, 0.30, 0.22))
+		roof.rotation_degrees.x = sgn * 38.0
 
 
 func _well(p: Vector3) -> void:
-	_cylinder(self, p + Vector3(0, 0.26, 0), 0.36, 0.52, Color(0.58, 0.57, 0.60))
-	_cylinder(self, p + Vector3(0, 0.5, 0), 0.29, 0.06, Color(0.15, 0.28, 0.40))
-	for dx in [-0.34, 0.34]:
-		_box(self, p + Vector3(dx, 0.75, 0), Vector3(0.08, 1.0, 0.08), Color(0.45, 0.32, 0.20))
-	_prism(p + Vector3(0, 1.22, 0), 1.0, 0.85, 0.34, true, Color(0.72, 0.34, 0.26))
+	_well_body(self, p)
 
 
 func _lamp(p: Vector3) -> void:
@@ -6536,6 +7312,13 @@ func _build_roofs() -> void:
 	for b in _buildings:
 		if String(b["roof_style"]) == "none":
 			continue
+		# Colour adaptation (mono etc.) from this building's
+		# own wall sheet, not the centre sheet.
+		var bwalls: Dictionary = b.get("walls", {})
+		if not bwalls.is_empty():
+			var widx := int(bwalls.keys()[0])
+			if widx >= 0 and widx < _cell_profile_grid.size():
+				_ctx_profile = _cell_profile_grid[widx]
 		var rects := _roof_rectangles(b)
 		if rects.is_empty():
 			continue
@@ -6694,8 +7477,9 @@ func _prism(center: Vector3, w: float, d: float, h: float,
 ## "gra:DIR" first, then "gra", then glob patterns. Compass dirs
 ## (N/E/S/W) normalize to B/R/F/L for the variant and rotate the
 ## solid. Person objects and unknown graphics fall back to the same
-## front/back inflate solid as characters (never vanish); a missing
-## graphic becomes a crate.
+## front/back inflate solid as characters (never vanish); a named
+## graphic whose BMP is missing/unreadable becomes a solid "?"
+## (2026-12-25 user request), never the villager default.
 
 var _object_table: Dictionary = {}
 
@@ -6707,12 +7491,27 @@ func _build_objects(sample: Dictionary) -> void:
 		_build_object(obj_v)
 
 
-func _object_entry(graphic: String, dir_letter: String) -> Dictionary:
+func _object_entry(graphic: String, dir_letter: String,
+		debu: bool = true) -> Dictionary:
 	var entries: Dictionary = _object_table.get("entries", {})
+	var found: Dictionary = {}
 	if entries.has(graphic + ":" + dir_letter):
-		return entries[graphic + ":" + dir_letter]
-	if entries.has(graphic):
-		return entries[graphic]
+		found = entries[graphic + ":" + dir_letter]
+	elif entries.has(graphic):
+		found = entries[graphic]
+	if not found.is_empty():
+		# Mixed sheets: small frame is a person, debu frame
+		# is a thing (t_gate small = waitress, debu =
+		# portal bowl; placed E small she rendered as the
+		# bowl, 2026-12-26 live report).  small_part /
+		# debu_part override the part per size.
+		var override := String(found.get(
+			"debu_part" if debu else "small_part", ""))
+		if override != "":
+			var out := found.duplicate()
+			out["part"] = override
+			return out
+		return found
 	for pat_v in _object_table.get("patterns", []):
 		var pat: Dictionary = pat_v
 		if graphic.match(String(pat.get("match", ""))):
@@ -6720,69 +7519,345 @@ func _object_entry(graphic: String, dir_letter: String) -> Dictionary:
 	return _object_table.get("fallback", {"part": "inflate"})
 
 
+func _object_entry_explicit(graphic: String, dir_letter: String,
+		debu: bool = true) -> Dictionary:
+	# Same lookup as _object_entry, but {} when only the fallback
+	# would match.  The character viewer lists every BMP sheet,
+	# most of them person sheets with no object entry at all:
+	# those must keep walking there, while a sheet the table
+	# explicitly calls a thing must stand still exactly as it
+	# does on the real map (2026-12-25 live report: thing-like
+	# graphics walked in the viewer, which built every sheet as
+	# a person and never consulted this table).
+	if _object_table.is_empty():
+		_object_table = _load_json("res://data/object_parts.json")
+	var entries: Dictionary = _object_table.get("entries", {})
+	if entries.has(graphic + ":" + dir_letter) \
+			or entries.has(graphic):
+		return _object_entry(graphic, dir_letter, debu)
+	for pat_v in _object_table.get("patterns", []):
+		var pat: Dictionary = pat_v
+		if graphic.match(String(pat.get("match", ""))):
+			return pat
+	return {}
+
+
+func _kb_safe_context(graphic: String, variant: String,
+		obj_name: String) -> bool:
+	# kb-set05 B is one graphic for both the Murder Club
+	# manager-room safe and guide boards / signposts: in the
+	# world data both are BD with an empty name, so direction
+	# and name do not separate them (checked against the
+	# Murder Club phi.od, 2026-12-25).  The area name does:
+	# the safe stands in the manager room, the boards do not.
+	# An explicit safe name also counts, for other worlds.
+	if graphic != "kb-set05" or variant != "B":
+		return false
+	return obj_name.contains("金庫") or _area_name.contains("支配人室")
+
+
+func _object_bmp_palette(graphic: String, variant: String,
+		debu: bool) -> Dictionary:
+	# Shared object parts used to render every design/colour
+	# variant of a sheet identically (2026-12-26 user report).
+	# Many sheets carry the variant in the row itself (flag
+	# colours, crystal colours, magic-circle designs, tree
+	# colours), so sample the actual BMP frame for this row:
+	# main / accent / dark / light tones plus the silhouette
+	# aspect, and let the shared part wear them.
+	var key := graphic + "|" + variant + ("|D" if debu else "|S")
+	if _obj_pal_cache.has(key):
+		return _obj_pal_cache[key]
+	var out := {}
+	var path := _find_graphic(graphic)
+	var img := _load_bmp_image(path) if path != "" else null
+	if img != null and img.get_width() >= 96 and img.get_height() >= 128:
+		var row: int = {"B": 0, "R": 1, "F": 2, "L": 3}.get(variant, 2)
+		var ox := 32 if debu else 0
+		var w := 32 if debu else 16
+		var counts := {}
+		var sums := {}
+		var minx := w
+		var maxx := -1
+		var miny := 32
+		var maxy := -1
+		for yy in 32:
+			for xx in w:
+				var c := img.get_pixel(ox + xx, row * 32 + yy)
+				if c.a < 0.5 or (c.r < 0.05 and c.g > 0.45
+						and c.g < 0.56 and c.b > 0.45 and c.b < 0.56):
+					continue
+				minx = mini(minx, xx)
+				maxx = maxi(maxx, xx)
+				miny = mini(miny, yy)
+				maxy = maxi(maxy, yy)
+				var q := Vector3i(int(c.r * 7.0), int(c.g * 7.0),
+					int(c.b * 7.0))
+				counts[q] = int(counts.get(q, 0)) + 1
+				sums[q] = (sums.get(q, Vector3.ZERO) as Vector3) \
+					+ Vector3(c.r, c.g, c.b)
+		if maxx >= 0 and not counts.is_empty():
+			var clusters: Array = []
+			for q in counts:
+				var n := int(counts[q])
+				var avg: Vector3 = (sums[q] as Vector3) / float(n)
+				clusters.append([n, Color(avg.x, avg.y, avg.z)])
+			clusters.sort_custom(func(a: Array, b: Array) -> bool:
+				return int(a[0]) > int(b[0]))
+			# Main: biggest cluster that is not the black outline,
+			# weighted toward saturated mid tones.
+			var main: Color = clusters[0][1]
+			var best := -1.0
+			for cl in clusters:
+				var c2: Color = cl[1]
+				var lum := c2.get_luminance()
+				if lum < 0.04:
+					continue
+				var score := float(cl[0]) * (0.55 + c2.s)
+				if score > best:
+					best = score
+					main = c2
+			# Accent: biggest cluster far in hue/lightness from main.
+			var accent := main.lightened(0.25)
+			best = -1.0
+			for cl in clusters:
+				var c3: Color = cl[1]
+				if c3.get_luminance() < 0.04:
+					continue
+				var dh := absf(c3.h - main.h)
+				dh = minf(dh, 1.0 - dh)
+				if dh < 0.08 and absf(c3.get_luminance()
+						- main.get_luminance()) < 0.18:
+					continue
+				var score2 := float(cl[0]) * (0.4 + dh * 2.0 + c3.s)
+				if score2 > best:
+					best = score2
+					accent = c3
+			var dark: Color = clusters[0][1]
+			var light: Color = clusters[0][1]
+			for cl in clusters:
+				var c4: Color = cl[1]
+				if c4.get_luminance() < dark.get_luminance() \
+						and c4.get_luminance() > 0.03:
+					dark = c4
+				if c4.get_luminance() > light.get_luminance():
+					light = c4
+			out = {"main": main, "accent": accent, "dark": dark,
+				"light": light,
+				"bw": float(maxx - minx + 1) * (1.0 if debu else 2.0),
+				"bh": float(maxy - miny + 1)}
+	_obj_pal_cache[key] = out
+	return out
+
+
+func _magnify_scale(magnify: Variant, debu: bool) -> Vector3:
+	# Philly giant setting (#ex-obj S w h z name): w/h are
+	# the drawn size in sprite pixels, replacing the source
+	# frame size (small 16x32 / debu 32x32), exactly as
+	# NeoPHI's _magnified_dst.  Depth follows the width.
+	if magnify == null or not (magnify is Dictionary):
+		return Vector3.ONE
+	var m: Dictionary = magnify
+	var sx := float(m.get("w", 0)) / (32.0 if debu else 16.0)
+	var sy := float(m.get("h", 0)) / 32.0
+	if sx <= 0.0 or sy <= 0.0:
+		return Vector3.ONE
+	return Vector3(sx, sy, sx)
+
+
+func _magnify_lift(magnify: Variant) -> float:
+	# NeoPHI dst: dy = base_y - (((h - 32) * 5) / 6 + z), so
+	# the feet sit (h - 32) / 6 - z px below the normal feet;
+	# in world units that is a lift of (z - (h - 32) / 6) px.
+	if magnify == null or not (magnify is Dictionary):
+		return 0.0
+	var m: Dictionary = magnify
+	return (float(m.get("z", 0))
+		- (float(m.get("h", 32)) - 32.0) / 6.0) * 0.036
+
+
+func _magnify_sig(magnify: Variant) -> String:
+	if magnify == null or not (magnify is Dictionary):
+		return ""
+	var m: Dictionary = magnify
+	return "%d,%d,%d" % [int(m.get("w", 0)), int(m.get("h", 0)),
+		int(m.get("z", 0))]
+
+
 func _build_object(obj: Dictionary) -> void:
 	var x := int(obj.get("x", 0))
 	var y := int(obj.get("y", 0))
-	var graphic := String(obj.get("graphic", ""))
+	var graphic := String(obj.get("graphic", "")).strip_edges()
 	var dir2 := String(obj.get("dir", "FD"))
 	var letter := dir2.substr(0, 1)
 	var debu := dir2.length() > 1 and dir2.substr(1, 1) == "D"
 	var variant: String = {"N": "B", "E": "R", "S": "F", "W": "L"}.get(letter, letter)
-	var entry := _object_entry(graphic, variant)
+	var entry := _object_entry(graphic, variant,
+		debu or String(obj.get("gigant", "")) == "B"
+		or bool(obj.get("big", false)))
 	var part := String(entry.get("part", "inflate"))
+	if _kb_safe_context(graphic, variant, String(obj.get("name", ""))):
+		part = "safe"
 	var default_code := int(obj.get("default", 0))
-	# The server type code says what a missing graphic is:
-	# 0x81 signboard, 0x82 magic effect, 0x70/0x75 plain object.
+	# The server type code still says what a missing graphic is
+	# when it is unambiguous: 0x81 signboard, 0x82 magic effect.
 	# WM's gate signboards use graphic "signbd", which has no BMP
 	# in the package; without the type code they fell through to
 	# the villager default and stood there as a man
-	# (2026-12-24 live report).
-	if part == "inflate" and _find_graphic(graphic) == "":
+	# (2026-12-24 live report).  Graphic rule (2026-12-26 user):
+	# a specified graphic with no BMP is the unknown "?" solid,
+	# even when the object table knows a part for the name
+	# (TrainingDummy / Butudan / LANU_Sink etc. have no BMP in
+	# the package); only the unambiguous type codes keep their
+	# form (0x81 signboard, 0x82 magic effect).  No graphic
+	# setting at all keeps the type's initial graphic below.
+	if graphic == "human" and _find_graphic(graphic) == "" \
+			and default_code != 0x40:
+		# Same server placeholder as actors: no graphic
+		# setting, not a specified missing BMP.
+		graphic = ""
+	if graphic != "" and _find_graphic(graphic) == "":
 		if default_code == 0x81:
 			part = "signboard"
 		elif default_code == 0x82:
 			part = "magic_circle"
-		elif default_code in [0x70, 0x75]:
-			part = "crate_goods"
+		else:
+			part = "unknown_question"
+	elif graphic == "" and default_code == 0x81:
+		part = "signboard"
+	elif graphic == "" and default_code == 0x82:
+		part = "magic_circle"
 	var root := Node3D.new()
 	var gigant := String(obj.get("gigant", ""))
 	var big := gigant == "B" or bool(obj.get("big", false))
 	var root_y := maxf(_terrain_h_at(x, y), 0.0)
 	if _part_at(x, y) in ["water", "deep_water", "water_edge"]:
-		root_y = -0.12  # sit on the lowered water surface
+		root_y = WATER_Y  # sit on the lowered water surface
 	root.position = _cell_pos(x, y) \
 		+ Vector3(0.5 if big else 0.0, root_y, 0.5 if big else 0.0)
+	if graphic in ["Rg_Funsui", "Rg_Mahoujin"]:
+		# 2x2 quadrant sheet (BD top-left, RD top-right, LD
+		# bottom-left, FD bottom-right): build one full-size
+		# part at the set centre from the BD cell only, instead
+		# of four small copies (all-object check 2026-12-24).
+		if variant != "B":
+			add_child(root)
+			return
+		root.position += Vector3(0.5, 0.0, 0.5)
+		root.scale = Vector3(1.9, 1.9, 1.9)
 	if big:
 		root.scale = Vector3(1.85, 1.85, 1.85)
+	if obj.get("magnify") != null:
+		# Giant setting replaces the drawn size outright
+		# (NeoPHI returns the magnified dst before the 2x2
+		# size), so it overrides the big scale too.
+		root.scale = _magnify_scale(obj.get("magnify"), debu or big)
+		root.position.y += _magnify_lift(obj.get("magnify"))
 	root.rotation_degrees.y = {"F": 0.0, "S": 0.0, "R": 90.0, "E": 90.0,
 		"B": 180.0, "N": 180.0, "L": -90.0, "W": -90.0}.get(letter, 0.0)
-	if part in ["scroll", "book_red", "crown", "flames"]:
-		# kb-set04 rows are item variants, not facings: the scroll /
-		# book / crown / flames face the viewer in 2D whatever row
-		# letter selected them, so do not turn them edge-on.
+	if part in ["scroll", "book_red", "crown", "flames", "safe", "notice_board",
+			"sign_inn", "sign_weapon", "sign_armor", "sign_magic",
+			"sign_potion", "sign_shield", "sign_food",
+			"grave_cross", "shield_sword", "altar_cross", "inflate_row",
+			"altar_front", "bed_red", "stool_red", "stone_wall"]:
+		# kb-set rows are variants, not facings: the row letter
+		# selects which object it is (safe / shop sign / cross),
+		# and in 2D it always faces the viewer, so do not turn
+		# it edge-on or backwards.
 		root.rotation_degrees.y = 0.0
 	add_child(root)
 	var obj_name := String(obj.get("name", "")).strip_edges()
 	if obj_name != "" and obj_name != graphic:
 		_add_name_plate(root, obj_name)
+	if part == "unknown_question":
+		var ubody := Node3D.new()
+		root.add_child(ubody)
+		_build_unknown_question(ubody)
+		return
+	var pal := _object_bmp_palette(graphic, variant, debu or big)
+	if not pal.is_empty():
+		_obj_accent = pal["accent"]
+		_obj_dark = pal["dark"]
+		_obj_light = pal["light"]
 	var col := Color.html(String(entry.get("color", "#8a6a44")))
-	if part == "person" or part == "inflate" or part == "corpse":
+	if not entry.has("color") and not pal.is_empty():
+		col = pal["main"]
+	if not pal.is_empty() and part not in ["person", "inflate",
+			"inflate_row", "corpse", "goddess_statue"] and not big \
+			and obj.get("magnify") == null:
+		# Reflect the BMP silhouette proportions on the shared
+		# part (wide / tall variants stop looking identical).
+		var sx := clampf(float(pal["bw"]) / 24.0, 0.78, 1.18)
+		var sy := clampf(float(pal["bh"]) / 28.0, 0.80, 1.18)
+		root.scale = root.scale * Vector3(sx, sy, sx)
+	if part == "person" or part == "inflate" or part == "inflate_row" or part == "corpse":
 		var lying := part == "corpse" or _is_corpse_name(graphic) \
 			or _is_corpse_name(String(obj.get("name", "")))
 		var body := Node3D.new()
 		root.add_child(body)
+		var lying_sprite := lying and _is_lying_sprite(graphic)
 		if lying:
-			body.rotation_degrees.x = 90.0
-			body.position = Vector3(0, 0.20, -0.42)
+			# Flat 2D plate on the floor (v0.1.104).  A
+			# lying sheet's row already is the facing, so
+			# the root must not also turn by the letter;
+			# a standing sheet's front picture is laid
+			# down and the letter orients it.
+			if lying_sprite:
+				root.rotation_degrees.y = 0.0
+			if _build_corpse_plate(body, graphic,
+					{"B": 0, "R": 1, "F": 2, "L": 3}.get(
+						variant, 2) if lying_sprite else 2):
+				return
 		var actor := {"graphic": graphic, "debu": debu or big, "dir": "S",
 			"default_code": default_code if default_code != 0 else 1,
+			"static": part != "person",
 			"name": String(obj.get("name", graphic))}
+		if lying_sprite:
+			actor["debu"] = true
+			actor["row"] = {"B": 0, "R": 1, "F": 2, "L": 3}.get(variant, 2)
+		if part == "inflate_row":
+			# Row-variant thing sheet: inflate only the variant
+			# row's large frame (front = back = that row), still.
+			# The plain inflate mixes the F and B rows, which on
+			# these sheets are different things (the red/green
+			# trash-bin oval, 2026-12-25).  The small frame is
+			# often a person on mixed sheets, so force large.
+			actor["debu"] = true
+			actor["row"] = {"B": 0, "R": 1, "F": 2, "L": 3}.get(variant, 2)
 		if _build_voxel_actor(body, actor):
 			return
-		if lying:
-			_obj_corpse_fallback(root, col)
+		_build_unknown_question(root)
+		return
+	if part == "goddess_statue":
+		# t_goddess / t_goddessb (real BMP): pale stone goddess
+		# with long hair and a halo ring, robe to the feet.
+		# The generic statue cone+sphere read as a pawn
+		# (2026-12-26 live report), so inflate the sheet itself
+		# (its colours are already stone) on a pedestal and add
+		# the halo the front sprite draws behind her head.
+		var stone := Color(0.62, 0.63, 0.66)
+		_box(root, Vector3(0, 0.09, 0), Vector3(0.72, 0.18, 0.72),
+			stone.darkened(0.12))
+		_box(root, Vector3(0, 0.23, 0), Vector3(0.56, 0.10, 0.56),
+			stone)
+		var gbody := Node3D.new()
+		gbody.position = Vector3(0, 0.28, 0)
+		gbody.scale = Vector3.ONE * 0.82
+		root.add_child(gbody)
+		# Front row large frame only: the sheet's B/R/L rows
+		# are other poses with a drawn halo disc, and the
+		# dual front/side switch collapsed them into a blob
+		# (2026-12-26 "女神像が直ってないかも").  No extra
+		# torus: the halo is already in the sprite.
+		if not _build_voxel_actor(gbody, {"graphic": graphic,
+				"debu": true, "row": 2, "dir": "S", "static": true,
+				"name": graphic}):
+			_obj_statue(root, col)
 			return
-		part = "crate_goods"
+		return
+	if part in _SIMPLE_PARTS:
+		_obj_simple(root, part, col)
+		return
 	match part:
 		"table_round": _obj_table_round(root, col)
 		"table_long": _obj_table_long(root, col)
@@ -6793,36 +7868,43 @@ func _build_object(obj: Dictionary) -> void:
 		"bookshelf": _obj_bookshelf(root, col)
 		"cabinet": _obj_cabinet(root, col)
 		"barrel": _obj_barrel(root, col)
-		"crate_goods": _crate_at(root)
+		"crate_goods": _crate_at(root, col)
 		"chest": _obj_chest(root, col)
 		"stele": _obj_stele(root, col)
-		"statue": _obj_statue(root)
-		"spirit_statue": _obj_spirit_statue(root)
-		"rockpile": _rock_at(root)
-		"stairs_obj": _stairs_at(root)
-		"stove": _obj_stove(root)
+		"safe": _obj_safe(root, col)
+		"notice_board": _obj_notice_board(root, col)
+		"sign_food": _obj_sign_board(root, col, "food")
+		"statue": _obj_statue(root, col)
+		"spirit_statue": _obj_spirit_statue(root, col)
+		"rockpile": _rock_at(root, col)
+		"stairs_obj": _stairs_at(root, "up", col)
+		"stove": _obj_stove(root, col)
 		"fireplace": _obj_fireplace(root, col)
 		"flowers": _obj_flowers(root, col)
-		"torch": _obj_torch(root)
-		"lantern": _obj_lantern(root)
-		"fountain": _obj_fountain(root)
+		"trash_bin": _obj_trash_bin(root, col)
+		"flowers_box": _obj_flowers_box(root, col)
+		"flowers_pot": _obj_flowers_pot(root, col)
+		"flowers_pot_red": _obj_flowers_pot(root, col, true)
+		"torch": _obj_torch(root, col)
+		"lantern": _obj_lantern(root, col)
+		"fountain": _obj_fountain(root, col)
 		"magic_circle": _obj_magic_circle(root, col)
-		"flag": _obj_flag(root)
+		"flag": _obj_flag(root, col)
 		"crystal": _obj_crystal(root, col)
 		"cabbage": _obj_cabbage(root)
 		"carrot": _obj_carrot(root)
 		"door_panel": _obj_door_panel(root, col)
-		"clock": _obj_clock(root)
-		"basket": _obj_basket(root)
+		"clock": _obj_clock(root, col)
+		"basket": _obj_basket(root, col)
 		"gate": _obj_gate(root, col)
 		"banner": _obj_banner(root, col)
-		"signboard": _signpost_at(root)
-		"well": _well_at(root)
+		"signboard": _signpost_at(root, col)
+		"well": _well_at(root, col)
 		"ship": _obj_ship(root, col)
-		"water_tub": _obj_water_tub(root)
-		"pot": _obj_pot(root)
-		"crystal_table": _obj_crystal_table(root)
-		"stone_wall": _obj_stone_wall(root)
+		"water_tub": _obj_water_tub(root, col)
+		"pot": _obj_pot(root, col)
+		"crystal_table": _obj_crystal_table(root, col)
+		"stone_wall": _obj_stone_wall(root, col)
 		"sign_inn": _obj_sign_board(root, col, "inn")
 		"sign_weapon": _obj_sign_board(root, col, "weapon")
 		"sign_armor": _obj_sign_board(root, col, "armor")
@@ -6831,29 +7913,265 @@ func _build_object(obj: Dictionary) -> void:
 		"sign_shield": _obj_sign_board(root, col, "shield")
 		"bed_red": _obj_bed(root, Color(0.72, 0.30, 0.30))
 		"stool_red": _obj_stool(root, Color(0.62, 0.22, 0.24))
-		"grave_cross": _obj_grave_cross(root)
-		"shield_sword": _obj_shield_sword(root)
-		"altar_cross": _obj_altar_cross(root)
-		"altar_front": _obj_altar_front(root)
-		"stairs_down_obj": _stairs_at(root, "down")
-		"stairs_up_obj": _stairs_at(root, "up")
-		"book_red": _obj_book(root)
-		"scroll": _obj_scroll(root)
-		"crown": _obj_crown(root)
-		"flames": _obj_flames(root)
+		"grave_cross": _obj_grave_cross(root, col)
+		"shield_sword": _obj_shield_sword(root, col)
+		"altar_cross": _obj_altar_cross(root, col)
+		"altar_front": _obj_altar_front(root, col)
+		"stairs_down_obj": _stairs_at(root, "down", col)
+		"stairs_up_obj": _stairs_at(root, "up", col)
+		"book_red": _obj_book(root, col)
+		"scroll": _obj_scroll(root, col)
+		"crown": _obj_crown(root, col)
+		"flames": _obj_flames(root, col)
 		"corpse": _obj_corpse_fallback(root, col)
-		_: _crate_at(root)
+		"arrow": _obj_arrow(root, false)
+		"arrow_down": _obj_arrow(root, true)
+		"pumpkin": _obj_pumpkin(root)
+		"piano": _obj_piano(root, col)
+		"bench": _obj_bench(root, col)
+		"machine": _obj_machine(root, col)
+		"trophy": _obj_trophy(root)
+		"tree_obj": _obj_tree_obj(root, col)
+		"fence_obj": _obj_fence_obj(root, col)
+		"tower": _obj_tower(root, col)
+		"banquet": _obj_banquet(root)
+		"carriage": _obj_carriage(root, col)
+		_: _crate_at(root, col)
 
 
-func _obj_table_round(r: Node3D, _col: Color) -> void:
-	var wood := Color(0.62, 0.47, 0.30)
+const _SIMPLE_PARTS := ["portal_bowl", "mimic_chest", "gift_box", "hat",
+	"bollard", "rope_coil", "anchor", "rope_railing", "field_plot",
+	"gold_pile", "staff", "chalice", "panel", "stump", "rune_glyphs",
+	"sword_stand", "armor_stand", "bottle", "globe", "ship_wheel",
+	"framed_map", "keyhole", "mushroom", "glow_marker", "brazier",
+	"brazier_unlit", "door_bars", "sink_counter", "altar_cabinet",
+	"stone_altar"]
+
+
+func _obj_simple(r: Node3D, part: String, col: Color) -> void:
+	# Small still props from the 2026-12-25 all-object BMP
+	# audit: rows that are different things get their own
+	# part instead of the sheet's generic one.
+	var wood := _obj_dark.lightened(0.18)
+	var metal := col
+	var gold := _obj_accent
+	match part:
+		"portal_bowl":
+			_cylinder(r, Vector3(0, 0.18, 0), 0.42, 0.36, Color(0.55, 0.42, 0.20))
+			_cylinder(r, Vector3(0, 0.38, 0), 0.36, 0.05, col, 1.2)
+			_sphere(r, Vector3(0, 0.55, 0), 0.16, col, Vector3(1, 1.4, 1), 1.4)
+		"mimic_chest":
+			_obj_chest(r, col)
+			for dx in [-0.16, 0.16]:
+				_sphere(r, Vector3(dx, 0.48, 0.30), 0.07, Color(0.95, 0.95, 0.95))
+				_sphere(r, Vector3(dx, 0.48, 0.36), 0.035, Color(0.05, 0.05, 0.05))
+			for i in 5:
+				_cone(r, Vector3(-0.24 + 0.12 * float(i), 0.30, 0.31),
+					0.035, 0.10, Color(0.95, 0.95, 0.90))
+		"gift_box":
+			_box(r, Vector3(0, 0.26, 0), Vector3(0.72, 0.52, 0.72), col)
+			_box(r, Vector3(0, 0.27, 0), Vector3(0.76, 0.54, 0.16),
+				_obj_accent)
+			_box(r, Vector3(0, 0.27, 0), Vector3(0.16, 0.54, 0.76),
+				_obj_accent)
+			_sphere(r, Vector3(0, 0.60, 0), 0.12, _obj_accent,
+				Vector3(1.4, 0.6, 1.0))
+		"hat":
+			_cylinder(r, Vector3(0, 0.06, 0), 0.46, 0.05, col)
+			_sphere(r, Vector3(0, 0.10, 0), 0.30, col, Vector3(1, 0.75, 1))
+			_cylinder(r, Vector3(0, 0.14, 0), 0.31, 0.08, col.darkened(0.3))
+		"bollard":
+			_cylinder(r, Vector3(0, 0.30, 0), 0.20, 0.60, metal)
+			_cylinder(r, Vector3(0, 0.62, 0), 0.24, 0.08, metal.darkened(0.15))
+			for j in 3:
+				var ring := MeshInstance3D.new()
+				var rm := TorusMesh.new()
+				rm.inner_radius = 0.20
+				rm.outer_radius = 0.24
+				ring.mesh = rm
+				ring.material_override = _mat(_obj_accent.lightened(0.15))
+				ring.position = Vector3(0, 0.18 + 0.14 * float(j), 0)
+				r.add_child(ring)
+		"rope_coil":
+			for j in 3:
+				var ring2 := MeshInstance3D.new()
+				var rm2 := TorusMesh.new()
+				rm2.inner_radius = 0.22 - 0.03 * float(j)
+				rm2.outer_radius = 0.38 - 0.03 * float(j)
+				ring2.mesh = rm2
+				ring2.material_override = _mat(_obj_accent.lightened(0.15))
+				ring2.position = Vector3(0, 0.07 + 0.11 * float(j), 0)
+				r.add_child(ring2)
+		"anchor":
+			_cylinder(r, Vector3(0, 0.45, 0), 0.045, 0.90, metal.darkened(0.2))
+			var cross := _cylinder(r, Vector3(0, 0.78, 0), 0.035, 0.55, metal)
+			cross.rotation_degrees.z = 90.0
+			for sgn in [-1.0, 1.0]:
+				var arm := _box(r, Vector3(sgn * 0.22, 0.10, 0),
+					Vector3(0.48, 0.07, 0.07), metal.darkened(0.2))
+				arm.rotation_degrees.z = sgn * -32.0
+				_cone(r, Vector3(sgn * 0.40, 0.24, 0), 0.09, 0.18, metal)
+		"rope_railing":
+			for dx in [-0.42, 0.42]:
+				_cylinder(r, Vector3(dx, 0.35, 0), 0.05, 0.70, wood)
+			for j in 2:
+				var rope := _cylinder(r, Vector3(0, 0.62 - 0.22 * float(j), 0),
+					0.025, 0.88, _obj_accent.lightened(0.15))
+				rope.rotation_degrees.z = 90.0
+		"field_plot":
+			_box(r, Vector3(0, 0.05, 0), Vector3(0.96, 0.10, 0.96),
+				Color(0.42, 0.32, 0.20))
+			for i in 4:
+				_box(r, Vector3(-0.36 + 0.24 * float(i), 0.12, 0),
+					Vector3(0.13, 0.06, 0.92), Color(0.50, 0.38, 0.24))
+				_sphere(r, Vector3(-0.36 + 0.24 * float(i), 0.20, 0.18),
+					0.06, Color(0.35, 0.65, 0.30), Vector3(1, 0.7, 1))
+		"gold_pile":
+			_cone(r, Vector3(0, 0.22, 0), 0.42, 0.44, gold)
+			for i in 8:
+				var a := TAU * float(i) / 8.0
+				_cylinder(r, Vector3(sin(a) * 0.30, 0.05, cos(a) * 0.30),
+					0.09, 0.05, gold.lightened(0.15))
+			_box(r, Vector3(0.10, 0.42, 0.05), Vector3(0.22, 0.10, 0.12), gold)
+		"staff":
+			_cylinder(r, Vector3(0, 0.55, 0), 0.035, 1.10, wood.darkened(0.1))
+			_sphere(r, Vector3(0, 1.18, 0), 0.11, gold, Vector3.ONE, 0.5)
+		"chalice":
+			_cylinder(r, Vector3(0, 0.05, 0), 0.20, 0.06, gold)
+			_cylinder(r, Vector3(0, 0.28, 0), 0.05, 0.42, gold)
+			_cylinder(r, Vector3(0, 0.62, 0), 0.24, 0.30, gold)
+			_cylinder(r, Vector3(0, 0.78, 0), 0.20, 0.03,
+				_obj_accent, 0.4)
+		"panel":
+			_box(r, Vector3(0, 0.50, 0), Vector3(0.92, 1.0, 0.14), col)
+			_box(r, Vector3(0, 0.50, 0.08), Vector3(0.78, 0.86, 0.02),
+				_obj_accent)
+			_box(r, Vector3(0, 0.50, 0.10), Vector3(0.60, 0.68, 0.01),
+				_obj_light)
+		"stump":
+			_cylinder(r, Vector3(0, 0.22, 0), 0.34, 0.44, wood)
+			_cylinder(r, Vector3(0, 0.45, 0), 0.30, 0.03,
+				_obj_light)
+		"rune_glyphs":
+			_cylinder(r, Vector3(0, 0.02, 0), 0.44, 0.03,
+				Color(0.16, 0.18, 0.24))
+			for i in 10:
+				var a2 := TAU * float(i) / 10.0
+				var g := _box(r, Vector3(sin(a2) * 0.34, 0.05, cos(a2) * 0.34),
+					Vector3(0.05, 0.02, 0.12), col, 1.2)
+				g.rotation_degrees.y = rad_to_deg(a2)
+		"sword_stand":
+			_box(r, Vector3(0, 0.10, 0), Vector3(0.70, 0.12, 0.34), wood)
+			var blade := _box(r, Vector3(0, 0.30, 0),
+				Vector3(0.78, 0.05, 0.10), _obj_light)
+			blade.rotation_degrees.z = 8.0
+			_box(r, Vector3(-0.42, 0.24, 0), Vector3(0.16, 0.06, 0.08), wood)
+		"armor_stand":
+			_cylinder(r, Vector3(0, 0.45, 0), 0.05, 0.90, wood)
+			_sphere(r, Vector3(0, 1.02, 0), 0.17, metal, Vector3(1, 1.1, 1))
+			_box(r, Vector3(0, 0.68, 0), Vector3(0.46, 0.52, 0.30), metal)
+			_box(r, Vector3(0, 0.68, 0.17), Vector3(0.36, 0.42, 0.03),
+				metal.lightened(0.18))
+		"bottle":
+			_cylinder(r, Vector3(0, 0.28, 0), 0.17, 0.56, col)
+			_cylinder(r, Vector3(0, 0.68, 0), 0.06, 0.28, col)
+			_box(r, Vector3(0, 0.30, 0.16), Vector3(0.20, 0.24, 0.02),
+				Color(0.92, 0.88, 0.76))
+		"globe":
+			_cylinder(r, Vector3(0, 0.06, 0), 0.28, 0.08, wood)
+			_cylinder(r, Vector3(0, 0.24, 0), 0.05, 0.30, wood)
+			_sphere(r, Vector3(0, 0.68, 0), 0.34, col)
+			_sphere(r, Vector3(0.12, 0.78, 0.26), 0.13,
+				_obj_accent, Vector3(1, 0.8, 0.5))
+		"ship_wheel":
+			var wheel := MeshInstance3D.new()
+			var wm := TorusMesh.new()
+			wm.inner_radius = 0.30
+			wm.outer_radius = 0.37
+			wheel.mesh = wm
+			wheel.material_override = _mat(wood)
+			wheel.position = Vector3(0, 0.62, 0)
+			wheel.rotation_degrees.x = 90.0
+			r.add_child(wheel)
+			for i in 4:
+				var spoke := _cylinder(r, Vector3(0, 0.62, 0), 0.025, 0.92, wood)
+				spoke.rotation_degrees.z = 45.0 * float(i)
+			_box(r, Vector3(0, 0.18, 0), Vector3(0.40, 0.36, 0.30), wood)
+		"framed_map":
+			_box(r, Vector3(0, 0.62, 0), Vector3(0.84, 0.68, 0.06), wood)
+			_box(r, Vector3(0, 0.62, 0.04), Vector3(0.72, 0.56, 0.02),
+				_obj_light)
+			_box(r, Vector3(-0.10, 0.66, 0.06), Vector3(0.34, 0.20, 0.01),
+				_obj_accent)
+		"keyhole":
+			_box(r, Vector3(0, 0.50, 0), Vector3(0.70, 1.0, 0.16),
+				Color(0.16, 0.16, 0.18))
+			_sphere(r, Vector3(0, 0.68, 0.10), 0.14, _obj_accent)
+			_box(r, Vector3(0, 0.42, 0.10), Vector3(0.14, 0.34, 0.04),
+				_obj_accent)
+		"mushroom":
+			_cylinder(r, Vector3(0, 0.20, 0), 0.13, 0.40,
+				_obj_light)
+			_sphere(r, Vector3(0, 0.46, 0), 0.34, col, Vector3(1, 0.55, 1))
+		"glow_marker":
+			_cylinder(r, Vector3(0, 0.03, 0), 0.36, 0.04, col, 1.5)
+		"brazier", "brazier_unlit":
+			_cylinder(r, Vector3(0, 0.52, 0), 0.34, 0.18, metal.darkened(0.2))
+			for i in 3:
+				var a3 := TAU * float(i) / 3.0
+				var leg := _cylinder(r,
+					Vector3(sin(a3) * 0.24, 0.22, cos(a3) * 0.24),
+					0.035, 0.50, metal.darkened(0.3))
+				leg.rotation_degrees.x = cos(a3) * 18.0
+				leg.rotation_degrees.z = -sin(a3) * 18.0
+			if part == "brazier":
+				_cone(r, Vector3(0, 0.78, 0), 0.16, 0.38,
+					Color(1.0, 0.60, 0.20))
+				_sphere(r, Vector3(0, 0.68, 0), 0.11,
+					Color(1.0, 0.85, 0.45), Vector3.ONE, 1.0)
+		"door_bars":
+			_box(r, Vector3(0, 0.55, -0.04), Vector3(0.86, 1.10, 0.06),
+				Color(0.20, 0.20, 0.22))
+			for i in 5:
+				_cylinder(r, Vector3(-0.32 + 0.16 * float(i), 0.55, 0.02),
+					0.028, 1.04, metal)
+			for j in 2:
+				_box(r, Vector3(0, 0.28 + 0.54 * float(j), 0.03),
+					Vector3(0.80, 0.06, 0.05), metal)
+		"sink_counter":
+			_obj_counter(r, Color(0.82, 0.85, 0.87))
+			_box(r, Vector3(0, 0.62, 0.05), Vector3(0.62, 0.06, 0.42),
+				Color(0.62, 0.68, 0.72))
+			_cylinder(r, Vector3(0, 0.82, -0.20), 0.03, 0.36, metal)
+			var spout := _cylinder(r, Vector3(0, 0.99, -0.08), 0.025, 0.28, metal)
+			spout.rotation_degrees.x = 90.0
+		"altar_cabinet":
+			_obj_cabinet(r, Color(0.35, 0.26, 0.19))
+			_box(r, Vector3(0, 0.78, 0.20), Vector3(0.52, 0.62, 0.04),
+				Color(0.20, 0.16, 0.12))
+			for dx in [-0.16, 0.16]:
+				_cylinder(r, Vector3(dx, 0.66, 0.26), 0.035, 0.22,
+					Color(0.95, 0.92, 0.85))
+				_sphere(r, Vector3(dx, 0.82, 0.26), 0.035,
+					Color(1.0, 0.80, 0.40), Vector3.ONE, 1.2)
+		"stone_altar":
+			_box(r, Vector3(0, 0.16, 0), Vector3(0.90, 0.32, 0.70),
+				Color(0.55, 0.54, 0.57))
+			_box(r, Vector3(0, 0.44, 0), Vector3(0.72, 0.24, 0.54),
+				Color(0.60, 0.59, 0.62))
+			_box(r, Vector3(0, 0.62, 0), Vector3(0.52, 0.12, 0.40),
+				Color(0.65, 0.64, 0.67))
+
+
+func _obj_table_round(r: Node3D, col: Color) -> void:
+	var wood := col
 	_cylinder(r, Vector3(0, 0.5, 0), 0.46, 0.07, wood)
 	_cylinder(r, Vector3(0, 0.25, 0), 0.09, 0.5, wood.darkened(0.15))
 	_cylinder(r, Vector3(0, 0.04, 0), 0.3, 0.08, wood.darkened(0.2))
 
 
-func _obj_table_long(r: Node3D, _col: Color) -> void:
-	var wood := Color(0.66, 0.50, 0.32)
+func _obj_table_long(r: Node3D, col: Color) -> void:
+	var wood := col
 	_box(r, Vector3(0, 0.52, 0), Vector3(0.95, 0.07, 0.62), wood)
 	for dx in [-0.4, 0.4]:
 		for dz in [-0.24, 0.24]:
@@ -6867,7 +8185,7 @@ func _obj_counter(r: Node3D, col: Color) -> void:
 
 
 func _obj_chair(r: Node3D, col: Color) -> void:
-	var wood := Color(0.58, 0.43, 0.28)
+	var wood := _obj_dark.lightened(0.15)
 	_box(r, Vector3(0, 0.34, 0), Vector3(0.46, 0.06, 0.44), col)
 	for dx in [-0.19, 0.19]:
 		for dz in [-0.18, 0.18]:
@@ -6881,26 +8199,26 @@ func _obj_stool(r: Node3D, col: Color) -> void:
 	for a in 4:
 		var t := TAU * float(a) / 4.0 + 0.4
 		_box(r, Vector3(cos(t) * 0.19, 0.18, sin(t) * 0.19),
-			Vector3(0.06, 0.37, 0.06), Color(0.55, 0.42, 0.28))
+			Vector3(0.06, 0.37, 0.06), _obj_dark.lightened(0.15))
 
 
 func _obj_bed(r: Node3D, col: Color) -> void:
-	var wood := Color(0.52, 0.38, 0.24)
+	var wood := _obj_dark.lightened(0.12)
 	_box(r, Vector3(0, 0.22, 0), Vector3(0.82, 0.3, 1.45), wood)
 	_box(r, Vector3(0, 0.42, 0.05), Vector3(0.76, 0.16, 1.36), col)
-	_box(r, Vector3(0, 0.5, 0.28), Vector3(0.78, 0.1, 0.85), Color(0.55, 0.65, 0.85))
+	_box(r, Vector3(0, 0.5, 0.28), Vector3(0.78, 0.1, 0.85), _obj_accent)
 	_box(r, Vector3(0, 0.52, -0.52), Vector3(0.6, 0.12, 0.34), Color(0.97, 0.96, 0.94))
 	_box(r, Vector3(0, 0.55, -0.74), Vector3(0.86, 0.95, 0.08), wood.darkened(0.1))
 	_box(r, Vector3(0, 0.32, 0.74), Vector3(0.86, 0.5, 0.08), wood.darkened(0.1))
 
 
-func _obj_bookshelf(r: Node3D, _col: Color) -> void:
-	var wood := Color(0.48, 0.34, 0.20)
+func _obj_bookshelf(r: Node3D, col: Color) -> void:
+	var wood := col
 	_box(r, Vector3(0, 0.75, -0.16), Vector3(0.95, 1.5, 0.08), wood.darkened(0.15))
 	for dx in [-0.46, 0.46]:
 		_box(r, Vector3(dx, 0.75, 0), Vector3(0.07, 1.5, 0.4), wood)
-	var book_cols := [Color(0.72, 0.3, 0.28), Color(0.3, 0.45, 0.75),
-		Color(0.35, 0.62, 0.38), Color(0.85, 0.68, 0.3), Color(0.55, 0.38, 0.68)]
+	var book_cols := [_obj_accent, _obj_light, _obj_dark.lightened(0.35),
+		col.lightened(0.25), col.darkened(0.25)]
 	for shelf in 3:
 		var y := 0.12 + float(shelf) * 0.46
 		_box(r, Vector3(0, y, 0), Vector3(0.95, 0.06, 0.4), wood)
@@ -6919,22 +8237,22 @@ func _obj_cabinet(r: Node3D, col: Color) -> void:
 	_box(r, Vector3(0, 0.65, 0), Vector3(0.9, 1.3, 0.45), col)
 	_box(r, Vector3(-0.22, 0.68, 0.24), Vector3(0.4, 1.1, 0.03), col.darkened(0.15))
 	_box(r, Vector3(0.22, 0.68, 0.24), Vector3(0.4, 1.1, 0.03), col.darkened(0.15))
-	_sphere(r, Vector3(-0.05, 0.68, 0.28), 0.035, Color(0.85, 0.7, 0.3))
-	_sphere(r, Vector3(0.05, 0.68, 0.28), 0.035, Color(0.85, 0.7, 0.3))
+	_sphere(r, Vector3(-0.05, 0.68, 0.28), 0.035, _obj_accent)
+	_sphere(r, Vector3(0.05, 0.68, 0.28), 0.035, _obj_accent)
 	_box(r, Vector3(0, 1.34, 0), Vector3(0.96, 0.08, 0.5), col.lightened(0.1))
 
 
-func _obj_barrel(r: Node3D, _col: Color) -> void:
-	var wood := Color(0.58, 0.42, 0.26)
+func _obj_barrel(r: Node3D, col: Color) -> void:
+	var wood := col
 	_cylinder(r, Vector3(0, 0.34, 0), 0.3, 0.68, wood)
 	_cylinder(r, Vector3(0, 0.34, 0), 0.325, 0.3, wood.lightened(0.06))
 	for y in [0.12, 0.56]:
-		_cylinder(r, Vector3(0, y, 0), 0.315, 0.05, Color(0.35, 0.33, 0.36))
+		_cylinder(r, Vector3(0, y, 0), 0.315, 0.05, _obj_dark)
 	_cylinder(r, Vector3(0, 0.69, 0), 0.27, 0.03, wood.lightened(0.15))
 
 
-func _crate_at(r: Node3D) -> void:
-	var wood := Color(0.66, 0.50, 0.32)
+func _crate_at(r: Node3D, col: Color = Color(0.66, 0.50, 0.32)) -> void:
+	var wood := col
 	_box(r, Vector3(0, 0.27, 0), Vector3(0.55, 0.55, 0.55), wood)
 	_box(r, Vector3(0, 0.27, 0.29), Vector3(0.57, 0.1, 0.03), wood.darkened(0.15))
 	_box(r, Vector3(0.18, 0.68, -0.1), Vector3(0.4, 0.28, 0.4), wood.lightened(0.07))
@@ -6943,9 +8261,9 @@ func _crate_at(r: Node3D) -> void:
 func _obj_chest(r: Node3D, col: Color) -> void:
 	_box(r, Vector3(0, 0.26, 0), Vector3(0.85, 0.52, 0.55), col)
 	_box(r, Vector3(0, 0.58, 0), Vector3(0.88, 0.14, 0.58), col.darkened(0.12))
-	_box(r, Vector3(0, 0.42, 0.29), Vector3(0.14, 0.2, 0.04), Color(0.85, 0.7, 0.3))
+	_box(r, Vector3(0, 0.42, 0.29), Vector3(0.14, 0.2, 0.04), _obj_accent)
 	for dx in [-0.36, 0.36]:
-		_box(r, Vector3(dx, 0.36, 0), Vector3(0.08, 0.72, 0.58), Color(0.4, 0.38, 0.4))
+		_box(r, Vector3(dx, 0.36, 0), Vector3(0.08, 0.72, 0.58), _obj_dark)
 
 
 func _obj_stele(r: Node3D, col: Color) -> void:
@@ -6956,27 +8274,192 @@ func _obj_stele(r: Node3D, col: Color) -> void:
 	_box(r, Vector3(0, 0.68, 0.12), Vector3(0.44, 0.62, 0.02), col.lightened(0.1))
 
 
-func _obj_statue(r: Node3D) -> void:
-	var stone := Color(0.62, 0.63, 0.66)
+func _obj_notice_board(r: Node3D, col: Color) -> void:
+	# kb-set05 B viewed whole-sheet: a dark board with pale
+	# writing on it -- a notice / guide board.  It was made a
+	# safe in v0.1.83 from the Murder Club manager-room use,
+	# but the same graphic is the guide board and signposts
+	# elsewhere, so every board became a safe (2026-12-25
+	# live report).  The graphic itself is the board.
+	var board := col if col != Color.html("#8a6a44") else Color(0.32, 0.32, 0.34)
+	for dx in [-0.36, 0.36]:
+		_box(r, Vector3(dx, 0.42, -0.04), Vector3(0.08, 0.84, 0.08),
+			Color(0.40, 0.28, 0.17))
+	_box(r, Vector3(0, 0.78, 0), Vector3(0.88, 0.62, 0.06), board)
+	_box(r, Vector3(0, 1.11, 0), Vector3(0.94, 0.06, 0.09),
+		board.darkened(0.15))
+	# Pale writing lines, as drawn on the BMP board.
+	for row in 3:
+		var w := 0.58 - 0.10 * float(row % 2)
+		_box(r, Vector3(-0.04 + 0.05 * float(row), 0.94 - 0.16 * float(row), 0.04),
+			Vector3(w, 0.045, 0.015), Color(0.82, 0.83, 0.85))
+
+
+func _obj_safe(r: Node3D, col: Color) -> void:
+	# A dark grey metal safe box.  Local +z is the front.
+	var body := col if col != Color.html("#8a6a44") else Color(0.30, 0.31, 0.34)
+	_box(r, Vector3(0, 0.46, 0), Vector3(0.82, 0.92, 0.62), body)
+	_box(r, Vector3(0, 0.95, 0), Vector3(0.88, 0.07, 0.68), body.lightened(0.10))
+	_box(r, Vector3(0, 0.04, 0), Vector3(0.88, 0.08, 0.68), body.darkened(0.18))
+	# Door face, recessed panel and glyph plate.
+	_box(r, Vector3(0, 0.46, 0.32), Vector3(0.70, 0.80, 0.04), body.darkened(0.10))
+	_box(r, Vector3(0, 0.52, 0.345), Vector3(0.56, 0.62, 0.02), body.lightened(0.06))
+	for row in 3:
+		_box(r, Vector3(-0.10, 0.68 - 0.16 * float(row), 0.36),
+			Vector3(0.30, 0.05, 0.015), Color(0.78, 0.79, 0.82))
+	# Dial and handle on the right of the door.
+	var dial := _cylinder(r, Vector3(0.20, 0.34, 0.36), 0.09, 0.05,
+		Color(0.72, 0.73, 0.76))
+	dial.rotation_degrees.x = 90.0
+	_sphere(r, Vector3(0.20, 0.34, 0.40), 0.035, Color(0.25, 0.25, 0.28))
+	_box(r, Vector3(0.30, 0.55, 0.36), Vector3(0.05, 0.22, 0.04),
+		Color(0.72, 0.73, 0.76))
+
+
+func _obj_arrow(r: Node3D, down: bool) -> void:
+	# point R/L: yellow direction arrow marker.
+	var col := Color(0.95, 0.78, 0.20)
+	_cylinder(r, Vector3(0, 0.03, 0), 0.34, 0.05, col.darkened(0.25))
+	var shaft := _box(r, Vector3(0, 0.55, 0), Vector3(0.16, 0.7, 0.10), col)
+	var head := _cone(r, Vector3(0, 1.05, 0), 0.30, 0.42, col)
+	if down:
+		shaft.position.y = 0.75
+		head.position.y = 0.32
+		head.rotation_degrees.x = 180.0
+
+
+func _obj_pumpkin(r: Node3D) -> void:
+	# LANU_Carrot large frame is pumpkins, not carrots.
+	_box(r, Vector3(0, 0.07, 0), Vector3(0.92, 0.14, 0.92), Color(0.42, 0.33, 0.23))
+	for dx in [-0.26, 0.26]:
+		for dz in [-0.26, 0.26]:
+			_sphere(r, Vector3(dx, 0.26, dz), 0.23, Color(0.90, 0.52, 0.16),
+				Vector3(1, 0.78, 1))
+			_cylinder(r, Vector3(dx, 0.46, dz), 0.035, 0.10, Color(0.35, 0.55, 0.28))
+
+
+func _obj_piano(r: Node3D, col: Color) -> void:
+	_box(r, Vector3(0, 0.62, -0.10), Vector3(0.95, 1.05, 0.34), col)
+	_box(r, Vector3(0, 0.52, 0.16), Vector3(0.88, 0.08, 0.24), col.darkened(0.1))
+	_box(r, Vector3(0, 0.57, 0.20), Vector3(0.80, 0.03, 0.16),
+		Color(0.95, 0.94, 0.90))
+	for dx in [-0.40, 0.40]:
+		_box(r, Vector3(dx, 0.22, 0.10), Vector3(0.08, 0.44, 0.08), col)
+
+
+func _obj_bench(r: Node3D, col: Color) -> void:
+	_box(r, Vector3(0, 0.36, 0), Vector3(0.98, 0.07, 0.40), col)
+	_box(r, Vector3(0, 0.68, -0.19), Vector3(0.98, 0.10, 0.05), col.darkened(0.08))
+	_box(r, Vector3(0, 0.52, -0.19), Vector3(0.98, 0.08, 0.05), col.darkened(0.08))
+	for dx in [-0.42, 0.42]:
+		_box(r, Vector3(dx, 0.18, 0), Vector3(0.08, 0.36, 0.36), col.darkened(0.2))
+
+
+func _obj_machine(r: Node3D, col: Color) -> void:
+	# link (money changer) / LANU_Zbox / bm_kazari B speaker:
+	# grey metal machine cabinet with a lit panel and slots.
+	_box(r, Vector3(0, 0.65, 0), Vector3(0.84, 1.3, 0.55), col)
+	_box(r, Vector3(0, 0.92, 0.29), Vector3(0.62, 0.42, 0.03),
+		_obj_light)
+	_box(r, Vector3(0, 0.48, 0.29), Vector3(0.50, 0.08, 0.03),
+		Color(0.20, 0.20, 0.24))
+	_sphere(r, Vector3(0.26, 0.68, 0.30), 0.045, _obj_accent)
+	_sphere(r, Vector3(-0.26, 0.68, 0.30), 0.045, _obj_light)
+
+
+func _obj_trophy(r: Node3D) -> void:
+	# bm_komono F: deer-head trophy on a plaque.
+	_box(r, Vector3(0, 0.85, -0.12), Vector3(0.62, 0.85, 0.07),
+		Color(0.48, 0.34, 0.20))
+	_sphere(r, Vector3(0, 0.82, 0.02), 0.20, Color(0.62, 0.48, 0.34),
+		Vector3(0.85, 1.15, 0.9))
+	for side in [-1.0, 1.0]:
+		var antler := _cylinder(r, Vector3(0.22 * side, 1.22, -0.04),
+			0.03, 0.55, Color(0.85, 0.80, 0.70))
+		antler.rotation_degrees.z = -32.0 * side
+
+
+func _obj_tree_obj(r: Node3D, col: Color) -> void:
+	# tree sheet is a palm, not flowers.  Foliage wears the
+	# BMP row colour (Yggdrasil rows are yellow/blue/green/grey).
+	var trunk := _cylinder(r, Vector3(0, 0.65, 0), 0.09, 1.3,
+		_obj_dark.lightened(0.2))
+	trunk.rotation_degrees.z = 7.0
+	for i in 7:
+		var a := TAU * float(i) / 7.0
+		var leaf := _box(r, Vector3(cos(a) * 0.34 + 0.08, 1.38, sin(a) * 0.34),
+			Vector3(0.72, 0.04, 0.16), col)
+		leaf.rotation_degrees.y = -rad_to_deg(a)
+		leaf.rotation_degrees.z = -18.0
+
+
+func _obj_fence_obj(r: Node3D, col: Color) -> void:
+	# bm_saku: wooden fence.
+	var wood := col
+	for dx in [-0.42, -0.21, 0.0, 0.21, 0.42]:
+		_box(r, Vector3(dx, 0.42, 0), Vector3(0.09, 0.84, 0.06), wood)
+	for dy in [0.28, 0.62]:
+		_box(r, Vector3(0, dy, -0.05), Vector3(0.98, 0.09, 0.05),
+			wood.darkened(0.15))
+
+
+func _obj_tower(r: Node3D, col: Color) -> void:
+	# bm_x2_th: tower / scaffold.
+	var stone := col
+	_box(r, Vector3(0, 0.75, 0), Vector3(0.78, 1.5, 0.78), stone)
+	_box(r, Vector3(0, 1.56, 0), Vector3(0.92, 0.12, 0.92), stone.darkened(0.12))
+	_cone(r, Vector3(0, 1.92, 0), 0.58, 0.62, _obj_accent)
+	_box(r, Vector3(0, 0.95, 0.40), Vector3(0.22, 0.34, 0.03),
+		Color(0.25, 0.28, 0.36))
+
+
+func _obj_banquet(r: Node3D) -> void:
+	# LANU_Gotisou: feast table.
+	_obj_table_long(r, _obj_dark.lightened(0.2))
+	_box(r, Vector3(0, 0.58, 0), Vector3(0.90, 0.03, 0.56),
+		_obj_light)
+	for dx in [-0.30, 0.0, 0.30]:
+		_cylinder(r, Vector3(dx, 0.62, 0), 0.13, 0.04,
+			Color(0.88, 0.86, 0.82))
+		_sphere(r, Vector3(dx, 0.68, 0), 0.09, _obj_accent,
+			Vector3(1, 0.7, 1))
+
+
+func _obj_carriage(r: Node3D, col: Color) -> void:
+	# basha: horse carriage (cabin + big wheels).
+	_box(r, Vector3(0, 0.72, 0), Vector3(0.78, 0.72, 0.95), col)
+	_box(r, Vector3(0, 1.14, 0), Vector3(0.86, 0.10, 1.02),
+		_obj_dark)
+	_box(r, Vector3(0, 0.78, 0.49), Vector3(0.50, 0.42, 0.03),
+		_obj_accent)
+	for dx in [-0.44, 0.44]:
+		for dz in [-0.34, 0.34]:
+			var wheel := _cylinder(r, Vector3(dx, 0.30, dz), 0.30, 0.06,
+				Color(0.35, 0.24, 0.16))
+			wheel.rotation_degrees.z = 90.0
+
+
+func _obj_statue(r: Node3D, col: Color = Color(0.62, 0.63, 0.66)) -> void:
+	var stone := col
 	_box(r, Vector3(0, 0.14, 0), Vector3(0.7, 0.28, 0.7), stone.darkened(0.1))
 	_cone(r, Vector3(0, 0.75, 0), 0.34, 0.95, stone)
 	_sphere(r, Vector3(0, 1.32, 0), 0.2, stone.lightened(0.05))
 	_box(r, Vector3(0.3, 0.95, 0.1), Vector3(0.09, 0.6, 0.09), stone)
 
 
-func _obj_spirit_statue(r: Node3D) -> void:
+func _obj_spirit_statue(r: Node3D, col: Color = Color(0.66, 0.67, 0.70)) -> void:
 	# obje (debu frames, viewed whole-sheet): grey stone statue of a
 	# robed spirit on a pedestal, pouring a blue water fall from a
 	# raised arm/jug in front.  Inflating it gave a striped slab
 	# (front/back union of an asymmetric fountain), so it gets a
 	# dedicated part.  Local +z is the front (spout side).
-	var stone := Color(0.66, 0.67, 0.70)
-	var stone_d := Color(0.48, 0.49, 0.53)
+	var stone := col
+	var stone_d := col.darkened(0.28)
 	# Pedestal + basin the fall lands in.
 	_box(r, Vector3(0, 0.10, 0), Vector3(0.78, 0.20, 0.78), stone_d)
 	_box(r, Vector3(0, 0.26, 0), Vector3(0.62, 0.14, 0.62), stone)
 	_cylinder(r, Vector3(0, 0.36, 0.30), 0.30, 0.10, stone_d)
-	_cylinder(r, Vector3(0, 0.42, 0.30), 0.25, 0.03, Color(0.35, 0.65, 0.95))
+	_cylinder(r, Vector3(0, 0.42, 0.30), 0.25, 0.03, _obj_accent)
 	# Robed figure: flared robe, torso, head with long hair mass.
 	_cone(r, Vector3(0, 0.78, -0.05), 0.34, 0.90, stone)
 	_sphere(r, Vector3(0, 1.18, -0.05), 0.24, stone, Vector3(1.0, 1.15, 0.85))
@@ -6989,16 +8472,16 @@ func _obj_spirit_statue(r: Node3D) -> void:
 	_sphere(r, Vector3(0.20, 1.34, 0.30), 0.11, stone_d,
 		Vector3(1.0, 1.15, 1.0))
 	var fall := _cylinder(r, Vector3(0.20, 0.88, 0.32), 0.045, 0.85,
-		Color(0.45, 0.75, 1.0))
-	fall.material_override = _mat(Color(0.45, 0.75, 1.0), 0.35)
-	_sphere(r, Vector3(0.20, 0.46, 0.30), 0.10, Color(0.75, 0.90, 1.0),
+		_obj_accent.lightened(0.2))
+	fall.material_override = _mat(_obj_accent.lightened(0.2), 0.35)
+	_sphere(r, Vector3(0.20, 0.46, 0.30), 0.10, _obj_light,
 		Vector3(1.3, 0.45, 1.3), 0.25)
 
 
-func _rock_at(r: Node3D) -> void:
+func _rock_at(r: Node3D, base_col: Color = Color(0.55, 0.56, 0.6)) -> void:
 	# Object rockpile: same faceted boulder as terrain rock, not
 	# smooth spheres (potato look, user report 2026-12-23).
-	var col := _rock_tone(Color(0.55, 0.56, 0.6))
+	var col := _rock_tone(base_col)
 	_angular_rock(r, Vector3(0, 0.22, 0), 0.42, col, 424243,
 		Vector3(1.05, 0.85, 0.9), 25.0)
 	_angular_rock(r, Vector3(0.34, 0.09, 0.26), 0.19,
@@ -7007,7 +8490,7 @@ func _rock_at(r: Node3D) -> void:
 		col.darkened(0.16), 424245, Vector3(1.1, 0.7, 0.9), 260.0)
 
 
-func _stairs_at(r: Node3D, direction: String = "up") -> void:
+func _stairs_at(r: Node3D, direction: String = "up", col: Color = Color(0.62, 0.62, 0.65)) -> void:
 	# kb-set03 viewed whole-sheet: F is the black descending
 	# stair, L the pale ascending stair.
 	if direction == "down":
@@ -7022,57 +8505,128 @@ func _stairs_at(r: Node3D, direction: String = "up") -> void:
 	for i in 5:
 		var h := 0.18 * float(i + 1)
 		_box(r, Vector3(0, h / 2.0, 0.4 - float(i) * 0.2),
-			Vector3(0.9, h, 0.22), Color(0.72, 0.71, 0.69).lightened(0.02 * float(i)))
+			Vector3(0.9, h, 0.22), col.lightened(0.02 * float(i)))
 
 
-func _obj_stove(r: Node3D) -> void:
-	var brick := Color(0.62, 0.4, 0.34)
+func _obj_stove(r: Node3D, col: Color) -> void:
+	var brick := col
 	_box(r, Vector3(0, 0.4, 0), Vector3(0.85, 0.8, 0.7), brick)
 	_box(r, Vector3(0, 0.32, 0.36), Vector3(0.44, 0.44, 0.03), Color(0.16, 0.12, 0.1))
 	_sphere(r, Vector3(0, 0.3, 0.38), 0.13, Color(1.0, 0.55, 0.2), Vector3(1, 0.8, 0.4), 0.8)
-	_cylinder(r, Vector3(0.24, 1.05, -0.15), 0.11, 0.55, Color(0.5, 0.48, 0.5))
-	_cylinder(r, Vector3(-0.18, 0.88, 0.05), 0.2, 0.16, Color(0.3, 0.3, 0.34))
+	_cylinder(r, Vector3(0.24, 1.05, -0.15), 0.11, 0.55, _obj_dark.lightened(0.25))
+	_cylinder(r, Vector3(-0.18, 0.88, 0.05), 0.2, 0.16, _obj_dark)
 
 
 func _obj_fireplace(r: Node3D, col: Color) -> void:
 	_box(r, Vector3(0, 0.65, -0.18), Vector3(0.95, 1.3, 0.4), col)
 	_box(r, Vector3(0, 0.42, 0.03), Vector3(0.55, 0.7, 0.06), Color(0.14, 0.1, 0.09))
 	_cone(r, Vector3(0, 0.42, 0.08), 0.2, 0.55, Color(1.0, 0.6, 0.22))
-	_box(r, Vector3(0, 1.36, -0.1), Vector3(1.02, 0.1, 0.55), Color(0.5, 0.38, 0.26))
+	_box(r, Vector3(0, 1.36, -0.1), Vector3(1.02, 0.1, 0.55), _obj_dark.lightened(0.15))
 	_box(r, Vector3(0, 0.05, 0.2), Vector3(0.95, 0.1, 0.5), col.darkened(0.15))
 
 
+func _obj_trash_bin(r: Node3D, col: Color) -> void:
+	# Round park litter bin: wire-mesh cylinder with a rim
+	# and a dark open top. The NEO bin is bm_kguk:R (phi.od
+	# RD, name Gomibako; white wire mesh in the BMP), not
+	# t_gomi -- fixing t_gomi alone left the red/green
+	# inflated oval (the F-row flower pot) on screen
+	# (2026-12-25 live report).
+	var metal := col
+	var dark := Color(0.10, 0.10, 0.11)
+	_cylinder(r, Vector3(0, 0.03, 0), 0.34, 0.06, metal.darkened(0.25))
+	_cylinder(r, Vector3(0, 0.72, 0), 0.36, 0.05, dark)
+	var rim := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.33
+	tm.outer_radius = 0.39
+	rim.mesh = tm
+	rim.material_override = _mat(metal.lightened(0.15))
+	rim.position = Vector3(0, 0.75, 0)
+	r.add_child(rim)
+	for i in 16:
+		var a := TAU * float(i) / 16.0
+		var wire := _box(r, Vector3(sin(a) * 0.35, 0.40, cos(a) * 0.35),
+			Vector3(0.018, 0.68, 0.018), metal)
+		wire.rotation_degrees.y = rad_to_deg(a)
+	for j in 5:
+		var ring := MeshInstance3D.new()
+		var rm := TorusMesh.new()
+		rm.inner_radius = 0.345
+		rm.outer_radius = 0.36
+		ring.mesh = rm
+		ring.material_override = _mat(metal)
+		ring.position = Vector3(0, 0.12 + 0.15 * float(j), 0)
+		r.add_child(ring)
+
+
+func _flower_heads(r: Node3D, col: Color, center: Vector3,
+		radius: float, count: int, seed_v: int) -> void:
+	var cols := [col, col.lightened(0.25), _obj_accent, _obj_light]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	for i in count:
+		var off := Vector3(rng.randf_range(-radius, radius),
+			rng.randf_range(-0.06, 0.10),
+			rng.randf_range(-radius, radius) * 0.7)
+		_sphere(r, center + off, 0.055, cols[i % cols.size()])
+
+
+func _obj_flowers_box(r: Node3D, col: Color) -> void:
+	# LANU_Flowers B/F rows: a long green planter box full of
+	# flowers (pink in B, lavender in F; colour from entry).
+	var green := _obj_dark
+	_box(r, Vector3(0, 0.16, 0), Vector3(0.92, 0.32, 0.46), green)
+	_box(r, Vector3(0, 0.34, 0), Vector3(0.98, 0.06, 0.52),
+		green.lightened(0.12))
+	_sphere(r, Vector3(0, 0.44, 0), 0.30, _obj_accent.darkened(0.15),
+		Vector3(1.6, 0.55, 0.8))
+	_flower_heads(r, col, Vector3(0, 0.52, 0), 0.40, 18, 777)
+
+
+func _obj_flowers_pot(r: Node3D, col: Color, red_pot := false) -> void:
+	# LANU_Flowers R/L rows: a round green pot with a ball of
+	# flowers (pink/yellow in R, purple iris in L).
+	# bm_kguk:F (Hachiue) is the same shape in a red pot.
+	var green := Color(0.62, 0.20, 0.22) if red_pot else _obj_dark
+	_cylinder(r, Vector3(0, 0.15, 0), 0.30, 0.30, green)
+	_cylinder(r, Vector3(0, 0.32, 0), 0.34, 0.06, green.lightened(0.12))
+	_sphere(r, Vector3(0, 0.58, 0), 0.34, _obj_accent.darkened(0.15),
+		Vector3(1.0, 0.95, 1.0))
+	_flower_heads(r, col, Vector3(0, 0.62, 0), 0.26, 20, 888)
+
+
 func _obj_flowers(r: Node3D, col: Color) -> void:
-	_box(r, Vector3(0, 0.09, 0), Vector3(0.9, 0.18, 0.9), Color(0.4, 0.32, 0.22))
-	var cols := [col, Color(0.95, 0.5, 0.6), Color(0.98, 0.85, 0.35), Color(0.95, 0.95, 0.95)]
+	_box(r, Vector3(0, 0.09, 0), Vector3(0.9, 0.18, 0.9), _obj_dark)
+	var cols := [col, _obj_accent, _obj_light, col.lightened(0.3)]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 12345
 	for i in 14:
 		var off := Vector3(rng.randf_range(-0.38, 0.38), 0.3, rng.randf_range(-0.38, 0.38))
-		_cylinder(r, off + Vector3(0, -0.08, 0), 0.02, 0.22, Color(0.3, 0.55, 0.28))
+		_cylinder(r, off + Vector3(0, -0.08, 0), 0.02, 0.22, _obj_dark.lightened(0.2))
 		_sphere(r, off + Vector3(0, 0.06, 0), 0.07, cols[i % cols.size()])
 
 
-func _obj_torch(r: Node3D) -> void:
-	_cylinder(r, Vector3(0, 0.5, 0), 0.045, 1.0, Color(0.32, 0.26, 0.2))
-	_cone(r, Vector3(0, 1.08, 0), 0.13, 0.2, Color(0.4, 0.36, 0.34))
+func _obj_torch(r: Node3D, col: Color) -> void:
+	_cylinder(r, Vector3(0, 0.5, 0), 0.045, 1.0, col)
+	_cone(r, Vector3(0, 1.08, 0), 0.13, 0.2, _obj_dark)
 	_cone(r, Vector3(0, 1.32, 0), 0.11, 0.34, Color(1.0, 0.62, 0.22))
 	_sphere(r, Vector3(0, 1.24, 0), 0.08, Color(1.0, 0.85, 0.45), Vector3.ONE, 0.9)
 
 
-func _obj_lantern(r: Node3D) -> void:
-	_box(r, Vector3(0, 0.3, 0), Vector3(0.34, 0.6, 0.34), Color(0.3, 0.3, 0.34))
+func _obj_lantern(r: Node3D, col: Color) -> void:
+	_box(r, Vector3(0, 0.3, 0), Vector3(0.34, 0.6, 0.34), col)
 	_box(r, Vector3(0, 0.32, 0), Vector3(0.26, 0.42, 0.26),
-		Color(1.0, 0.85, 0.5), 0.7)
-	_cone(r, Vector3(0, 0.72, 0), 0.3, 0.24, Color(0.3, 0.3, 0.34))
+		_obj_light, 0.7)
+	_cone(r, Vector3(0, 0.72, 0), 0.3, 0.24, col.darkened(0.1))
 
 
-func _obj_fountain(r: Node3D) -> void:
-	_cylinder(r, Vector3(0, 0.22, 0), 0.48, 0.44, Color(0.6, 0.6, 0.63))
-	_cylinder(r, Vector3(0, 0.42, 0), 0.4, 0.06, Color(0.2, 0.5, 0.8))
-	_cylinder(r, Vector3(0, 0.62, 0), 0.09, 0.5, Color(0.62, 0.62, 0.65))
-	_cylinder(r, Vector3(0, 0.9, 0), 0.24, 0.08, Color(0.6, 0.6, 0.63))
-	_sphere(r, Vector3(0, 1.05, 0), 0.1, Color(0.55, 0.78, 0.95), Vector3(1, 1.3, 1))
+func _obj_fountain(r: Node3D, col: Color) -> void:
+	_cylinder(r, Vector3(0, 0.22, 0), 0.48, 0.44, col)
+	_cylinder(r, Vector3(0, 0.42, 0), 0.4, 0.06, _obj_accent)
+	_cylinder(r, Vector3(0, 0.62, 0), 0.09, 0.5, col.lightened(0.05))
+	_cylinder(r, Vector3(0, 0.9, 0), 0.24, 0.08, col)
+	_sphere(r, Vector3(0, 1.05, 0), 0.1, _obj_accent.lightened(0.25), Vector3(1, 1.3, 1))
 
 
 func _obj_magic_circle(r: Node3D, col: Color, shape: String = "hex") -> void:
@@ -7081,10 +8635,8 @@ func _obj_magic_circle(r: Node3D, col: Color, shape: String = "hex") -> void:
 	# circle, runes, light rising; material not reused/copied).
 	# Flat on the floor, never stacked tiers (stairs misread).
 	var cyan := col
-	var violet := Color.from_hsv(fmod(col.h + 0.12, 1.0),
-		clampf(col.s, 0.25, 0.95), clampf(col.v, 0.45, 1.0))
-	var pink := Color.from_hsv(fmod(col.h + 0.85, 1.0),
-		clampf(col.s * 0.8, 0.2, 0.9), clampf(col.v, 0.5, 1.0))
+	var violet := _obj_accent
+	var pink := _obj_light
 	# Translucent violet disc under the rings.
 	var disc := _cylinder(r, Vector3(0, 0.012, 0), 0.47, 0.012,
 		Color(violet.r, violet.g, violet.b, 0.30))
@@ -7143,12 +8695,12 @@ func _obj_magic_circle(r: Node3D, col: Color, shape: String = "hex") -> void:
 		var ang := TAU * float(i) / 8.0
 		var pillar := _cylinder(r,
 			Vector3(cos(ang) * 0.36, 0.55, sin(ang) * 0.36),
-			0.016, 1.1, Color(0.65, 0.55, 1.0, 0.28))
-		pillar.material_override = _mat(Color(0.65, 0.55, 1.0, 0.28), 1.0)
+			0.016, 1.1, Color(violet.r, violet.g, violet.b, 0.28))
+		pillar.material_override = _mat(Color(violet.r, violet.g, violet.b, 0.28), 1.0)
 		pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var core_pillar := _cylinder(r, Vector3(0, 0.7, 0), 0.05, 1.4,
-		Color(0.55, 0.75, 1.0, 0.20))
-	core_pillar.material_override = _mat(Color(0.55, 0.75, 1.0, 0.20), 1.0)
+		Color(cyan.r, cyan.g, cyan.b, 0.20))
+	core_pillar.material_override = _mat(Color(cyan.r, cyan.g, cyan.b, 0.20), 1.0)
 	core_pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for i in 10:
 		var ang := TAU * float(i) / 10.0 + 0.3
@@ -7163,15 +8715,18 @@ func _obj_magic_circle(r: Node3D, col: Color, shape: String = "hex") -> void:
 	core.material_override = _mat(Color(0.9, 0.95, 1.0), 1.8)
 	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-func _obj_flag(r: Node3D) -> void:
-	_cylinder(r, Vector3(0, 0.65, 0), 0.035, 1.3, Color(0.45, 0.36, 0.26))
-	var flag := _box(r, Vector3(0.24, 1.12, 0), Vector3(0.48, 0.3, 0.03),
-		Color(0.92, 0.78, 0.25))
+func _obj_flag(r: Node3D, col: Color) -> void:
+	_cylinder(r, Vector3(0, 0.65, 0), 0.035, 1.3, _obj_dark.lightened(0.15))
+	var flag := _box(r, Vector3(0.24, 1.12, 0), Vector3(0.48, 0.3, 0.03), col)
 	flag.rotation_degrees.y = -12.0
+	var emblem := _box(r, Vector3(0.24, 1.12, 0.025), Vector3(0.30, 0.16, 0.01),
+		_obj_light)
+	emblem.rotation_degrees.y = -12.0
+	_sphere(r, Vector3(0, 1.34, 0), 0.05, _obj_accent)
 
 
 func _obj_crystal(r: Node3D, col: Color) -> void:
-	var cols := [col, Color(0.6, 0.85, 0.95), Color(0.85, 0.6, 0.95)]
+	var cols := [col, col.lightened(0.30), _obj_accent]
 	for i in 3:
 		var c := _cone(r, Vector3(-0.2 + 0.2 * float(i), 0.34 - 0.07 * float(i % 2), 0.05 * float(i - 1)),
 			0.16, 0.72 - 0.14 * float(i % 2), cols[i])
@@ -7200,30 +8755,30 @@ func _obj_door_panel(r: Node3D, col: Color) -> void:
 	_box(r, Vector3(0, 1.48, 0), Vector3(0.9, 0.12, 0.14), col.darkened(0.2))
 	for dx in [-0.42, 0.42]:
 		_box(r, Vector3(dx, 0.72, 0), Vector3(0.1, 1.5, 0.14), col.darkened(0.15))
-	_sphere(r, Vector3(0.26, 0.72, 0.08), 0.05, Color(0.85, 0.7, 0.3))
+	_sphere(r, Vector3(0.26, 0.72, 0.08), 0.05, _obj_accent)
 	var brace := _box(r, Vector3(0, 0.72, 0.06), Vector3(0.95, 0.13, 0.03),
 		col.darkened(0.18))
 	brace.rotation_degrees.z = 38.0
 
 
-func _obj_clock(r: Node3D) -> void:
-	var wood := Color(0.45, 0.32, 0.2)
+func _obj_clock(r: Node3D, col: Color) -> void:
+	var wood := col
 	_box(r, Vector3(0, 0.8, 0), Vector3(0.5, 1.6, 0.34), wood)
-	var face := _cylinder(r, Vector3(0, 1.32, 0.18), 0.19, 0.05, Color(0.96, 0.93, 0.85))
+	var face := _cylinder(r, Vector3(0, 1.32, 0.18), 0.19, 0.05, _obj_light)
 	face.rotation_degrees.x = 90.0
 	_box(r, Vector3(0, 1.38, 0.22), Vector3(0.03, 0.14, 0.02), Color(0.2, 0.18, 0.16))
 	var hand := _box(r, Vector3(0.05, 1.3, 0.22), Vector3(0.12, 0.03, 0.02),
 		Color(0.2, 0.18, 0.16))
 	hand.rotation_degrees.z = -30.0
 	_box(r, Vector3(0, 0.55, 0.18), Vector3(0.3, 0.7, 0.03), wood.darkened(0.2))
-	_sphere(r, Vector3(0, 0.42, 0.2), 0.09, Color(0.85, 0.7, 0.3))
+	_sphere(r, Vector3(0, 0.42, 0.2), 0.09, _obj_accent)
 
 
-func _obj_basket(r: Node3D) -> void:
-	_cylinder(r, Vector3(0, 0.24, 0), 0.32, 0.48, Color(0.72, 0.58, 0.38))
-	_cylinder(r, Vector3(0, 0.48, 0), 0.34, 0.06, Color(0.62, 0.48, 0.3))
-	_sphere(r, Vector3(-0.12, 0.54, 0.05), 0.13, Color(0.85, 0.4, 0.35))
-	_sphere(r, Vector3(0.14, 0.54, -0.06), 0.13, Color(0.95, 0.75, 0.35))
+func _obj_basket(r: Node3D, col: Color) -> void:
+	_cylinder(r, Vector3(0, 0.24, 0), 0.32, 0.48, col)
+	_cylinder(r, Vector3(0, 0.48, 0), 0.34, 0.06, col.darkened(0.15))
+	_sphere(r, Vector3(-0.12, 0.54, 0.05), 0.13, _obj_accent)
+	_sphere(r, Vector3(0.14, 0.54, -0.06), 0.13, _obj_light)
 
 
 func _obj_gate(r: Node3D, col: Color) -> void:
@@ -7234,10 +8789,10 @@ func _obj_gate(r: Node3D, col: Color) -> void:
 
 
 func _obj_banner(r: Node3D, col: Color) -> void:
-	_cylinder(r, Vector3(0, 0.85, 0), 0.04, 1.7, Color(0.4, 0.32, 0.24))
+	_cylinder(r, Vector3(0, 0.85, 0), 0.04, 1.7, _obj_dark.lightened(0.15))
 	_box(r, Vector3(0, 1.18, 0.03), Vector3(0.52, 0.85, 0.03), col)
-	_sphere(r, Vector3(0, 1.3, 0.06), 0.13, Color(0.95, 0.85, 0.4), Vector3(1, 1, 0.3))
-	_box(r, Vector3(0, 0.78, 0.03), Vector3(0.52, 0.1, 0.035), Color(0.95, 0.85, 0.4))
+	_sphere(r, Vector3(0, 1.3, 0.06), 0.13, _obj_accent, Vector3(1, 1, 0.3))
+	_box(r, Vector3(0, 0.78, 0.03), Vector3(0.52, 0.1, 0.035), _obj_accent)
 
 
 func _obj_ship(r: Node3D, col: Color) -> void:
@@ -7247,57 +8802,57 @@ func _obj_ship(r: Node3D, col: Color) -> void:
 	# (F bow south/viewer, R bow east, B bow north, L bow west).
 	# Tapered bow + bowsprit make the heading readable; a plain
 	# box hull read as facing the wrong way (2026-12-23 report).
-	var hull := Color(0.48, 0.24, 0.16)
-	var trim := Color(0.78, 0.62, 0.34)
-	var sail := Color(0.93, 0.90, 0.82)
+	var hull := col
+	var trim := _obj_accent
+	var sail := _obj_light
 	_box(r, Vector3(0, 0.22, -0.1), Vector3(0.62, 0.34, 2.3), hull)
 	_box(r, Vector3(0, 0.42, -0.95), Vector3(0.5, 0.22, 0.55), hull.darkened(0.12))
 	var bow := _cone(r, Vector3(0, 0.24, 1.28), 0.30, 0.62, hull)
 	bow.rotation_degrees.x = 90.0
 	bow.scale = Vector3(1.0, 1.0, 0.62)
 	var sprit := _cylinder(r, Vector3(0, 0.52, 1.48), 0.025, 0.6,
-		Color(0.40, 0.28, 0.16))
+		_obj_dark)
 	sprit.rotation_degrees.x = 62.0
 	_box(r, Vector3(0, 0.40, -0.1), Vector3(0.68, 0.07, 2.34), trim)
 	for mz in [-0.62, 0.42]:
-		_cylinder(r, Vector3(0, 0.95, mz), 0.035, 1.25, Color(0.40, 0.28, 0.16))
+		_cylinder(r, Vector3(0, 0.95, mz), 0.035, 1.25, _obj_dark)
 		for sy in [0.78, 1.12]:
 			var w := 0.62 if sy < 1.0 else 0.48
 			_box(r, Vector3(0, sy, mz + 0.05), Vector3(w, 0.30, 0.03), sail)
 			_box(r, Vector3(0, sy + 0.17, mz), Vector3(w + 0.08, 0.035, 0.035),
-				Color(0.40, 0.28, 0.16))
+				_obj_dark)
 	_box(r, Vector3(0.10, 1.62, 0.42), Vector3(0.20, 0.10, 0.02),
-		Color(0.80, 0.22, 0.20))
+		_obj_accent)
 
 
-func _signpost_at(r: Node3D) -> void:
-	_box(r, Vector3(0, 0.5, 0), Vector3(0.09, 1.0, 0.09), Color(0.48, 0.35, 0.22))
-	_box(r, Vector3(0.05, 0.88, 0), Vector3(0.66, 0.24, 0.05), Color(0.72, 0.55, 0.34))
+func _signpost_at(r: Node3D, col: Color = Color(0.72, 0.55, 0.34)) -> void:
+	_box(r, Vector3(0, 0.5, 0), Vector3(0.09, 1.0, 0.09), _obj_dark.lightened(0.15))
+	_box(r, Vector3(0.05, 0.88, 0), Vector3(0.66, 0.24, 0.05), col)
 
 
-func _obj_water_tub(r: Node3D) -> void:
-	_cylinder(r, Vector3(0, 0.3, 0), 0.38, 0.6, Color(0.55, 0.42, 0.28))
-	_cylinder(r, Vector3(0, 0.58, 0), 0.33, 0.05, Color(0.25, 0.52, 0.78))
-	_cylinder(r, Vector3(0, 0.14, 0), 0.4, 0.05, Color(0.35, 0.33, 0.36))
+func _obj_water_tub(r: Node3D, col: Color) -> void:
+	_cylinder(r, Vector3(0, 0.3, 0), 0.38, 0.6, col)
+	_cylinder(r, Vector3(0, 0.58, 0), 0.33, 0.05, _obj_accent)
+	_cylinder(r, Vector3(0, 0.14, 0), 0.4, 0.05, _obj_dark)
 
 
-func _obj_pot(r: Node3D) -> void:
-	_sphere(r, Vector3(0, 0.3, 0), 0.34, Color(0.3, 0.3, 0.34), Vector3(1, 0.82, 1))
-	_cylinder(r, Vector3(0, 0.56, 0), 0.26, 0.06, Color(0.85, 0.62, 0.35))
+func _obj_pot(r: Node3D, col: Color) -> void:
+	_sphere(r, Vector3(0, 0.3, 0), 0.34, col, Vector3(1, 0.82, 1))
+	_cylinder(r, Vector3(0, 0.56, 0), 0.26, 0.06, _obj_accent)
 	for dx in [-0.36, 0.36]:
-		_sphere(r, Vector3(dx, 0.42, 0), 0.07, Color(0.3, 0.3, 0.34))
+		_sphere(r, Vector3(dx, 0.42, 0), 0.07, col)
 
 
-func _obj_crystal_table(r: Node3D) -> void:
-	_cylinder(r, Vector3(0, 0.42, 0), 0.44, 0.5, Color(0.55, 0.42, 0.72))
-	_cylinder(r, Vector3(0, 0.68, 0), 0.47, 0.06, Color(0.45, 0.34, 0.62))
-	var ball := _sphere(r, Vector3(0, 0.92, 0), 0.2, Color(0.45, 0.65, 0.95))
-	ball.material_override = _mat(Color(0.45, 0.65, 0.95), 0.45)
-	_cylinder(r, Vector3(0, 0.74, 0), 0.12, 0.08, Color(0.85, 0.7, 0.3))
+func _obj_crystal_table(r: Node3D, col: Color) -> void:
+	_cylinder(r, Vector3(0, 0.42, 0), 0.44, 0.5, col)
+	_cylinder(r, Vector3(0, 0.68, 0), 0.47, 0.06, col.darkened(0.18))
+	var ball := _sphere(r, Vector3(0, 0.92, 0), 0.2, _obj_accent)
+	ball.material_override = _mat(_obj_accent, 0.45)
+	_cylinder(r, Vector3(0, 0.74, 0), 0.12, 0.08, _obj_light)
 
 
-func _obj_stone_wall(r: Node3D) -> void:
-	var stone := Color(0.58, 0.59, 0.62)
+func _obj_stone_wall(r: Node3D, col: Color) -> void:
+	var stone := col
 	_box(r, Vector3(0, 0.55, 0), Vector3(1.0, 1.1, 0.34), stone)
 	for row in 3:
 		_box(r, Vector3(0, 0.28 + 0.36 * float(row), 0.18),
@@ -7309,6 +8864,143 @@ func _is_corpse_name(text: String) -> bool:
 	var low := text.to_lower()
 	return low.contains("corpse") or low.contains("_body") \
 		or low.begins_with("body") or text.contains("死体")
+
+func _is_lying_sprite(graphic: String) -> bool:
+	# Already-lying corpse sheet (mc_body1-3): only the debu
+	# frames are drawn, the body lying horizontally in the
+	# frame, small frames empty.  Inflating it like a standing
+	# person and rotating gave a thick blob whose thickness
+	# was the ellipse depth of a 30px run (2026-12-26 live
+	# report: corpse unreadable).  Such a sheet is a relief:
+	# inflate the variant row only and flatten the depth.
+	var path := _find_graphic(graphic)
+	if path == "":
+		return false
+	var img := Image.load_from_file(path)
+	if img == null or img.get_width() < 96 or img.get_height() < 128:
+		return false
+	var small_n := 0
+	for row in 4:
+		var g := _sprite_grid(img, row, false, 0)
+		for v in g:
+			if v != null:
+				small_n += 1
+	if small_n > 40:
+		return false
+	var grid_f := _sprite_grid(img, 2, true, 0)
+	var lo_x := 32
+	var hi_x := -1
+	var lo_y := 32
+	var hi_y := -1
+	for y in 32:
+		for x in 32:
+			if grid_f[y * 32 + x] != null:
+				lo_x = mini(lo_x, x)
+				hi_x = maxi(hi_x, x)
+				lo_y = mini(lo_y, y)
+				hi_y = maxi(hi_y, y)
+	if hi_x < lo_x:
+		return false
+	return float(hi_x - lo_x + 1) > float(hi_y - lo_y + 1) * 1.35
+
+
+func _build_corpse_plate(parent: Node3D, graphic: String,
+		row: int) -> bool:
+	# Corpse as a flat 2D plate on the floor (user decision
+	# 2026-12-26: "死体は2Dのまま板にして床に置く").
+	# Inflating / reliefing the lying sprite read as an
+	# unreadable blob; the drawn picture itself, laid flat
+	# with its top edge to the north, is exactly what the
+	# 2D clients show.  A thin dark board under it keeps
+	# the picture off the floor texture (no z-fighting)
+	# and gives it a slight physical edge.
+	var path := _find_graphic(graphic)
+	if path == "":
+		return false
+	var img := _load_bmp_image(path, true)
+	if img == null or img.get_width() < 96 \
+			or img.get_height() < 128:
+		return false
+	var use_row := clampi(row, 0, 3)
+	# Lying sheets (mc_body1-3) draw each body in a 40px
+	# band (96x160 = 4 bands), not the packed 32px rows
+	# of a standing sheet: cropping row*32 cut the body
+	# into fragments of two neighbouring corpses, which
+	# is part of why the old relief was unreadable.
+	var lying_sheet := _is_lying_sprite(graphic) \
+		and img.get_height() >= 160
+	var band_h := 40 if lying_sheet else 32
+	var grid := _sprite_grid(img, use_row, true, 0)
+	var debu := lying_sheet or _grid_max_width(grid, 32) >= 4
+	if not debu:
+		grid = _sprite_grid(img, use_row, false, 0)
+	var w := 32 if debu else 16
+	var lo_x := w
+	var hi_x := -1
+	var lo_y := band_h
+	var hi_y := -1
+	if lying_sheet:
+		for y in band_h:
+			for x in w:
+				var c := img.get_pixel(32 + x,
+					use_row * band_h + y)
+				if c.a > 0.5:
+					lo_x = mini(lo_x, x)
+					hi_x = maxi(hi_x, x)
+					lo_y = mini(lo_y, y)
+					hi_y = maxi(hi_y, y)
+	else:
+		for y in 32:
+			for x in w:
+				if grid[y * w + x] != null:
+					lo_x = mini(lo_x, x)
+					hi_x = maxi(hi_x, x)
+					lo_y = mini(lo_y, y)
+					hi_y = maxi(hi_y, y)
+	if hi_x < lo_x:
+		return false
+	var ox := (32 if debu else 0) + lo_x
+	var oy := use_row * band_h + lo_y
+	var crop := Image.create(hi_x - lo_x + 1,
+		hi_y - lo_y + 1, false, Image.FORMAT_RGBA8)
+	crop.blit_rect(img, Rect2i(ox, oy, crop.get_width(),
+		crop.get_height()), Vector2i.ZERO)
+	var scale_px := 1.15 / 32.0 if debu else 1.15 / 16.0
+	var pw := float(crop.get_width()) * scale_px
+	var pd := float(crop.get_height()) * scale_px
+	var board := _box(parent, Vector3(0, 0.018, 0),
+		Vector3(pw + 0.05, 0.036, pd + 0.05),
+		Color(0.16, 0.13, 0.11))
+	board.cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_texture = ImageTexture.create_from_image(crop)
+	mat.texture_filter = \
+		BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw := pw / 2.0
+	var hd := pd / 2.0
+	var corners := [Vector3(-hw, 0.04, -hd),
+		Vector3(hw, 0.04, -hd), Vector3(hw, 0.04, hd),
+		Vector3(-hw, 0.04, hd)]
+	var uvs := [Vector2(0, 0), Vector2(1, 0),
+		Vector2(1, 1), Vector2(0, 1)]
+	for idx in [0, 2, 1, 0, 3, 2]:
+		st.set_normal(Vector3.UP)
+		st.set_uv(uvs[idx])
+		st.add_vertex(corners[idx])
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.set_meta("corpse_plate", true)
+	parent.add_child(mi)
+	parent.set_meta("corpse_plate", true)
+	return true
 
 
 func _obj_corpse_fallback(r: Node3D, col: Color) -> void:
@@ -7340,6 +9032,14 @@ func _obj_sign_board(r: Node3D, col: Color, kind: String) -> void:
 		wood.lightened(0.16))
 	var metal := Color(0.78, 0.80, 0.84)
 	match kind:
+		"food":
+			# kb-set05 L: pale board, red apple with a green leaf.
+			_sphere(r, Vector3(-0.24, 0.80, 0.07), 0.13,
+				Color(0.80, 0.16, 0.14), Vector3(1.0, 0.95, 0.45))
+			_box(r, Vector3(-0.20, 0.94, 0.07), Vector3(0.12, 0.05, 0.03),
+				Color(0.30, 0.62, 0.30))
+			_box(r, Vector3(0.16, 0.72, 0.07), Vector3(0.42, 0.09, 0.03),
+				Color(0.16, 0.45, 0.32))
 		"inn":
 			_box(r, Vector3(0, 0.78, 0.07), Vector3(0.52, 0.10, 0.03),
 				Color(0.35, 0.22, 0.12))
@@ -7351,7 +9051,7 @@ func _obj_sign_board(r: Node3D, col: Color, kind: String) -> void:
 			var blade := _box(r, Vector3(0, 0.72, 0.07), Vector3(0.62, 0.07, 0.03), metal)
 			blade.rotation_degrees.z = -24.0
 			_box(r, Vector3(-0.24, 0.58, 0.07), Vector3(0.16, 0.05, 0.03),
-				Color(0.85, 0.68, 0.30))
+				_obj_accent)
 		"armor", "shield":
 			_box(r, Vector3(0, 0.76, 0.07), Vector3(0.38, 0.42, 0.04), metal)
 			_cone(r, Vector3(0, 0.46, 0.07), 0.19, 0.22, metal)
@@ -7373,9 +9073,9 @@ func _obj_sign_board(r: Node3D, col: Color, kind: String) -> void:
 				Color(0.75, 0.85, 0.90))
 
 
-func _obj_grave_cross(r: Node3D) -> void:
+func _obj_grave_cross(r: Node3D, col: Color) -> void:
 	# kb-set02 F: pale cross with a sword leaning at its foot.
-	var stone := Color(0.78, 0.79, 0.82)
+	var stone := col
 	_box(r, Vector3(0, 0.08, 0), Vector3(0.62, 0.16, 0.42), stone.darkened(0.18))
 	_box(r, Vector3(0, 0.72, 0), Vector3(0.16, 1.25, 0.14), stone)
 	_box(r, Vector3(0, 0.98, 0), Vector3(0.62, 0.16, 0.14), stone)
@@ -7384,99 +9084,99 @@ func _obj_grave_cross(r: Node3D) -> void:
 	sword.rotation_degrees.z = 28.0
 
 
-func _obj_shield_sword(r: Node3D) -> void:
+func _obj_shield_sword(r: Node3D, col: Color) -> void:
 	# kb-set02 L: heater shield with a diagonal sword.
-	var metal := Color(0.62, 0.64, 0.68)
+	var metal := col
 	_box(r, Vector3(0, 0.62, 0), Vector3(0.62, 0.72, 0.09), metal)
 	_cone(r, Vector3(0, 0.16, 0), 0.31, 0.30, metal)
 	_box(r, Vector3(0, 0.62, 0.06), Vector3(0.48, 0.58, 0.02), metal.darkened(0.16))
 	var sword := _box(r, Vector3(0, 0.58, 0.10), Vector3(0.07, 1.05, 0.03),
-		Color(0.88, 0.89, 0.92))
+		_obj_light)
 	sword.rotation_degrees.z = 42.0
 
 
-func _obj_altar_cross(r: Node3D) -> void:
+func _obj_altar_cross(r: Node3D, col: Color) -> void:
 	# kb-set03 B: cross on a stepped altar.
-	var stone := Color(0.72, 0.72, 0.75)
+	var stone := col
 	_box(r, Vector3(0, 0.14, 0), Vector3(0.92, 0.28, 0.62), stone.darkened(0.22))
 	_box(r, Vector3(0, 0.38, 0), Vector3(0.76, 0.22, 0.52), stone.darkened(0.10))
 	_box(r, Vector3(0, 0.92, 0), Vector3(0.17, 0.92, 0.15), stone)
 	_box(r, Vector3(0, 1.12, 0), Vector3(0.64, 0.17, 0.15), stone)
 
 
-func _obj_altar_front(r: Node3D) -> void:
+func _obj_altar_front(r: Node3D, col: Color) -> void:
 	# kb-set03 R: red and gold altar front.
-	var red := Color(0.55, 0.16, 0.14)
-	var gold := Color(0.88, 0.68, 0.34)
+	var red := col
+	var gold := _obj_accent
 	_box(r, Vector3(0, 0.55, 0), Vector3(0.92, 1.1, 0.48), red)
 	_box(r, Vector3(0, 0.62, 0.26), Vector3(0.62, 0.72, 0.03), gold)
 	_box(r, Vector3(0, 0.62, 0.285), Vector3(0.48, 0.58, 0.02), red.darkened(0.18))
 	_box(r, Vector3(0, 1.15, 0), Vector3(1.0, 0.10, 0.56), gold.darkened(0.08))
 
 
-func _obj_book(r: Node3D) -> void:
+func _obj_book(r: Node3D, col: Color) -> void:
 	# kb-set04 B: thick red book standing on a lectern.
 	_box(r, Vector3(0, 0.30, -0.05), Vector3(0.10, 0.60, 0.10),
-		Color(0.45, 0.32, 0.20))
+		_obj_dark.lightened(0.15))
 	var book := Node3D.new()
 	book.position = Vector3(0, 0.78, 0)
 	book.rotation_degrees.x = -18.0
 	r.add_child(book)
-	_box(book, Vector3.ZERO, Vector3(0.62, 0.78, 0.16), Color(0.58, 0.14, 0.14))
+	_box(book, Vector3.ZERO, Vector3(0.62, 0.78, 0.16), col)
 	_box(book, Vector3(0, 0, 0.09), Vector3(0.50, 0.66, 0.02),
-		Color(0.94, 0.90, 0.80))
+		_obj_light)
 	_box(book, Vector3(0, 0.08, 0.11), Vector3(0.08, 0.34, 0.02),
-		Color(0.85, 0.68, 0.30))
+		_obj_accent)
 	_box(book, Vector3(0, 0.16, 0.11), Vector3(0.28, 0.08, 0.02),
-		Color(0.85, 0.68, 0.30))
+		_obj_accent)
 
 
-func _obj_scroll(r: Node3D) -> void:
+func _obj_scroll(r: Node3D, col: Color) -> void:
 	# kb-set04 R: unrolled scroll with writing lines, on a stand.
 	# Writing on both faces: from behind it must not read as a
 	# blank striped slab.
 	for dx in [-0.30, 0.30]:
 		_cylinder(r, Vector3(dx, 0.45, -0.05), 0.035, 0.90,
-			Color(0.45, 0.32, 0.20))
+			_obj_dark.lightened(0.15))
 	_box(r, Vector3(0, 0.55, 0), Vector3(0.62, 0.85, 0.04),
-		Color(0.94, 0.92, 0.86))
+		col)
 	for side in [1.0, -1.0]:
 		for i in 5:
 			_box(r, Vector3(0, 0.82 - float(i) * 0.13, 0.035 * side),
 				Vector3(0.46 - 0.05 * float(i % 2), 0.035, 0.01),
 				Color(0.38, 0.36, 0.34))
 		_box(r, Vector3(0.14, 0.20, 0.035 * side),
-			Vector3(0.10, 0.10, 0.01), Color(0.78, 0.22, 0.20))
+			Vector3(0.10, 0.10, 0.01), _obj_accent)
 	for dy in [0.12, 0.98]:
 		var roll := _cylinder(r, Vector3(0, dy, 0), 0.07, 0.72,
-			Color(0.82, 0.78, 0.70))
+			col.darkened(0.12))
 		roll.rotation_degrees.z = 90.0
 
 
-func _obj_crown(r: Node3D) -> void:
+func _obj_crown(r: Node3D, col: Color) -> void:
 	# kb-set04 F: red and gold crown on a cushion.
 	_box(r, Vector3(0, 0.16, 0), Vector3(0.78, 0.30, 0.62),
-		Color(0.55, 0.14, 0.20))
-	_cylinder(r, Vector3(0, 0.48, 0), 0.34, 0.30, Color(0.92, 0.68, 0.22))
+		_obj_dark)
+	_cylinder(r, Vector3(0, 0.48, 0), 0.34, 0.30, col)
 	for a in 6:
 		var t := TAU * float(a) / 6.0
 		_cone(r, Vector3(cos(t) * 0.30, 0.78, sin(t) * 0.30), 0.09, 0.34,
-			Color(0.95, 0.72, 0.25))
-	_sphere(r, Vector3(0, 0.52, 0.34), 0.08, Color(0.85, 0.20, 0.28),
+			col.lightened(0.1))
+	_sphere(r, Vector3(0, 0.52, 0.34), 0.08, _obj_accent,
 		Vector3.ONE, 0.4)
 
 
-func _obj_flames(r: Node3D) -> void:
+func _obj_flames(r: Node3D, col: Color) -> void:
 	# kb-set04 L: standing flames.
 	for i in 5:
 		var fx := -0.32 + float(i) * 0.16
 		var fh := 0.62 + 0.28 * float((i * 37) % 3) / 2.0
 		var flame := _cone(r, Vector3(fx, fh / 2.0, 0.06 * float(i % 2)),
-			0.15, fh, Color(0.95, 0.38, 0.10))
-		flame.material_override = _mat(Color(0.95, 0.38, 0.10), 1.1)
+			0.15, fh, col)
+		flame.material_override = _mat(col, 1.1)
 		var core := _cone(r, Vector3(fx, fh * 0.32, 0.08), 0.08, fh * 0.62,
-			Color(1.0, 0.78, 0.28))
-		core.material_override = _mat(Color(1.0, 0.78, 0.28), 1.35)
+			_obj_light)
+		core.material_override = _mat(_obj_light, 1.35)
 
 
 # ---------------------------------------------------------------- actors
@@ -7494,6 +9194,10 @@ func _build_actor(actor: Dictionary, is_player: bool = false) -> void:
 		0.5 if big else 0.0)
 	if big:
 		root.scale = Vector3(1.85, 1.85, 1.85)
+	if actor.get("magnify") != null:
+		root.scale = _magnify_scale(actor.get("magnify"),
+			bool(actor.get("debu", false)) or big)
+		root.position.y += _magnify_lift(actor.get("magnify"))
 	var dir := String(actor.get("dir", "S"))
 	root.rotation_degrees.y = {"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(dir, 0.0)
 	add_child(root)
@@ -7509,42 +9213,37 @@ func _build_actor(actor: Dictionary, is_player: bool = false) -> void:
 	var body_root := Node3D.new()
 	root.add_child(body_root)
 	if lying:
-		# Corpse: the same inflated solid laid on its back, head
-		# toward the facing direction's rear, label stays upright.
-		body_root.rotation_degrees.x = 90.0
-		body_root.position = Vector3(0, 0.20, -0.42)
+		# Corpse: flat 2D plate on the floor (v0.1.104),
+		# label stays upright.  A lying sheet's row is the
+		# facing (root rotation already applied); a
+		# standing sheet's front picture is laid down.
+		var lying_sprite := _is_lying_sprite(
+			String(actor.get("graphic", "")))
+		if _build_corpse_plate(body_root,
+				String(actor.get("graphic", "")),
+				{"N": 0, "E": 1, "S": 2, "W": 3}.get(dir, 2)
+				if lying_sprite else 2):
+			_actor_label(root, actor)
+			return
 	if _build_voxel_actor(body_root, actor):
+		pass
 		_actor_label(root, actor)
 		return
-	if lying:
-		_obj_corpse_fallback(root, col)
-		_actor_label(root, actor)
-		return
-	root = body_root
-	# Fallback body: capsule tunic, belt, head, hair cap, nose to show facing.
-	var body := MeshInstance3D.new()
-	var cap := CapsuleMesh.new()
-	cap.radius = 0.21
-	cap.height = 0.78
-	cap.radial_segments = 12
-	body.mesh = cap
-	body.position.y = 0.48
-	body.material_override = _mat(col)
-	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	root.add_child(body)
-	_cylinder(root, Vector3(0, 0.42, 0), 0.215, 0.09, Color(0.35, 0.25, 0.16))
-	_sphere(root, Vector3(0, 1.02, 0), 0.19, Color(0.96, 0.80, 0.66))
-	_sphere(root, Vector3(0, 1.10, -0.03), 0.195, col.darkened(0.35), Vector3(1, 0.72, 1))
-	_cone(root, Vector3(0, 0.98, 0.2), 0.05, 0.12, Color(0.96, 0.80, 0.66))
+	# Last-resort fallback is the same unknown "?" solid; the old
+	# capsule doll / villager default must not stand in for a
+	# named graphic whose BMP is missing (2026-12-25).
+	_build_unknown_question(root)
 	_actor_label(root, actor)
 
 
 func _actor_label(root: Node3D, actor: Dictionary) -> void:
 	# NeoPHI: own name is not shown; other people get a plate.
-	var nm := String(actor.get("name", ""))
+	# Hidden tags (/*...*/) are not part of the shown name
+	# (NeoPHI map_view strips them; a tag-only name shows nothing).
+	var nm := PhiTags.strip_tags(String(actor.get("name", ""))).strip_edges()
 	if nm == "":
 		return
-	if nm == _self_name or root == _player_root:
+	if nm == PhiTags.strip_tags(_self_name).strip_edges() or root == _player_root:
 		# NeoPHI: no constant plate for self.  The hover hint
 		# (_update_hover_hint) shows it only under the cursor.
 		return
@@ -7552,28 +9251,32 @@ func _actor_label(root: Node3D, actor: Dictionary) -> void:
 
 
 func _add_name_plate(root: Node3D, text: String, hover_only: bool = false) -> void:
-	if not _map_overlays_allowed():
+	# Central guard: hidden tags never reach a name plate
+	# (actors and named objects alike, as in NeoPHI).
+	text = PhiTags.strip_tags(text).strip_edges()
+	if text == "" or not _map_overlays_allowed():
 		return
 	# NeoPHI name plate: white text on a translucent grey rounded
 	# plate below the feet / object base, screen space.
 	var panel := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.25, 0.25, 0.28, 0.62)
-	sb.set_corner_radius_all(6)
-	sb.content_margin_left = 8
-	sb.content_margin_right = 8
-	sb.content_margin_top = 2
-	sb.content_margin_bottom = 2
+	sb.set_corner_radius_all(4)
+	sb.content_margin_left = 5
+	sb.content_margin_right = 5
+	sb.content_margin_top = 1
+	sb.content_margin_bottom = 1
 	panel.add_theme_stylebox_override("panel", sb)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var label := Label.new()
 	label.text = text
 	label.add_theme_color_override("font_color", Color.WHITE)
-	label.add_theme_font_size_override("font_size", 15)
+	label.add_theme_font_size_override("font_size", 11)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(label)
 	_ui_layer.add_child(panel)
-	_name_plates.append({"root": root, "panel": panel, "text": text, "hover": hover_only})
+	_name_plates.append({"root": root, "panel": panel, "label": label,
+		"text": text, "hover": hover_only, "font": 11})
 
 
 func _update_name_plates() -> void:
@@ -7584,8 +9287,10 @@ func _update_name_plates() -> void:
 	var kept: Array = []
 	for entry_v in _name_plates:
 		var entry: Dictionary = entry_v
-		var root: Node3D = entry.get("root")
-		var panel: PanelContainer = entry.get("panel")
+		var root_v: Variant = entry.get("root")
+		var panel_v: Variant = entry.get("panel")
+		var root := root_v as Node3D if is_instance_valid(root_v) else null
+		var panel := panel_v as PanelContainer if is_instance_valid(panel_v) else null
 		if root == null or not is_instance_valid(root) or panel == null \
 				or not is_instance_valid(panel) or not root.is_inside_tree():
 			if panel != null and is_instance_valid(panel):
@@ -7603,6 +9308,17 @@ func _update_name_plates() -> void:
 				continue
 		else:
 			panel.visible = true
+		# Plate text follows the on-screen cell size and
+		# stays small against the object (2026-12-26 live
+		# report: 15px fixed read too big).
+		var cell_px := sp.distance_to(_camera.unproject_position(
+			root.global_position + Vector3(1, 0, 0)))
+		var plate_font := clampi(int(round(cell_px * 0.20)), 9, 12)
+		if plate_font != int(entry.get("font", 11)) \
+				and is_instance_valid(entry.get("label")):
+			entry["font"] = plate_font
+			(entry["label"] as Label).add_theme_font_size_override(
+				"font_size", plate_font)
 		var sz := panel.get_combined_minimum_size()
 		panel.size = sz
 		panel.position = Vector2(sp.x - sz.x * 0.5, sp.y + 4.0)
@@ -7615,7 +9331,10 @@ const PET_TYPE_NAMES := {"fairy": "妖精", "cat": "猫", "dog": "犬", "bird": 
 func _hover_text_for(cname: String) -> String:
 	# NeoPHI map_view.hover_text_for, same lines and order:
 	# name / pet name (type) / job sex.  No world suffix.
-	var lines: Array[String] = [cname]
+	var shown := PhiTags.strip_tags(cname).strip_edges()
+	var lines: Array[String] = []
+	if not shown.is_empty():
+		lines.append(shown)
 	if _pets.has(cname):
 		var pet: Dictionary = _pets[cname]
 		var tname: String = PET_TYPE_NAMES.get(str(pet.get("type", "")), "")
@@ -7703,8 +9422,11 @@ func _update_hover_hint() -> void:
 		_hover_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_hover_hint.add_child(_hover_hint_label)
 		_ui_layer.add_child(_hover_hint)
-	_hover_hint_label.add_theme_font_size_override("font_size", _menu_font_size)
+	_hover_hint_label.add_theme_font_size_override("font_size", 13)
 	_hover_hint_label.text = _hover_text_for(best_name)
+	if _hover_hint_label.text == "":
+		_hide_hover_hint()
+		return
 	_hover_hint.visible = true
 	var sz := _hover_hint.get_combined_minimum_size()
 	_hover_hint.size = sz
@@ -7723,13 +9445,35 @@ func _update_hover_hint() -> void:
 ##   <executable>/graphics/chara_*, user://graphics/chara_*.
 ## A graphic sheet is 96x160: rows B/R/F/L, each row
 ## [small 16px frame x2][large 32px frame x2], teal (0,128,128) key.
-## The solid is inferred from the front (F) and back (B) sprites
-## only; the side sprites (R/L) are not used for shape or colour.
+## The solid is inferred from the front (F) and back (B) sprites;
+## the side sprites (R/L) are never pasted on and give no colour.
 ## (A visual-hull version built from the side sprite was tried and
 ## dropped 2026-12-22: a side sprite is a symbol, not a
 ## cross-section, so the figure looked wrong from the side.)
 ## Each horizontal run of the F/B union silhouette is inflated to
 ## an elliptical cross-section whose depth follows the run width.
+## Since v0.1.101 the side sprites' WIDTH is measured (never their
+## picture or colours): a quadruped / monster whose side view is far wider
+## than the depth inferred from the front (elb_cat debu: front
+## 21px, side 29-30px, inferred depth capped at 19px) is widened
+## front-to-back toward that side width.  Humanoids are measured
+## the same way (2026-12-25 user request): their side view is a
+## little narrower than the inferred depth, so they come out a
+## little thinner front-to-back instead of near-cylindrical.
+## Quadrupeds additionally use the side SILHOUETTE below
+## the belly as a depth mask (_quadruped_leg_mask), so
+## front and hind legs separate instead of joining into
+## one slab; colours still come from front/back only.
+## Non-humanoids (v0.1.104, user decision 2026-12-26:
+## "人型以外は側面の絵を使ったほうが良いかも") go
+## further: the side PICTURE becomes a primary view.
+## Their solid is the visual hull of the front/back
+## silhouette and the side silhouette, the +-x faces
+## carry the R/L sprite colours themselves (a bird's
+## profile, beak and tail; a cat's front and hind legs
+## with the belly gap), and the front/back faces keep
+## the F/B colours.  Humanoids keep the front+back
+## inflate above, untouched.
 ## Facing is the solid's rotation, not a sprite-row swap. The front
 ## keeps the sprite's fine detail (eyes, mouth); the back is
 ## simplified into large colour planes (majority filter), and side
@@ -7785,7 +9529,12 @@ func _child_file_ci(parent: String, wanted: String) -> String:
 
 func _asset_bases() -> Array:
 	if not _asset_bases_cache.is_empty():
-		return _asset_bases_cache
+		# Duplicate: callers append to the result (_sound_roots,
+		# _graphics_roots).  Returning the cache itself let every
+		# BGM lookup grow the root list, so a missing track scanned
+		# more and more folders each retry and froze the UI
+		# (2026-12-25 live report, 7-cell world, AM_Selini.mp3).
+		return _asset_bases_cache.duplicate()
 	# NeoPHI package layout is canonical: Skins/, chara_*/, chip_*/,
 	# sound/, Config/, worlds.ini and *.chara sit beside the app.
 	# Legacy PHIA graphics/ + characters/ and one nested folder
@@ -7829,7 +9578,7 @@ func _asset_bases() -> Array:
 			if _child_dir_ci(child, "Skins") != "" or _child_dir_ci(child, "sound") != "" or sub.to_lower().begins_with("chara") or sub.to_lower().begins_with("chip") or sub.to_lower().ends_with(".chara"):
 				add.call(child)
 	_asset_bases_cache = bases
-	return bases
+	return bases.duplicate()
 
 
 func _graphics_roots() -> Array:
@@ -7844,11 +9593,30 @@ func _graphics_roots() -> Array:
 			roots.append(clean)
 	return roots
 
+const _CHARA_PACKS := ["chara_tofup", "chara_typecall",
+	"chara_typeoall", "chara_guran", "chara_lanu"]
+const _CHIP_PACKS := ["chip_tofup", "chip_pcgl", "chip_ryur"]
+
+
+func _pack_priority(folder_name: String) -> int:
+	# NeoPHI pack order; unknown chara_*/chip_* folders go
+	# after the known packs (chara before chip is irrelevant:
+	# names do not collide across the two families).
+	var lower := folder_name.to_lower()
+	var idx := _CHARA_PACKS.find(lower)
+	if idx >= 0:
+		return idx
+	idx = _CHIP_PACKS.find(lower)
+	if idx >= 0:
+		return 100 + idx
+	return 200
+
+
 func _graphics_candidates() -> Array:
 	if _no_graphics:
 		return []
 	if not _candidates_cache.is_empty():
-		return _candidates_cache
+		return _candidates_cache.duplicate()
 	var dirs: Array = []
 	var add_dir := func(path: String) -> void:
 		var clean := _global_path(path).simplify_path()
@@ -7865,18 +9633,49 @@ func _graphics_candidates() -> Array:
 			var da := DirAccess.open(base)
 			if da == null:
 				continue
+			# Pack priority must match NeoPHI (CHARA_PACKS /
+			# CHIP_PACKS in its main.gd), not folder listing
+			# order: the same graphic name exists in several
+			# packs with DIFFERENT pictures (obje.bmp is the
+			# spirit statue in chara_tofup but a red circle /
+			# reaper sheet in chara_guran; 55 such differing
+			# duplicates in the bundled packs).  Listing order
+			# put chara_guran first, so obje showed the wrong
+			# picture entirely (2026-12-26 live report).
+			var subs: Array = []
 			for sub in da.get_directories():
 				var lower := sub.to_lower()
 				if lower.begins_with("chara") or lower.begins_with("chip"):
-					add_dir.call(base.path_join(sub))
+					subs.append(sub)
+			subs.sort_custom(func(a: String, b: String) -> bool:
+				var pa := _pack_priority(a)
+				var pb := _pack_priority(b)
+				if pa != pb:
+					return pa < pb
+				return a.to_lower() < b.to_lower())
+			for sub in subs:
+				add_dir.call(base.path_join(sub))
 		var skins_path := _child_dir_ci(root, "Skins")
 		var skins := DirAccess.open(skins_path) if skins_path != "" else null
 		if skins != null:
+			# Case-insensitive child lookup: the bundled skin
+			# folder is Skins/Mine/Chara (capital C), which a
+			# plain path_join("chara") misses on Linux, so the
+			# initial graphics Defboardobj / Defmagicobj were
+			# not found and fell to "?" (2026-12-26).  Mine
+			# first, as the default skin.
+			var skin_names: Array = []
 			for skin in skins.get_directories():
-				add_dir.call(skins_path.path_join(skin).path_join("chara"))
-				add_dir.call(skins_path.path_join(skin).path_join("chip"))
+				if skin.to_lower() == "mine":
+					skin_names.push_front(skin)
+				else:
+					skin_names.append(skin)
+			for skin_v in skin_names:
+				var skin_dir := skins_path.path_join(String(skin_v))
+				add_dir.call(_child_dir_ci(skin_dir, "chara"))
+				add_dir.call(_child_dir_ci(skin_dir, "chip"))
 	_candidates_cache = dirs
-	return dirs
+	return dirs.duplicate()
 
 
 func _count_files(dir_path: String, exts: Array) -> int:
@@ -7953,20 +9752,49 @@ func _find_graphic(name: String) -> String:
 	return found
 
 
-func _find_graphic_uncached(name: String) -> String:
-	for dir_v in _graphics_candidates():
-		var dir := String(dir_v)
-		for file in [name + ".bmp", name + ".BMP"]:
-			var path := dir.path_join(file)
-			if FileAccess.file_exists(path):
-				return path
-		# Case-insensitive fallback within the folder.
+func _graphic_index_build() -> void:
+	# One filename index for every candidate folder.  The old
+	# lookup listed every folder (1500+ BMPs each) for every new
+	# graphic name, so arriving in a new world through a gate --
+	# dozens of unseen NPC/object graphics at once -- rescanned
+	# the whole graphics tree per name and froze (2026-12-25).
+	if not _graphic_index.is_empty():
+		return
+	var dirs := _graphics_candidates()
+	for di in dirs.size():
+		var dir := String(dirs[di])
 		var da := DirAccess.open(dir)
-		if da != null:
-			for file in da.get_files():
-				if file.to_lower() == (name + ".bmp").to_lower():
-					return dir.path_join(file)
-	return ""
+		if da == null:
+			continue
+		for file in da.get_files():
+			if not file.to_lower().ends_with(".bmp"):
+				continue
+			var key := file.to_lower()
+			var list: Array = _graphic_index.get(key, [])
+			list.append([di, dir.path_join(file)])
+			_graphic_index[key] = list
+
+
+func _graphic_paths(name: String) -> Array:
+	_graphic_index_build()
+	return _graphic_index.get((name + ".bmp").to_lower(), [])
+
+
+func _find_graphic_uncached(name: String) -> String:
+	var paths := _graphic_paths(name)
+	if paths.is_empty():
+		return ""
+	# Keep the old priority: earliest folder wins, and inside
+	# that folder an exact-case name beats a case variant.
+	var first_dir := int((paths[0] as Array)[0])
+	for entry_v in paths:
+		var entry: Array = entry_v
+		if int(entry[0]) != first_dir:
+			break
+		var base := String(entry[1]).get_file()
+		if base == name + ".bmp" or base == name + ".BMP":
+			return String(entry[1])
+	return String((paths[0] as Array)[1])
 
 
 const _DEFAULT_GRA_BY_CODE := {
@@ -7974,52 +9802,264 @@ const _DEFAULT_GRA_BY_CODE := {
 	0x03: "w_j_rakshasa", 0x04: "LANU_GolemJ", 0x05: "t_skeltonr",
 	0x06: "t_ghost2", 0x07: "LANU_Slime", 0x40: "LANU_Swordman",
 	0x80: "LANU_Oyaji", 0x81: "Defboardobj", 0x82: "Defmagicobj",
+	0x70: "LANU_Oyaji", 0x75: "Defboardobj",
 }
 
 
+func _build_unknown_question(root: Node3D) -> bool:
+	# Unknown graphic solid (2026-12-25 user request): a thick
+	# extruded "?" -- dark outline tube behind a bright yellow
+	# tube, readable from front and back, with a round dot.
+	# Static (no walk frames / bob); name plates are added by
+	# the caller exactly as for a known graphic.
+	root.set_meta("unknown_graphic", true)
+	var q := Node3D.new()
+	q.name = "UnknownQuestion"
+	q.position.y = -0.10
+	root.add_child(q)
+	var pts := [Vector2(-0.25, 1.00), Vector2(-0.28, 1.16),
+		Vector2(-0.17, 1.29), Vector2(0.02, 1.35),
+		Vector2(0.20, 1.29), Vector2(0.29, 1.14),
+		Vector2(0.26, 0.98), Vector2(0.12, 0.86),
+		Vector2(0.01, 0.74), Vector2(0.0, 0.58)]
+	var layers := [[Color(0.10, 0.10, 0.16), 0.108, -0.032, 0.0],
+		[Color(1.0, 0.78, 0.12), 0.086, 0.032, 0.35]]
+	for layer_v in layers:
+		var layer: Array = layer_v
+		var col: Color = layer[0]
+		var radius := float(layer[1])
+		var z := float(layer[2])
+		var emission := float(layer[3])
+		for i in pts.size() - 1:
+			var a: Vector2 = pts[i]
+			var b: Vector2 = pts[i + 1]
+			var steps := maxi(2, int(ceil(a.distance_to(b) / 0.035)))
+			for k in steps + 1:
+				var t := float(k) / float(steps)
+				var pp := a.lerp(b, t)
+				_sphere(q, Vector3(pp.x, pp.y, z), radius, col,
+					Vector3(1, 1, 0.72), emission)
+		_sphere(q, Vector3(0, 0.27, z), radius * 1.28, col,
+			Vector3(1, 1, 0.72), emission)
+	_contact_shadow(root, Vector3(0, 0.012, 0), 0.32)
+	return true
+
+
+func _side_view_weight(rel_deg: float) -> float:
+	# 0 = front/back solid, 1 = side solid.  rel is the
+	# angle between the actor facing and the camera
+	# direction: 0 facing the camera, 90 side-on, 180
+	# facing away.  The switch runs only 34..56 degrees
+	# (and symmetrically 124..146): the first sample's
+	# 25..60 alpha crossfade left a translucent double
+	# image (ghost) across the whole diagonal, so the
+	# range is narrowed and both solids stay opaque
+	# through it (scale-morphed union, see
+	# _apply_view_blend), never two translucent solids
+	# at once and no stipple noise.
+	var a := absf(sin(deg_to_rad(rel_deg)))
+	var t := clampf((a - sin(deg_to_rad(34.0)))
+		/ (sin(deg_to_rad(56.0)) - sin(deg_to_rad(34.0))), 0.0, 1.0)
+	return t * t * (3.0 - 2.0 * t)
+
+
+func _apply_view_blend(entry: Dictionary, delta: float) -> void:
+	var root_v: Variant = entry.get("root")
+	if not is_instance_valid(root_v):
+		return
+	var root := root_v as Node3D
+	var cam_yaw := float(root.get_meta("view_fixed_yaw")) \
+		if root.has_meta("view_fixed_yaw") else _yaw
+	var rel := (root.global_rotation_degrees.y if root.is_inside_tree() else root.rotation_degrees.y) - cam_yaw
+	var target := _side_view_weight(rel)
+	var cur := float(entry.get("weight", -1.0))
+	if cur < 0.0 or delta >= 1.0:
+		cur = target
+	else:
+		# Facing changes snap by 90 degrees in game; ease
+		# the crossfade over ~0.25s so the switch does
+		# not pop, while camera rotation (continuous)
+		# tracks the angle directly.
+		cur = move_toward(cur, target, delta / 0.25)
+	entry["weight"] = cur
+	for pair_v in entry.get("pairs", []):
+		var pair: Array = pair_v
+		if pair.size() < 2:
+			continue
+		if not is_instance_valid(pair[0]) or not is_instance_valid(pair[1]):
+			continue
+		var front_mi := pair[0] as MeshInstance3D
+		var side_mi := pair[1] as MeshInstance3D
+		front_mi.visible = cur < 0.985
+		side_mi.visible = cur > 0.015
+		# Both solids opaque through the diagonal: the
+		# alpha crossfade ghosted and the dither partition
+		# read as noise/garbage at dot scale, so instead
+		# each solid scale-morphs toward the other's
+		# footprint and the nearer opaque surface wins.
+		# At the ends the incoming solid is scaled to the
+		# outgoing footprint, so it starts mostly inside
+		# it and only its real protrusions (beak, tail,
+		# hind legs) emerge, with no pop and no ghost.
+		_set_mi_fade(front_mi, 1.0)
+		_set_mi_fade(side_mi, 1.0)
+		if pair.size() >= 4:
+			var fs: Vector3 = pair[2]
+			var ss: Vector3 = pair[3]
+			var rx := clampf(ss.x / maxf(fs.x, 0.001), 0.6, 1.7)
+			var rz := clampf(ss.z / maxf(fs.z, 0.001), 0.6, 1.7)
+			front_mi.scale = Vector3(lerpf(1.0, rx, cur), 1.0,
+				lerpf(1.0, rz, cur))
+			side_mi.scale = Vector3(lerpf(1.0 / rx, 1.0, cur), 1.0,
+				lerpf(1.0 / rz, 1.0, cur))
+		front_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
+			if cur < 0.5 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		side_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
+			if cur >= 0.5 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func _update_view_blends(delta: float) -> void:
+	for i in range(_view_actors.size() - 1, -1, -1):
+		var entry: Dictionary = _view_actors[i]
+		if not is_instance_valid(entry.get("root")):
+			_view_actors.remove_at(i)
+			continue
+		_apply_view_blend(entry, delta)
+
+
 func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) -> bool:
-	var graphic := String(actor.get("graphic", ""))
+	# Graphic rule (2026-12-26 user): a specified graphic with
+	# no BMP is the unknown "?" solid; no graphic setting at
+	# all (empty / whitespace only) is the type's initial
+	# graphic (_DEFAULT_GRA_BY_CODE, skin Chara/Index.txt).
+	var graphic := String(actor.get("graphic", "")).strip_edges()
 	var path := _find_graphic(graphic)
+	if graphic == "human" and path == "" \
+			and int(actor.get("default_code", 0)) != 0x40:
+		# The server sends graphic "human" with type code 0
+		# for a character with NO graphic setting at all
+		# (CHRGRA: cg/ocg unset -> "human", code 0x40 only
+		# when setcg/ocg is set).  WM has no initial-graphic
+		# list, so its guest arrives exactly like this and
+		# became "?" instead of the initial character
+		# (2026-12-26 live report, guest measured on a local
+		# WM/NEO copy: gra=human, default=00).  NeoPHI falls
+		# through to the type default the same way.  An
+		# explicitly set "human" (code 0x40) with no BMP is
+		# still a specified missing graphic -> "?".
+		graphic = ""
+		if int(actor.get("default_code", 0)) == 0:
+			# Code 0 here is "no setting", not type 0x00
+			# (person/statue): NeoPHI's default key for it
+			# is 知的生物 = LANU_Oyaji, the initial
+			# character, not LANU_Swordman.
+			actor["default_code"] = 1
+	if graphic != "" and path == "":
+		# A named graphic with no BMP is unknown, for persons
+		# and objects alike: "?" solid, never the type default
+		# villager (LANU_Oyaji) and never a crate/capsule.
+		push_warning("PHIA: graphic not found, unknown ? fallback: " + graphic)
+		if _online and not _graphic_guidance_shown:
+			_graphic_guidance_shown = true
+			_log(_graphics_status())
+		return _build_unknown_question(root)
 	if path == "":
-		# No graphic set / not found: NeoPHI falls back to the
-		# type's default graphic (skin Chara/Index.txt), not a
-		# capsule doll (2026-12-23 live report: default was a
-		# kokeshi).  Bundled skin defaults, by #m57 type code.
+		# No graphic set at all: NeoPHI falls back to the type's
+		# default graphic (skin Chara/Index.txt).  That is not
+		# an unknown named graphic, so keep the type default.
+		# Bundled skin defaults, by #m57 type code.
 		var dgra := String(_DEFAULT_GRA_BY_CODE.get(
 			int(actor.get("default_code", 1)), "LANU_Oyaji"))
 		var dpath := _find_graphic(dgra)
+		if dpath == "" and dgra != "LANU_Oyaji":
+			# Initial graphic itself is missing from the
+			# folders at hand (e.g. no skin Chara folder):
+			# still no setting, so the plain initial
+			# character, never "?".
+			dgra = "LANU_Oyaji"
+			dpath = _find_graphic(dgra)
 		if dpath != "":
 			graphic = dgra
 			path = dpath
 	if path == "":
-		if graphic != "":
-			push_warning("PHIA: graphic not found, capsule fallback: " + graphic)
-			if _online and not _graphic_guidance_shown:
-				_graphic_guidance_shown = true
-				_log(_graphics_status())
-		return false
+		return _build_unknown_question(root)
+	root.set_meta("graphic_used", graphic)
 	var img := Image.load_from_file(path)
 	if img == null or img.get_width() < 96 or img.get_height() < 128:
-		push_warning("PHIA: graphic unreadable, capsule fallback: " + path)
-		return false
+		push_warning("PHIA: graphic unreadable, unknown ? fallback: " + path)
+		return _build_unknown_question(root)
 	var dir := String(actor.get("dir", "S"))
 	var debu := bool(actor.get("debu", false))
-	var centers := _voxel_centers(img, debu)
+	var row := int(actor.get("row", -1))
+	var centers := _voxel_centers(img, debu, row)
 	var frames: Array = []
-	for frame in 2:
-		var key := "%s|inflate2|%s|%d|%s" % [graphic, str(debu), frame,
-			"enh" if enhanced else "std"]
-		if not _voxel_cache.has(key):
-			_voxel_cache[key] = _voxel_mesh(img, debu, frame, centers, enhanced)
-		var mi := MeshInstance3D.new()
-		mi.mesh = _voxel_cache[key]
-		mi.material_override = _voxel_material_enhanced() if enhanced else _voxel_material()
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		mi.visible = frame == 0
-		root.add_child(mi)
-		frames.append(mi)
+	var view_pairs: Array = []
+	# Front->side view switching for EVERY person/monster
+	# graphic (v0.1.105, user proposal 2026-12-26: build
+	# the front solid and the side solid, crossfade by
+	# the angle between facing and camera).  Row-variant
+	# objects keep one solid: their R/L rows are other
+	# variants, not a side view.  True 3D object parts
+	# never reach here.
+	# Large side-motion HUMANOID sheets (wing flap etc.)
+	# garble when the two very different side solids
+	# toggle: keep the single front solid for them.
+	# Non-humanoids must stay dual however large the side
+	# difference is: their walk cycle IS the side picture
+	# (wolf / horse debu side diff 0.50-0.56, elb_cat
+	# small 0.73), and dropping to the single side solid
+	# left front/back views as a thin sliver and the back
+	# as a narrow ridge (2026-12-26 live reports: elb_cat
+	# small B/F slivers, right-facing broken, thin back).
+	var dual := row < 0 and (_nonhumanoid_side_mode(img, 0)
+		or _nonhumanoid_side_mode(img, 1)
+		or _side_frame_diff(img, debu) <= 0.42)
+	if dual and debu and _humanoid_face(img):
+		# Winged humanoid debu (Alastor_): front and side
+		# silhouettes both span nearly the whole frame, so
+		# the visual-hull side solid fills the wing span
+		# into a garbled slab in side view.  Keep the
+		# single front solid, rotated; its depth comes
+		# from the side outline profile.
+		var fw := _grid_max_width(_sprite_grid(img, 2, true, 0), 32)
+		var sw := maxi(_grid_max_width(_sprite_grid(img, 1, true, 0), 32),
+			_grid_max_width(_sprite_grid(img, 3, true, 0), 32))
+		if fw >= 25 and sw >= 25:
+			dual = false
+	for frame in (1 if row >= 0 else 2):
+		var holder := Node3D.new()
+		holder.visible = frame == 0
+		root.add_child(holder)
+		frames.append(holder)
+		var pair: Array = []
+		for view_mode in ([1, 2] if dual else [0]):
+			var key := "%s|inflate2|%s|%d|%s|row%d|view%d" % [graphic, str(debu), frame,
+				"enh" if enhanced else "std", row, view_mode]
+			if not _voxel_cache.has(key):
+				_voxel_cache[key] = _voxel_mesh(img, debu, frame, centers, enhanced, row, view_mode)
+			var mi := MeshInstance3D.new()
+			mi.mesh = _voxel_cache[key]
+			mi.material_override = _voxel_material_enhanced() if enhanced else _voxel_material()
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			holder.add_child(mi)
+			pair.append(mi)
+		if pair.size() == 2:
+			var m0 := (pair[0] as MeshInstance3D).mesh
+			var m1 := (pair[1] as MeshInstance3D).mesh
+			pair.append(m0.get_aabb().size if m0 != null else Vector3.ONE)
+			pair.append(m1.get_aabb().size if m1 != null else Vector3.ONE)
+		view_pairs.append(pair)
+	if dual:
+		var vent := {"root": root, "pairs": view_pairs, "weight": -1.0}
+		_view_actors.append(vent)
+		_apply_view_blend(vent, 1.0)
 	if enhanced:
 		_contact_shadow(root, Vector3(0, 0.012, 0), 0.36 if debu else 0.30)
+	if bool(actor.get("static", false)):
+		# A thing, not a person: one still frame, no walk
+		# toggle or bob (2026-12-25 live report: flower and
+		# other thing objects were animating).
+		return true
 	_walk_actors.append({
 		"frames": frames,
 		"bob": enhanced and absf(root.rotation_degrees.x) < 1.0,
@@ -8044,7 +10084,8 @@ func _voxel_material() -> StandardMaterial3D:
 	return m
 
 
-func _part_code(c: Color, y: int, front: bool) -> float:
+func _part_code(c: Color, y: int, front: bool, x: int = -1,
+		w: int = 16) -> float:
 	# Material class for the enhanced characters (all live since
 	# v0.1.77), estimated from colour + height (proposal 2026-12-23):
 	# face 0.12 / skin 0.30 / hair 0.48 / cloth 0.66 /
@@ -8057,6 +10098,12 @@ func _part_code(c: Color, y: int, front: bool) -> float:
 		and c.b / maxf(c.r, 0.01) > 0.32 and c.b / maxf(c.r, 0.01) < 0.80
 	if front and y >= 3 and y <= 12 and (skin or lum < 0.25):
 		return 0.12  # face: protected from grain / smoothing
+	# Central face zone, any colour (v0.1.88): coloured eyes /
+	# blush / mouth are detail too -- the old rule sent blue
+	# eyes to the hair class and they smeared with the hair.
+	if front and x >= 0 and y >= 4 and y <= 12 \
+			and absf(float(x) - float(w - 1) / 2.0) <= float(w) * 0.30:
+		return 0.12
 	if skin and y <= 16:
 		return 0.30
 	var metal := (c.s < 0.18 and lum > 0.34 and y >= 8) \
@@ -8072,17 +10119,19 @@ func _part_code(c: Color, y: int, front: bool) -> float:
 	return 0.66
 
 
-func _voxel_material_enhanced() -> ShaderMaterial:
+func _voxel_material_enhanced(fade: bool = false) -> ShaderMaterial:
 	# Enhanced character material (all characters): per-part roughness /
 	# specular / metallic from the vertex-alpha class, a whisper
 	# of grain everywhere except the face, and a soft fresnel
 	# sheen on hair and metal.  Dot-art colours stay as drawn.
-	if _mats.has("__voxel_enh"):
-		return _mats["__voxel_enh"]
+	var cache_key := "__voxel_enh_fade" if fade else "__voxel_enh"
+	if _mats.has(cache_key):
+		return _mats[cache_key]
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
 render_mode specular_schlick_ggx;
+uniform float fade_alpha = 1.0;
 varying vec3 wp;
 varying float code;
 void vertex() {
@@ -8095,29 +10144,77 @@ void fragment() {
 	float rough = 0.92;
 	float spec = 0.18;
 	float metal = 0.0;
-	if (code < 0.20) { rough = 0.92; spec = 0.16; }
-	else if (code < 0.39) { rough = 0.62; spec = 0.34; }
-	else if (code < 0.57) { rough = 0.48; spec = 0.52; }
-	else if (code < 0.74) { rough = 0.94; spec = 0.14; }
-	else if (code < 0.90) { rough = 0.58; spec = 0.42; }
-	else { rough = 0.32; spec = 0.78; metal = 0.55; }
+	// v0.1.87 smooth-model pass: lower roughness + soft
+	// clearcoat sheen per part; old per-cell hash speckle
+	// (dot grain) replaced by low-frequency tonal drift.
+	// Face stays protected.
+	float coat = 0.0;
+	// v0.1.88: face/eyes washed out by coat+spec (live report
+	// 2026-12-25 "顔やディテールがボケる"); face gets no coat,
+	// hair/metal sheen toned down so detail stays readable.
+	if (code < 0.20) { rough = 0.84; spec = 0.20; coat = 0.0; }
+	else if (code < 0.39) { rough = 0.58; spec = 0.36; coat = 0.12; }
+	else if (code < 0.57) { rough = 0.44; spec = 0.50; coat = 0.34; }
+	else if (code < 0.74) { rough = 0.80; spec = 0.24; coat = 0.06; }
+	else if (code < 0.90) { rough = 0.48; spec = 0.48; coat = 0.28; }
+	else { rough = 0.30; spec = 0.78; metal = 0.62; coat = 0.22; }
 	if (code >= 0.20) {
-		float g = hash(floor(wp * 90.0));
-		col *= 0.975 + g * 0.05;
+		float g = sin(wp.x * 21.0 + wp.y * 13.0) * sin(wp.z * 17.0 - wp.y * 9.0);
+		col *= 1.0 + g * 0.004;
 	}
 	ALBEDO = col;
+	ALPHA = 1.0;
 	ROUGHNESS = rough;
 	SPECULAR = spec;
 	METALLIC = metal;
+	CLEARCOAT = coat;
+	CLEARCOAT_ROUGHNESS = 0.42;
 	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
-	if (code > 0.39 && code < 0.57) EMISSION = col * fres * 0.30;
-	if (code >= 0.90) EMISSION = col * fres * 0.34;
+	if (code > 0.39 && code < 0.57) EMISSION = col * fres * 0.08;
+	if (code >= 0.90) EMISSION = col * fres * 0.10;
 }
 """
+	if fade:
+		sh.code = sh.code.replace("render_mode specular_schlick_ggx;",
+			"render_mode specular_schlick_ggx, blend_mix, depth_prepass_alpha;")
 	var m := ShaderMaterial.new()
 	m.shader = sh
-	_mats["__voxel_enh"] = m
+	_mats[cache_key] = m
 	return m
+
+
+func _set_mi_fade(mi: MeshInstance3D, alpha: float) -> void:
+	# Restore/apply one view solid's material.  The
+	# front/side switch keeps both solids opaque
+	# (alpha 1 here restores the shared opaque
+	# material); the fade duplicate remains only as a
+	# fallback path.  GeometryInstance3D.transparency
+	# does not fade the enhanced shader (vertex alpha
+	# is the material class).
+	if not mi.has_meta("base_mat"):
+		mi.set_meta("base_mat", mi.material_override)
+	if alpha >= 0.985:
+		mi.material_override = mi.get_meta("base_mat")
+		mi.transparency = 0.0
+		return
+	if not mi.has_meta("fade_mat"):
+		var base: Material = mi.get_meta("base_mat")
+		var fm: Material
+		if base is ShaderMaterial:
+			fm = _voxel_material_enhanced(true).duplicate()
+		else:
+			fm = base.duplicate()
+			(fm as StandardMaterial3D).transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mi.set_meta("fade_mat", fm)
+	var fade_mat: Material = mi.get_meta("fade_mat")
+	mi.material_override = fade_mat
+	if fade_mat is ShaderMaterial:
+		(fade_mat as ShaderMaterial).set_shader_parameter("fade_alpha", alpha)
+	else:
+		var sm := fade_mat as StandardMaterial3D
+		var c := sm.albedo_color
+		c.a = alpha
+		sm.albedo_color = c
 
 
 func _contact_shadow(parent: Node, pos: Vector3, radius: float) -> void:
@@ -8169,17 +10266,49 @@ func _sprite_grid(img: Image, row: int, debu: bool, frame: int) -> Array:
 	return cols
 
 
-func _voxel_centers(img: Image, debu: bool) -> Vector2:
-	# Bbox centre x of the F/B union silhouette, unioned over both
-	# walk frames so the solid does not wobble between frames. The
-	# depth centre is the middle of the depth grid: the inflated
-	# solid is symmetric front-to-back around it.
+func _side_frame_diff(img: Image, debu: bool) -> float:
+	# Silhouette difference between the two walk frames of the
+	# side rows (R/L): |A xor B| / |A union B|, worst row.
+	# Wing-flap / large-motion sheets score 0.5-0.96, ordinary
+	# walk cycles lower (median 0.23 over the bundled
+	# packs).  Large values garble in the front->side switch:
+	# the two side solids differ so much that toggling them
+	# reads as line noise / collapse (2026-12-26 live reports,
+	# =M= Eiju debu wings; "2コマの差が大きいとラインノイズ
+	# や化け").  Those graphics keep the single front solid.
 	var w := 32 if debu else 16
+	var worst := 0.0
+	for row in [1, 3]:
+		var a := _sprite_grid(img, row, debu, 0)
+		var b := _sprite_grid(img, row, debu, 1)
+		var inter := 0
+		var union := 0
+		for i in w * 32:
+			var ao: bool = a[i] != null
+			var bo: bool = b[i] != null
+			if ao and bo:
+				inter += 1
+			if ao or bo:
+				union += 1
+		if union >= 50:
+			worst = maxf(worst, float(union - inter) / float(union))
+	return worst
+
+
+func _voxel_centers(img: Image, debu: bool, row: int = -1) -> Vector2:
+	# Person/monster solids (row < 0) are normalised inside
+	# _voxel_mesh: the front sprite's body centre is shifted to
+	# the frame centre and the back sprite is aligned to the
+	# front, so the model centre is the frame centre.  Row
+	# variants keep the bbox centre of their own row.
+	var w := 32 if debu else 16
+	if row < 0:
+		return Vector2(float(w - 1) / 2.0, float(w - 1) / 2.0)
 	var lo := 999.0
 	var hi := -999.0
-	for frame in 2:
-		var f := _sprite_grid(img, 2, debu, frame)
-		var b := _sprite_grid(img, 0, debu, frame)
+	for frame in (1 if row >= 0 else 2):
+		var f := _sprite_grid(img, row if row >= 0 else 2, debu, frame)
+		var b := _sprite_grid(img, row if row >= 0 else 0, debu, frame)
 		for y in 32:
 			for x in w:
 				if _union_at(f, b, w, x, y):
@@ -8314,8 +10443,9 @@ func _simplify_grid(grid: Array, w: int) -> Array:
 				out[y * w + x] = c
 				continue
 			var sums: Dictionary = {}   # bucket key -> [r, g, b, n]
-			for yy in range(maxi(0, y - 2), mini(32, y + 3)):
-				for xx in range(maxi(0, x - 2), mini(w, x + 3)):
+			var rad := 1 if w >= 32 else 2
+			for yy in range(maxi(0, y - rad), mini(32, y + rad + 1)):
+				for xx in range(maxi(0, x - rad), mini(w, x + rad + 1)):
 					var n: Variant = grid[yy * w + xx]
 					if n == null or outline[yy * w + xx]:
 						continue
@@ -8356,23 +10486,911 @@ func _simplify_grid(grid: Array, w: int) -> Array:
 	return out
 
 
-func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced: bool = false) -> ArrayMesh:
+func _side_depth_factors(img: Image, debu: bool, frame: int,
+		cur_max_hd: float, row_max_hd: Array = []) -> Array:
+	# Front-to-back thickness correction from the side sprites'
+	# WIDTH only (the picture is never used).  Per row the side
+	# width is the narrower of R/L (a sword or tail sticking out
+	# on one side must not fatten the whole body); the graphic's
+	# representative side width is the 90th percentile of those
+	# row widths, so a few wide rows (stride, weapon) do not
+	# decide it either.  The global scale brings the deepest
+	# inferred slice to that width; each row then follows its
+	# own side profile part-way (rows where the side view is
+	# narrow -- head top, feet -- stay near the inferred depth
+	# instead of growing a deep fin).  Each row also blends
+	# most of the way (geometric blend) toward the factor that would
+	# make that row's own depth match its side width: the
+	# all-graphic side comparison (2026-12-25) showed the
+	# global scale alone left rows where the side view is
+	# wide but the front run is narrow (horse body, cape,
+	# hair mass) far thinner than the side sprite, debu
+	# especially.  Returns 32 row factors; all 1.0 when
+	# there is nothing to measure.
+	var w := 32 if debu else 16
+	var factors: Array = []
+	factors.resize(32)
+	factors.fill(1.0)
+	if cur_max_hd <= 0.0:
+		return factors
+	var grid_r := _sprite_grid(img, 1, debu, frame)
+	var grid_l := _sprite_grid(img, 3, debu, frame)
+	var side_w: Array = []
+	var widths: Array = []
+	for y in 32:
+		var row_widths: Array = []
+		for grid in [grid_r, grid_l]:
+			var lo := w
+			var hi := -1
+			for x in w:
+				if grid[y * w + x] != null:
+					lo = mini(lo, x)
+					hi = maxi(hi, x)
+			if hi >= lo:
+				row_widths.append(float(hi - lo + 1))
+		var sw := 0.0
+		if row_widths.size() == 2:
+			sw = minf(float(row_widths[0]), float(row_widths[1]))
+		elif row_widths.size() == 1:
+			sw = float(row_widths[0])
+		side_w.append(sw)
+		if sw > 0.0:
+			widths.append(sw)
+	if widths.is_empty():
+		return factors
+	widths.sort()
+	var side_ref := float(widths[mini(widths.size() - 1,
+		int(0.9 * float(widths.size())))])
+	if side_ref <= 0.0:
+		return factors
+	# World depth of the deepest slice is 2*hd*PX*DEPTH_SCALE;
+	# the side sprite is side_ref*PX wide.  Match them.
+	var target_hd := side_ref / (2.0 * DEPTH_SCALE)
+	var scale := clampf(target_hd / cur_max_hd, 0.82, 1.75)
+	var prof: Array = []
+	for y in 32:
+		# Floor 0.55: the front's widest rows and the side's
+		# widest rows do not always line up (wolf body vs head),
+		# so the profile only modulates the global scale, it
+		# must not cancel it where the front is deepest.
+		prof.append(0.55 + 0.45 * clampf(
+			(float(side_w[y]) / side_ref - 0.3) / 0.7, 0.0, 1.0))
+	var weights := [1.0, 2.0, 3.0, 2.0, 1.0]
+	for y in 32:
+		var sum := 0.0
+		var wsum := 0.0
+		for k in 5:
+			var yy := y + k - 2
+			if yy < 0 or yy >= 32:
+				continue
+			sum += float(prof[yy]) * weights[k]
+			wsum += weights[k]
+		var p := sum / wsum if wsum > 0.0 else 0.0
+		var g := clampf(1.0 + (scale - 1.0) * p, 0.82, 1.75)
+		if y < row_max_hd.size():
+			var row_cur := float(row_max_hd[y])
+			if row_cur > 0.0 and float(side_w[y]) > 0.0:
+				var row_target := clampf(
+					(float(side_w[y]) / (2.0 * DEPTH_SCALE))
+					/ row_cur, 0.5, 1.75)
+				g = clampf(pow(g, 0.35) * pow(row_target, 0.65), 0.7, 1.75)
+		factors[y] = g
+	return factors
+
+
+func _align_fb_grids(grid_f: Array, grid_b: Array, w: int,
+		shared_med: float = -999.0) -> Array:
+	# Align the front and back sprites before inflating.
+	# Some sheets (the =M= debu frames are the live example:
+	# Montreux, Polyantha, Sirius) draw the body well off the
+	# frame centre, and the two walk frames sway by several px.
+	# Mirroring the back sprite around the frame centre then
+	# puts the front layer several px one way and the back
+	# layer several px the other, so the solid reads as
+	# shifted stacked layers (2026-12-25 live report).  The
+	# front body centre (median of the per-row silhouette
+	# centres, robust against a weapon or cape on a few rows)
+	# is shifted to the frame centre, and the mirrored back
+	# silhouette is shifted by the integer amount that best
+	# overlaps the front silhouette (IoU), applied only when
+	# the overlap clearly improves.  Shifts are capped and
+	# backed off when they would clip more than a few pixels.
+	var row_centers: Array = []
+	for y in 32:
+		var lo := w
+		var hi := -1
+		for x in w:
+			if grid_f[y * w + x] != null:
+				lo = mini(lo, x)
+				hi = maxi(hi, x)
+		if hi >= lo:
+			row_centers.append(float(lo + hi) / 2.0)
+	if row_centers.is_empty():
+		return [grid_f, grid_b]
+	row_centers.sort()
+	var med := float(row_centers[row_centers.size() / 2])
+	if row_centers.size() % 2 == 0:
+		med = (med + float(row_centers[row_centers.size() / 2 - 1])) / 2.0
+	if shared_med > -900.0:
+		# Both walk frames share one centre: a wing flap
+		# otherwise moves the median and the body jumps
+		# every toggle (line noise, 2026-12-26).
+		med = shared_med
+	var cap := 6 if w >= 32 else 3
+	var f_shift := clampi(roundi(float(w - 1) / 2.0 - med), -cap, cap)
+	# Back alignment by silhouette overlap (mirrored back).
+	var search := 12 if w >= 32 else 6
+	var best_s := 0
+	var best_iou := -1.0
+	var iou0 := 0.0
+	for sh in range(-search, search + 1):
+		var inter := 0
+		var union := 0
+		for y in 32:
+			for x in w:
+				var f_on: bool = grid_f[y * w + x] != null
+				var bx := w - 1 - (x - sh)
+				var b_on: bool = bx >= 0 and bx < w \
+					and grid_b[y * w + bx] != null
+				if f_on and b_on:
+					inter += 1
+				if f_on or b_on:
+					union += 1
+		var iou := float(inter) / float(maxi(1, union))
+		if sh == 0:
+			iou0 = iou
+		if iou > best_iou:
+			best_iou = iou
+			best_s = sh
+	if best_iou <= iou0 + 0.015:
+		best_s = 0
+	# Total mirrored-back shift, in model coordinates.
+	var b_shift := best_s + f_shift
+	# Back off shifts that clip real pixels off the frame edge.
+	while f_shift != 0 and _shift_clip(grid_f, w, f_shift) > 0.02:
+		f_shift -= signi(f_shift)
+		b_shift = best_s + f_shift
+	while b_shift != 0 and _shift_clip_b(grid_b, w, b_shift) > 0.05:
+		b_shift -= signi(b_shift)
+	if f_shift == 0 and b_shift == 0:
+		return [grid_f, grid_b]
+	var out_f: Array = []
+	out_f.resize(w * 32)
+	var out_b: Array = []
+	out_b.resize(w * 32)
+	for y in 32:
+		for x in w:
+			var fx := x - f_shift
+			out_f[y * w + x] = grid_f[y * w + fx] \
+				if fx >= 0 and fx < w else null
+			# Sprite-space shift that mirrors to +b_shift in
+			# model coordinates (see _union_at mirroring).
+			var bx2 := x + b_shift
+			out_b[y * w + x] = grid_b[y * w + bx2] \
+				if bx2 >= 0 and bx2 < w else null
+	return [out_f, out_b]
+
+
+func _shift_clip(grid: Array, w: int, shift: int) -> float:
+	# Fraction of opaque pixels a horizontal shift would clip.
+	var total := 0
+	var clipped := 0
+	for y in 32:
+		for x in w:
+			if grid[y * w + x] != null:
+				total += 1
+				if x + shift < 0 or x + shift >= w:
+					clipped += 1
+	return float(clipped) / float(maxi(1, total))
+
+
+func _shift_clip_b(grid_b: Array, w: int, b_shift: int) -> float:
+	# Same, for the back sprite under its sprite-space shift:
+	# out_b[x] = grid_b[x + b_shift], so a pixel at sprite x
+	# lands at x - b_shift.
+	return _shift_clip(grid_b, w, -b_shift)
+
+
+func _grid_max_width(grid: Array, w: int) -> int:
+	var best := 0
+	for y in 32:
+		var lo := w
+		var hi := -1
+		for x in w:
+			if grid[y * w + x] != null:
+				lo = mini(lo, x)
+				hi = maxi(hi, x)
+		if hi >= lo:
+			best = maxi(best, hi - lo + 1)
+	return best
+
+
+func _quadruped_detect(grid_f: Array, grid_s: Array, w: int,
+		debu: bool) -> int:
+	# Quadruped / horizontal-body detection from silhouettes
+	# only (2026-12-25 live report: elb_cat seen from the side
+	# had front and hind legs joined into one slab, because
+	# the front sprite's leg columns are extruded through the
+	# whole depth).  A quadruped is far wider from the side
+	# than from the front, its wide body run starts part-way
+	# down the frame (head / tail above it, not a humanoid
+	# cape or weapon making the whole side wide from the
+	# top), and below the belly the side silhouette splits
+	# into front-leg and hind-leg runs with a real gap
+	# between them, persisting to near the feet.  Returns
+	# the first belly-gap row, or -1.  Humanoids fail the
+	# width ratio (side narrower than front) or the wide-run
+	# start (cape / robe wide from the shoulders), so their
+	# stride gap in the side sprite never carves them into
+	# four legs.
+	var fw := _grid_max_width(grid_f, w)
+	var sw := _grid_max_width(grid_s, w)
+	if fw <= 0 or float(sw) < float(fw) * 1.12:
+		return -1
+	var strong := float(sw) >= float(fw) * 1.22
+	var body := 0
+	var wide0 := -1
+	for y in 32:
+		var run_best := 0
+		var x := 0
+		while x < w:
+			if grid_s[y * w + x] == null:
+				x += 1
+				continue
+			var x0 := x
+			while x + 1 < w and grid_s[y * w + x + 1] != null:
+				x += 1
+			run_best = maxi(run_best, x - x0 + 1)
+			x += 1
+		body = maxi(body, run_best)
+		if wide0 < 0 and float(run_best) >= 0.8 * float(sw):
+			wide0 = y
+	if float(body) < float(fw) * 1.08 \
+			or wide0 < 9:
+		return -1
+	# Secondary form (sheep / tiger / dog / unicorn whose
+	# front is almost as wide as the side, or whose belly
+	# gap is only 2px): require the wide body to start in
+	# the quadruped band and a persistent gap, which keeps
+	# bipeds with a staff / cape / stride out.  Both forms
+	# are tried: a tiger is far wider from the side yet
+	# its belly gap is only 2px.
+	var min_run := 3 if debu else 2
+	var gap_rows: Array = []
+	for y in range(14, 32):
+		var runs: Array = []
+		var x := 0
+		while x < w:
+			if grid_s[y * w + x] == null:
+				x += 1
+				continue
+			var x0 := x
+			while x + 1 < w and grid_s[y * w + x + 1] != null:
+				x += 1
+			runs.append([x0, x])
+			x += 1
+		var best_gap := 0
+		for i in range(runs.size() - 1):
+			var a: Array = runs[i]
+			var b: Array = runs[i + 1]
+			var gap := int(b[0]) - int(a[1]) - 1
+			# Both runs must be leg-sized: a tail / staff /
+			# sword tip beside a full-width body run is not
+			# a belly gap (LANU_HorseK tail at y17, belly
+			# proper at y21).
+			var max_run := 16 if debu else 8
+			if gap >= 2 and float(gap) <= float(w) * 0.38 \
+					and int(a[1]) - int(a[0]) + 1 >= min_run \
+					and int(a[1]) - int(a[0]) + 1 <= max_run \
+					and int(b[1]) - int(b[0]) + 1 >= min_run \
+					and int(b[1]) - int(b[0]) + 1 <= max_run:
+				best_gap = maxi(best_gap, gap)
+		if best_gap >= 2:
+			gap_rows.append([y, best_gap])
+	var side_bottom_pre := -1
+	for y in 32:
+		if _row_any(grid_s, w, y):
+			side_bottom_pre = y
+	var y0 := -1
+	for mode in 2:
+		var rows: Array = []
+		for gr in gap_rows:
+			if mode == 0 and int(gr[1]) < (3 if debu else 2):
+				continue
+			rows.append(int(gr[0]))
+		if mode == 0 and (not strong or rows.size() < 3):
+			continue
+		if mode == 1 and (wide0 < 12 or wide0 > 16
+				or rows.size() < 3):
+			continue
+		for y in rows:
+			var near := 0
+			for yy in rows:
+				if yy >= y and yy <= y + 5:
+					near += 1
+			# The belly gap must persist down to the feet:
+			# a sword arc / tail tip makes a short gap band
+			# high up (LANU_Shamshir, LANU_HorseK tail) that
+			# must not start the leg mask there.
+			var cont := 0
+			for yy in rows:
+				if yy >= y and yy <= side_bottom_pre - 2:
+					cont += 1
+			var span_rows := maxi(1, side_bottom_pre - 1 - y)
+			if near >= 3 and y >= wide0 + 3 \
+					and (mode == 0 or y <= 28) \
+					and float(cont) >= 0.5 * float(span_rows):
+				y0 = y
+				break
+		if y0 >= 0:
+			break
+	if y0 < 0:
+		return -1
+	var side_bottom := -1
+	var front_bottom := -1
+	for y in 32:
+		if _row_any(grid_s, w, y):
+			side_bottom = y
+		if _row_any(grid_f, w, y):
+			front_bottom = y
+	if int(gap_rows[gap_rows.size() - 1][0]) < side_bottom - 4:
+		return -1
+	if front_bottom < y0 + 2:
+		return -1
+	return y0
+
+
+func _quadruped_leg_mask(img: Image, debu: bool, frame: int) -> Dictionary:
+	# Side-silhouette depth mask for the leg region of a
+	# quadruped: {y0, side, side_bottom} where side is a
+	# bool grid in model depth coordinates (R sprite as
+	# drawn, head toward +z / front; L mirrored into the
+	# same sense).  Detection runs over both walk frames
+	# and both sides (a gallop frame may have no belly gap
+	# of its own -- bm_uma frame 1 -- but is still the same
+	# animal), while the mask itself is the current frame's
+	# side silhouette, so the legs separate and move with
+	# the walk cycle.  Only the silhouette is used, never
+	# the side picture's colours; front/back colours wrap
+	# as before.  Empty for bipeds / humanoids / things.
+	var w := 32 if debu else 16
+	var found := {}
+	var found_any := {}
+	for fr in 2:
+		var grid_f := _sprite_grid(img, 2, debu, fr)
+		for row in [1, 3]:
+			var grid_s := _sprite_grid(img, row, debu, fr)
+			if row == 3:
+				var mirrored: Array = []
+				mirrored.resize(w * 32)
+				for y in 32:
+					for x in w:
+						mirrored[y * w + x] = grid_s[y * w + (w - 1 - x)]
+				grid_s = mirrored
+			var y0 := _quadruped_detect(grid_f, grid_s, w, debu)
+			if y0 >= 0:
+				if not found_any.has(row):
+					found_any[row] = y0
+				if fr == frame:
+					found[row] = y0
+	if found_any.is_empty():
+		return {}
+	var row := 1 if found_any.has(1) else 3
+	var y0 := int(found.get(row, found_any[row]))
+	var grid_s := _sprite_grid(img, row, debu, frame)
+	var side: Array = []
+	side.resize(w * 32)
+	side.fill(false)
+	var side_bottom := -1
+	for y in 32:
+		for x in w:
+			var sx := x if row == 1 else w - 1 - x
+			if grid_s[y * w + sx] != null:
+				side[y * w + x] = true
+				side_bottom = y
+	return {"y0": y0, "side": side, "side_bottom": side_bottom}
+
+
+
+func _grid_shape_stats(grid: Array, w: int) -> Array:
+	# [max row width, median row width, x stddev, median
+	# mid-band (y10..21) row width] of a silhouette grid.
+	var widths: Array = []
+	var mid_widths: Array = []
+	var sum_x := 0.0
+	var sum_x2 := 0.0
+	var n := 0
+	for y in 32:
+		var lo := w
+		var hi := -1
+		for x in w:
+			if grid[y * w + x] != null:
+				lo = mini(lo, x)
+				hi = maxi(hi, x)
+				sum_x += float(x)
+				sum_x2 += float(x * x)
+				n += 1
+		if hi >= lo:
+			widths.append(float(hi - lo + 1))
+			if y >= 10 and y < 22:
+				mid_widths.append(float(hi - lo + 1))
+	if widths.is_empty() or n == 0:
+		return [0.0, 0.0, 0.0, 0.0]
+	widths.sort()
+	mid_widths.sort()
+	var med := float(widths[widths.size() / 2])
+	var mid := float(mid_widths[mid_widths.size() / 2]) \
+		if not mid_widths.is_empty() else 0.0
+	var mean := sum_x / float(n)
+	var var_x := maxf(0.0, sum_x2 / float(n) - mean * mean)
+	return [float(widths[widths.size() - 1]), med,
+		sqrt(var_x), mid]
+
+
+func _humanoid_face(img: Image) -> bool:
+	# A skin-coloured face cluster in the upper front debu
+	# frame: winged / caped humanoids (Alastor_ debu) have
+	# a side silhouette as wide and mass-spread as a beast,
+	# so silhouette alone classified them non-humanoid and
+	# the side solid extruded the wing profile into a
+	# garbled slab (2026-12-26 live report, debu side view
+	# still collapsing).  Cats / birds / wolves have no
+	# skin face; a quadruped belly gap is decided before
+	# this is consulted, so centaur-like forms keep the
+	# side path.
+	for fr in 2:
+		var grid := _sprite_grid(img, 2, true, fr)
+		var skin := 0
+		for y in range(3, 15):
+			for x in range(8, 24):
+				var c: Variant = grid[y * 32 + x]
+				if c == null:
+					continue
+				var col := c as Color
+				if col.r > 0.55 and col.r > col.g \
+						and col.g > col.b \
+						and col.g / maxf(col.r, 0.01) > 0.68 \
+						and col.g / maxf(col.r, 0.01) < 0.88 \
+						and col.b / maxf(col.r, 0.01) > 0.50:
+					skin += 1
+		if skin >= 8:
+			return true
+	return false
+
+
+func _nonhumanoid_side_mode(img: Image, frame: int) -> bool:
+	# Humanoid or not, from silhouettes only (the mesh
+	# builder does not know the graphic name).  Judged on
+	# the debu frames when they are drawn, because the
+	# small frames are symbols whose side view is no wider
+	# than the front even for a cat / bird (elb_cat small
+	# 15px both ways, debu front 21 / side 30;
+	# konbu_cockatiel small 11 / 11, debu 15 / 21), and
+	# the decision then applies to the small solid too.
+	# A quadruped belly gap is decisive.  Otherwise the
+	# side view must be far wider than the front in max,
+	# median and mid-band width, with its mass spread
+	# across the depth (x stddev): a humanoid's wide side
+	# rows are a sword / staff / cape edge or a stride,
+	# so the median and the mass stay narrow (girl2 side
+	# max 15 / median 9; haruichi max 24 / median 12.5;
+	# LANU_Oyaji max 18 / median 12), while a cat, wolf,
+	# horse, fish or bird carries its body across the
+	# whole side span.  The bird form additionally caps
+	# the front width.  A wide, mass-spread front (median
+	# >= 15px, x stddev >= 4.2) is a robe / long hair /
+	# armour skirt, not a body seen end-on, unless the
+	# side is overwhelmingly wider (ratio >= 1.6); this
+	# keeps t_kimonop / Kikyou / t_archmagee / t_goddess
+	# humanoid.  Quadrupeds are decided before this guard,
+	# so a wide-front cat / cow still takes the side path.
+	var debu := _grid_max_width(_sprite_grid(img, 2, true, 0), 32) >= 4 \
+		or _grid_max_width(_sprite_grid(img, 1, true, 0), 32) >= 4
+	var w := 32 if debu else 16
+	if not _quadruped_leg_mask(img, debu, frame).is_empty():
+		return true
+	if debu and _humanoid_face(img):
+		return false
+	var xstd_min := 5.4 if debu else 2.7
+	var front_cap := 18.0 if debu else 9.0
+	for fr in 2:
+		var fst := _grid_shape_stats(_sprite_grid(img, 2, debu, fr), w)
+		if float(fst[0]) <= 0.0:
+			continue
+		for row in [1, 3]:
+			var sst := _grid_shape_stats(
+				_sprite_grid(img, row, debu, fr), w)
+			var ratio := float(sst[0]) / float(fst[0])
+			var med_ratio := float(sst[1]) / maxf(1.0, float(fst[1]))
+			var mid_ratio := float(sst[3]) / maxf(1.0, float(fst[3]))
+			if debu and float(fst[0]) >= 18.0 \
+					and float(fst[1]) >= 15.0 \
+					and float(fst[2]) >= 4.2 and ratio < 1.6:
+				continue
+			if ratio >= 1.32 and med_ratio >= 1.12 \
+					and float(sst[2]) >= xstd_min \
+					and mid_ratio >= 1.18:
+				return true
+			if ratio >= 1.32 and med_ratio >= 1.08 \
+					and float(sst[2]) >= xstd_min \
+					and float(fst[0]) <= front_cap \
+					and mid_ratio >= 1.15:
+				return true
+	return false
+
+
+func _mirrored_grid(grid: Array, w: int) -> Array:
+	var out: Array = []
+	out.resize(w * 32)
+	for y in 32:
+		for x in w:
+			out[y * w + x] = grid[y * w + (w - 1 - x)]
+	return out
+
+
+func _shifted_grid(grid: Array, w: int, shift: int) -> Array:
+	if shift == 0:
+		return grid
+	var out: Array = []
+	out.resize(w * 32)
+	for y in 32:
+		for x in w:
+			var sx := x - shift
+			out[y * w + x] = grid[y * w + sx] \
+				if sx >= 0 and sx < w else null
+	return out
+
+
+func _side_outline_profile(img: Image, debu: bool, frame: int,
+		w: int, quad_y0: int) -> Dictionary:
+	# Per-row side outline: span (lo..hi) and a smoothed
+	# depth-centre shift toward the span centre.  The R
+	# sprite is the canonical side (head toward +z); L
+	# mirrored is the fallback when R is empty.  Shifts are
+	# scaled down and clamped: the side sprite is a symbol,
+	# so its outline guides the stacking without dictating
+	# it (a sword tip or staff must not drag the torso).
+	# The shift fades to zero at quadruped leg rows, where
+	# the exact side-run mask takes over in frame coords.
+	var grid_s := _sprite_grid(img, 1, debu, frame)
+	if _grid_max_width(grid_s, w) < 4:
+		var grid_l := _sprite_grid(img, 3, debu, frame)
+		var mirrored: Array = []
+		mirrored.resize(w * 32)
+		for y in 32:
+			for x in w:
+				mirrored[y * w + x] = grid_l[y * w + (w - 1 - x)]
+		grid_s = mirrored
+	var dc := float(w - 1) / 2.0
+	var lo_arr: Array = []
+	var hi_arr: Array = []
+	var raw: Array = []
+	lo_arr.resize(32)
+	hi_arr.resize(32)
+	raw.resize(32)
+	var cap := 2.5 if debu else 1.25
+	for y in 32:
+		var lo := w
+		var hi := -1
+		for x in w:
+			if grid_s[y * w + x] != null:
+				lo = mini(lo, x)
+				hi = maxi(hi, x)
+		if hi < lo:
+			lo_arr[y] = -1
+			hi_arr[y] = -1
+			raw[y] = 0.0
+		else:
+			lo_arr[y] = lo
+			hi_arr[y] = hi
+			raw[y] = clampf((float(lo + hi) / 2.0 - dc) * 0.6,
+				-cap, cap)
+	var shifts: Array = []
+	shifts.resize(32)
+	var weights := [1.0, 2.0, 3.0, 2.0, 1.0]
+	for y in 32:
+		var sum := 0.0
+		var wsum := 0.0
+		for k in 5:
+			var yy := y + k - 2
+			if yy < 0 or yy >= 32 or int(lo_arr[yy]) < 0:
+				continue
+			sum += float(raw[yy]) * weights[k]
+			wsum += weights[k]
+		var v := sum / wsum if wsum > 0.0 else 0.0
+		if quad_y0 >= 0 and y >= quad_y0 - 2:
+			v *= clampf(float(quad_y0 - y) / 2.0, 0.0, 1.0)
+		shifts[y] = v
+	# Layer alignment (2026-12-26 live report: horizontal
+	# lines / stacked layers offset in debu side view):
+	# the raw per-row side span trimmed each row's depth
+	# at a different place, so adjacent rows formed
+	# ledges whose top faces read as horizontal noise
+	# lines, and the depth-centre shift could jump about
+	# a pixel between rows.  Smooth the span over five
+	# rows and limit the shift slope, so the stacking
+	# flows instead of stepping.
+	var lo_s: Array = lo_arr.duplicate()
+	var hi_s: Array = hi_arr.duplicate()
+	for y in 32:
+		if int(lo_arr[y]) < 0:
+			continue
+		var lo_sum := 0.0
+		var hi_sum := 0.0
+		var wsum2 := 0.0
+		for k in 5:
+			var yy := y + k - 2
+			if yy < 0 or yy >= 32 or int(lo_arr[yy]) < 0:
+				continue
+			lo_sum += float(lo_arr[yy]) * weights[k]
+			hi_sum += float(hi_arr[yy]) * weights[k]
+			wsum2 += weights[k]
+		if wsum2 > 0.0:
+			lo_s[y] = int(round(lo_sum / wsum2))
+			hi_s[y] = int(round(hi_sum / wsum2))
+	for pass_i in 2:
+		for y in range(1, 32):
+			shifts[y] = clampf(float(shifts[y]),
+				float(shifts[y - 1]) - 0.35,
+				float(shifts[y - 1]) + 0.35)
+		for y in range(30, -1, -1):
+			shifts[y] = clampf(float(shifts[y]),
+				float(shifts[y + 1]) - 0.35,
+				float(shifts[y + 1]) + 0.35)
+	return {"shifts": shifts, "lo": lo_s, "hi": hi_s}
+
+
+func _despeckle_grid(grid: Array, w: int) -> Array:
+	# Drop isolated opaque pixels (no 8-neighbour): stray
+	# sprite flecks inflated into floating garbage voxels
+	# (2026-12-26 live report, debu noise/garbage).  A real
+	# detached part (orb, sparkle cluster) has neighbours
+	# and stays.
+	var out := grid.duplicate()
+	for y in 32:
+		for x in w:
+			if grid[y * w + x] == null:
+				continue
+			var nb := 0
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					if dx == 0 and dy == 0:
+						continue
+					var nx := x + dx
+					var ny := y + dy
+					if nx >= 0 and nx < w and ny >= 0 and ny < 32 \
+							and grid[ny * w + nx] != null:
+							nb += 1
+			if nb == 0:
+				out[y * w + x] = null
+	# Drop small detached components touching the frame's
+	# left/right edge: that is bleed from the neighbouring
+	# frame (robe / wing cut by the frame boundary), which
+	# inflates into a floating dash beside the body
+	# (=M= Mogu debu F frame: a 5px column at x=0,
+	# 2026-12-26 live report "変なドット").  The largest
+	# component always stays; interior detached parts
+	# (orbs, sparkles) stay.
+	var seen_g: Array = []
+	seen_g.resize(w * 32)
+	seen_g.fill(false)
+	var comps: Array = []
+	for start_i in w * 32:
+		if out[start_i] == null or seen_g[start_i]:
+			continue
+		var comp: Array = []
+		var stack: Array = [start_i]
+		seen_g[start_i] = true
+		while not stack.is_empty():
+			var ci := int(stack.pop_back())
+			comp.append(ci)
+			var cx := ci % w
+			var cy := ci / w
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					var nx := cx + dx
+					var ny := cy + dy
+					if nx < 0 or nx >= w or ny < 0 or ny >= 32:
+						continue
+					var ni := ny * w + nx
+					if out[ni] != null and not seen_g[ni]:
+						seen_g[ni] = true
+						stack.append(ni)
+		comps.append(comp)
+	if comps.size() > 1:
+		var largest := 0
+		for comp_v in comps:
+			largest = maxi(largest, (comp_v as Array).size())
+		for comp_v in comps:
+			var comp: Array = comp_v
+			if comp.size() >= largest or comp.size() > 8:
+				continue
+			var edge := false
+			for ci_v in comp:
+				var cx2 := int(ci_v) % w
+				if cx2 == 0 or cx2 == w - 1:
+					edge = true
+					break
+			if edge:
+				for ci_v in comp:
+					out[int(ci_v)] = null
+	return out
+
+
+func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced: bool = false, row: int = -1, view_mode: int = 0) -> ArrayMesh:
+	# view_mode: 0 = auto (side picture for non-humanoids),
+	# 1 = front solid (front/back inflate, side outline only),
+	# 2 = side solid (visual hull + R/L picture colours).
+	# The view blend (v0.1.105) builds 1 and 2 for every
+	# person/monster graphic and crossfades by the angle
+	# between the actor facing and the camera, so the front
+	# picture is exact from the front and the side picture
+	# exact from the side (user proposal 2026-12-26).
 	var w := 32 if debu else 16
 	var h := 32
-	var grid_f := _sprite_grid(img, 2, debu, frame)   # front
-	var grid_b := _sprite_grid(img, 0, debu, frame)   # back
-	# The side sprites (R/L) are deliberately not used at all, neither
-	# for shape nor colour: a side sprite is a symbol for "seen from
-	# the side", not a cross-section, so building the solid from it
-	# made the figure look wrong whenever its side was visible.
+	var grid_f := _despeckle_grid(
+		_sprite_grid(img, row if row >= 0 else 2, debu, frame), w)
+	var grid_b := _despeckle_grid(
+		_sprite_grid(img, row if row >= 0 else 0, debu, frame), w)
+	if row < 0 and _nonhumanoid_side_mode(img, frame):
+		# Behind-the-head collar arc (elb_cat debu F: the
+		# pink band between the ears is the back of the
+		# collar, drawn behind the head in 2D; the front
+		# of the collar is the matching band under the
+		# chin).  Inflating the front sprite put that arc
+		# on the forehead, and on the bob/tilt animation
+		# frame it projected across the eyes (2026-12-26
+		# live report).  Recolour a saturated accent run
+		# above the eyes, inside the eye span, to head
+		# colour when the same accent also runs below the
+		# eyes (the real collar front); ear pink at the
+		# sides stays.
+		var eye_top := -1
+		var eye_bot := -1
+		var eye_lo := w
+		var eye_hi := -1
+		for y in h:
+			var whites := 0
+			for x in w:
+				var c0: Variant = grid_f[y * w + x]
+				if c0 != null and (c0 as Color).r > 0.85 \
+						and (c0 as Color).g > 0.85 \
+						and (c0 as Color).b > 0.85:
+					whites += 1
+					eye_lo = mini(eye_lo, x)
+					eye_hi = maxi(eye_hi, x)
+			if whites >= 4:
+				if eye_top < 0:
+					eye_top = y
+				eye_bot = y
+		if eye_top > 4 and eye_hi > eye_lo:
+			var accent_below := 0
+			for y in range(eye_bot + 1, h):
+				for x in range(eye_lo, eye_hi + 1):
+					var c1: Variant = grid_f[y * w + x]
+					if c1 != null and (c1 as Color).r > 0.75 \
+							and (c1 as Color).r > (c1 as Color).g + 0.25:
+						accent_below += 1
+			if accent_below >= 4:
+				for y in range(0, eye_top - 1):
+					for x in range(eye_lo + 2, eye_hi - 1):
+						var c2: Variant = grid_f[y * w + x]
+						if c2 != null and (c2 as Color).r > 0.75 \
+								and (c2 as Color).r > (c2 as Color).g + 0.25:
+							grid_f[y * w + x] = Color(0.08, 0.08, 0.08)
+	if row < 0:
+		# Centre the front body and align the back layer to it
+		# (off-centre debu sheets otherwise stack shifted).
+		# The centre median is shared by both walk frames.
+		var centers_all: Array = []
+		for fr in 2:
+			var gf := grid_f if fr == frame else _sprite_grid(img, 2, debu, fr)
+			for y in 32:
+				var lo := w
+				var hi := -1
+				for x in w:
+					if gf[y * w + x] != null:
+						lo = mini(lo, x)
+						hi = maxi(hi, x)
+				if hi >= lo:
+					centers_all.append(float(lo + hi) / 2.0)
+		centers_all.sort()
+		var shared_med := -999.0
+		if not centers_all.is_empty():
+			shared_med = float(centers_all[centers_all.size() / 2])
+		var aligned := _align_fb_grids(grid_f, grid_b, w, shared_med)
+		grid_f = aligned[0]
+		grid_b = aligned[1]
+	# Humanoids: the side sprites (R/L) are never used as a
+	# picture or for colour (a side sprite is a symbol for
+	# "seen from the side", not a cross-section); only their
+	# OUTLINE guides the stacking (_side_outline_profile,
+	# _quadruped_leg_mask).  Non-humanoids are the opposite
+	# (v0.1.104): the side picture IS the body plan, so the
+	# solid is built from it below (visual hull + R/L face
+	# colours).  Row-variant objects (row >= 0) never take
+	# the side path: their R/L rows are other variants.
 	# Instead the solid is inferred from the front and back sprites:
 	# each horizontal run of the F/B union silhouette is inflated to
 	# an elliptical cross-section whose depth follows the run width
 	# (head near-spherical, torso an elliptical column, arms and
 	# legs thin cylinders). Depth is smoothed vertically so rows do
-	# not step abruptly where the silhouette width changes.
+	# not step abruptly where the silhouette width changes.  The
+	# side sprites' width alone then corrects the thickness
+	# (_side_depth_factors): monsters wider from the side than the
+	# front implies (elb_cat) grow deeper, humanoids a little
+	# thinner.  Row-variant objects (row >= 0) skip it: their R/L
+	# rows are other variants, not a side view.
 	var flat_f := _simplify_grid(grid_f, w)
 	var flat_b := _simplify_grid(grid_b, w)
+	var nonhuman := row < 0 and _nonhumanoid_side_mode(img, frame)
+	var side_mode := row < 0 and view_mode != 1 and \
+		(view_mode == 2 or nonhuman)
+	# Front/back max width and side max width, for the
+	# non-humanoid body caps below.  A quadruped's front
+	# debu frame is a head-dominated symbol (elb_cat front
+	# 21px wide, side 29px long): using the head width as
+	# the side solid's body width and the body length as
+	# the front solid's depth multiplied into a black
+	# block 21 wide x 29 deep x 30 tall (2026-12-26 live
+	# report, elb_cat debu collapsed in B/R/F/L).  The
+	# body is narrower than the head symbol and the head
+	# is shallower than the body is long, so both solids
+	# cap the cross dimension; the exact front picture
+	# and the exact side picture (front legs, belly gap,
+	# hind legs, profile) are untouched projections.
+	var front_max_w := 0.0
+	var side_max_w := 0.0
+	if nonhuman:
+		for y in h:
+			var lo := w
+			var hi := -1
+			for x in w:
+				if _union_at(grid_f, grid_b, w, x, y):
+					lo = mini(lo, x)
+					hi = maxi(hi, x)
+			if hi >= lo:
+				front_max_w = maxf(front_max_w, float(hi - lo + 1))
+		side_max_w = float(maxi(
+			_grid_max_width(_sprite_grid(img, 1, debu, frame), w),
+			_grid_max_width(_sprite_grid(img, 3, debu, frame), w)))
+	var quad_y0_side := -1
+	if nonhuman:
+		quad_y0_side = int(_quadruped_leg_mask(img, debu, frame).get("y0", -1))
+	var grid_side_r: Array = []
+	var grid_side_l: Array = []
+	if side_mode:
+		# Canonical depth form: R row as drawn (head at the
+		# sprite's right = +z front), L row mirrored to the
+		# same orientation.  A missing side falls back to
+		# the other.  The pair is centred on the frame by
+		# the R silhouette bbox, like the front alignment.
+		grid_side_r = _despeckle_grid(_sprite_grid(img, 1, debu, frame), w)
+		grid_side_l = _mirrored_grid(
+			_despeckle_grid(_sprite_grid(img, 3, debu, frame), w), w)
+		if _grid_max_width(grid_side_r, w) < 4:
+			grid_side_r = grid_side_l
+		if _grid_max_width(grid_side_l, w) < 4:
+			grid_side_l = grid_side_r
+		var s_lo_all := w
+		var s_hi_all := -1
+		# Centre on the UNION bbox of both walk frames: a
+		# per-frame shift makes the whole body jump sideways
+		# every toggle when a wing / weapon changes the bbox
+		# (line noise, 2026-12-26 live report).
+		var other_r := _sprite_grid(img, 1, debu, 1 - frame)
+		for y in h:
+			for d in w:
+				if grid_side_r[y * w + d] != null \
+						or other_r[y * w + d] != null:
+					s_lo_all = mini(s_lo_all, d)
+					s_hi_all = maxi(s_hi_all, d)
+		if s_hi_all >= s_lo_all:
+			var shift := clampi(int(round(
+				float(w - 1) / 2.0
+				- float(s_lo_all + s_hi_all) / 2.0)), -4, 4)
+			grid_side_r = _shifted_grid(grid_side_r, w, shift)
+			grid_side_l = _shifted_grid(grid_side_l, w, shift)
 	var max_hd_cap := 9.5 if debu else 7.0
 	var hd_map: Array = []       # half-depth in px per (x, y), 0 = empty
 	hd_map.resize(w * h)
@@ -8400,6 +11418,34 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 				hd_map[y * w + xx] = maxf(MIN_HALF_DEPTH, max_hd * shape)
 				u_map[y * w + xx] = u
 			x += 1
+	if row < 0 and not side_mode:
+		var cur_max_hd := 0.0
+		var row_max_hd: Array = []
+		row_max_hd.resize(h)
+		row_max_hd.fill(0.0)
+		for y in h:
+			for x in w:
+				var hv := float(hd_map[y * w + x])
+				cur_max_hd = maxf(cur_max_hd, hv)
+				row_max_hd[y] = maxf(float(row_max_hd[y]), hv)
+		var factors := _side_depth_factors(img, debu, frame,
+			cur_max_hd, row_max_hd)
+		var hd_cap := float(w) / 2.0 - 0.6
+		if nonhuman and front_max_w > 0.0:
+			# Front solid of a quadruped / bird / fish: the
+			# head symbol must not extrude through the whole
+			# body length (elb_cat block, see above).
+			hd_cap = minf(hd_cap, maxf(2.6,
+				minf(front_max_w * 0.46, side_max_w * 0.32)))
+		for y in h:
+			var f := float(factors[y])
+			if absf(f - 1.0) < 0.001:
+				continue
+			for x in w:
+				var hd := float(hd_map[y * w + x])
+				if hd > 0.0:
+					hd_map[y * w + x] = clampf(hd * f,
+						MIN_HALF_DEPTH, hd_cap)
 	# Vertical smoothing of the half-depth (opaque neighbours only).
 	var hd_smooth: Array = hd_map.duplicate()
 	var weights := [1.0, 2.0, 3.0, 2.0, 1.0]
@@ -8423,29 +11469,389 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 	hd_map = hd_smooth
 	# Occupancy on the depth grid, plus a wrap parameter t per voxel
 	# (0 = back surface, 1 = front surface) for colour blending.
+	# Side-outline stacking (2026-12-25 user request, all
+	# characters incl. bipeds): each row's depth interval
+	# is centred and trimmed by the side sprite's outline
+	# span for that row (silhouette only, never its
+	# colours), so a head / chest / cape / tail sits at
+	# the depth the side drawing puts it, instead of every
+	# layer being centred on the frame.  Quadruped leg
+	# rows use the exact side runs as a mask below.
 	var dc := float(w - 1) / 2.0
+	var quad: Dictionary = {}
+	var profile: Dictionary = {}
+	if row < 0 and not side_mode:
+		quad = _quadruped_leg_mask(img, debu, frame)
+		profile = _side_outline_profile(img, debu, frame, w,
+			int(quad.get("y0", -1)))
+	var shifts: Array = profile.get("shifts", [])
+	var span_lo: Array = profile.get("lo", [])
+	var span_hi: Array = profile.get("hi", [])
 	var occ: Array = []
 	occ.resize(w * h * w)
 	occ.fill(false)
 	var t_map: Array = []
 	t_map.resize(w * h * w)
 	t_map.fill(-1.0)
-	for y in h:
-		for x in w:
-			var hd := float(hd_map[y * w + x])
-			if hd <= 0.0:
+	if side_mode:
+		# Visual hull of the front/back silhouette and the
+		# side silhouette, tapered across each side run.
+		# The front half of each side run takes its x runs
+		# from the FRONT sprite and the back half from the
+		# BACK sprite (mirrored): using the F/B union for
+		# the whole depth made the front silhouette up to
+		# a third wider than the BMP front picture (elb_cat
+		# +137px on 398, wolf +96 on 321), which read as
+		# the front picture collapsing (2026-12-26 live
+		# report).  Split this way the front projection is
+		# the front sprite, the back projection the back
+		# sprite, front legs take the front sprite's leg
+		# columns and hind legs the back sprite's.  The
+		# Taper is elliptical (min half-width 1.2px, not a
+		# fraction: a 0.42 floor kept wide debu wings 13px
+		# wide at the ends and they collapsed into a noisy
+		# slab, Alastor 2026-12-26): the side
+		# surface curves like the front/back inflate
+		# instead of a flat slab (2026-12-26 user
+		# request).  The front projection stays exact
+		# because the middle depth slices keep full
+		# width; only the front/back ends narrow.
+		var front_rows_f: Array = []
+		var front_rows_b: Array = []
+		var side_rows: Array = []
+		for y in h:
+			var fruns_f: Array = []
+			var fruns_b: Array = []
+			var x := 0
+			while x < w:
+				if grid_f[y * w + x] == null:
+					x += 1
+					continue
+				var x0 := x
+				while x + 1 < w and grid_f[y * w + x + 1] != null:
+					x += 1
+				fruns_f.append(Vector2i(x0, x))
+				x += 1
+			x = 0
+			while x < w:
+				if grid_b[y * w + (w - 1 - x)] == null:
+					x += 1
+					continue
+				var bx0 := x
+				while x + 1 < w \
+						and grid_b[y * w + (w - 1 - (x + 1))] != null:
+					x += 1
+				fruns_b.append(Vector2i(bx0, x))
+				x += 1
+			front_rows_f.append(fruns_f)
+			front_rows_b.append(fruns_b)
+			var sruns: Array = []
+			var d := 0
+			while d < w:
+				if grid_side_r[y * w + d] == null:
+					d += 1
+					continue
+				var d0 := d
+				while d + 1 < w \
+						and grid_side_r[y * w + d + 1] != null:
+					d += 1
+				sruns.append(Vector2i(d0, d))
+				d += 1
+			side_rows.append(sruns)
+		for y in h:
+			var fruns_f2: Array = front_rows_f[y]
+			var fruns_b2: Array = front_rows_b[y]
+			var sruns2: Array = side_rows[y]
+			if fruns_f2.is_empty() and fruns_b2.is_empty() \
+					and not sruns2.is_empty():
+				for k in range(1, h):
+					if y - k >= 0 and not (front_rows_f[y - k] as Array).is_empty():
+						fruns_f2 = front_rows_f[y - k]
+						fruns_b2 = front_rows_b[y - k]
+						break
+					if y + k < h and not (front_rows_f[y + k] as Array).is_empty():
+						fruns_f2 = front_rows_f[y + k]
+						fruns_b2 = front_rows_b[y + k]
+						break
+			if sruns2.is_empty() and not (fruns_f2.is_empty() and fruns_b2.is_empty()):
+				for k in range(1, h):
+					if y - k >= 0 and not (side_rows[y - k] as Array).is_empty():
+						sruns2 = side_rows[y - k]
+						break
+					if y + k < h and not (side_rows[y + k] as Array).is_empty():
+						sruns2 = side_rows[y + k]
+						break
+			for srun_v in sruns2:
+				var srun: Vector2i = srun_v
+				var scx := float(srun.x + srun.y) / 2.0
+				var shalf := maxf(0.5, float(srun.y - srun.x + 1) / 2.0)
+				for d in range(srun.x, srun.y + 1):
+					var fruns: Array = fruns_f2 if float(d) >= scx else fruns_b2
+					if fruns.is_empty():
+						fruns = fruns_b2 if float(d) >= scx else fruns_f2
+					var ud := clampf((float(d) - scx) / shalf, -1.0, 1.0)
+					var shape := pow(sqrt(maxf(0.0, 1.0 - ud * ud)), 0.75)
+					var width_cap := 999.0
+					if nonhuman and front_max_w > 0.0:
+						# Side solid body width cap (elb_cat
+						# block, see above): leg runs are
+						# narrower than the cap and keep
+						# their separation; only the wide
+						# head/torso runs narrow.
+						width_cap = maxf(2.4, minf(
+							front_max_w * 0.42, side_max_w * 0.23))
+					for frun_v in fruns:
+						var frun: Vector2i = frun_v
+						var fcx := float(frun.x + frun.y) / 2.0
+						var fhalf := maxf(0.5, float(frun.y - frun.x + 1) / 2.0)
+						for xx in range(frun.x, frun.y + 1):
+							u_map[y * w + xx] = clampf((float(xx) - fcx) / fhalf, -1.0, 1.0)
+							# Total span cap too: separate ear/tail runs
+							# each under the per-run cap still spanned
+							# the whole head width.  Leg rows keep the
+							# front leg separation (body width axis).
+							var total_ok := width_cap >= 900.0 \
+								or (quad_y0_side >= 0 and y >= quad_y0_side) \
+								or absf(float(xx) - dc) <= width_cap + 0.01
+							if total_ok and absf(float(xx) - fcx) <= minf(width_cap, maxf(1.2, fhalf * shape)) + 0.01:
+								occ[(y * w + xx) * w + d] = true
+	if side_mode and nonhuman:
+		# Nonhuman side solid = extruded side silhouette.
+		# The visual hull with the head-symbol front sprite
+		# filled the belly gap and merged fore/hind legs
+		# into a black block (elb_cat / wolf, 2026-12-26).
+		# Extruding the R/L profile at body width keeps
+		# fore legs, hind legs, belly gap and the side
+		# face exactly as drawn; the front solid still
+		# carries the front picture for head-on views.
+		occ.fill(false)
+		var body_half := maxf(2.4, minf(front_max_w * 0.34,
+			side_max_w * 0.20))
+		for y in h:
+			var d := 0
+			while d < w:
+				if grid_side_r[y * w + d] == null:
+					d += 1
+					continue
+				var d0 := d
+				while d + 1 < w \
+					and grid_side_r[y * w + d + 1] != null:
+					d += 1
+				var scx := float(d0 + d) / 2.0
+				var shalf := maxf(0.5, float(d - d0 + 1) / 2.0)
+				for dd in range(d0, d + 1):
+					var ud := clampf((float(dd) - scx) / shalf,
+						-1.0, 1.0)
+					var shape := pow(sqrt(maxf(0.0,
+						1.0 - ud * ud)), 0.4)
+					# Fuller ends: a 1.2px floor made the
+					# rear face a thin ridge (thin back,
+					# 2026-12-26); rump / chest keep about
+					# half the body width.
+					var half := maxf(body_half * 0.45,
+						body_half * shape)
+					for xx in w:
+						if absf(float(xx) - dc) <= half + 0.01:
+							occ[(y * w + xx) * w + dd] = true
+							u_map[y * w + xx] = clampf(
+								(float(xx) - dc) / body_half,
+								-1.0, 1.0)
+				d += 1
+		for y in h:
+			for x in w:
+				var d_lo := w
+				var d_hi := -1
+				for d in w:
+					if occ[(y * w + x) * w + d]:
+						d_lo = mini(d_lo, d)
+						d_hi = maxi(d_hi, d)
+				if d_hi < d_lo:
+					continue
+				hd_map[y * w + x] = maxf(MIN_HALF_DEPTH, float(d_hi - d_lo + 1) / 2.0)
+				for d in range(d_lo, d_hi + 1):
+					t_map[(y * w + x) * w + d] = float(d - d_lo) / float(maxi(1, d_hi - d_lo))
+	if not side_mode:
+		for y in h:
+			var centre_y := dc + (float(shifts[y]) if y < shifts.size() else 0.0)
+			# Top-down drawing compensation: in the sprite,
+			# back parts appear higher than front parts at
+			# the same height, so stacking rows as pure
+			# height offsets each layer forward/back and
+			# reads as misaligned strata in side view.
+			# Shear the depth centre back for upper rows
+			# and forward for lower rows (about +-1px).
+			centre_y += clampf(float(y - 20) * 0.07, -1.0, 0.85)
+			# Row front span / deepest slice, for the side-span
+			# expansion below.
+			var row_lo := w
+			var row_hi := -1
+			var row_max_hd := 0.0
+			for x in w:
+				if float(hd_map[y * w + x]) > 0.0:
+					row_lo = mini(row_lo, x)
+					row_hi = maxi(row_hi, x)
+					row_max_hd = maxf(row_max_hd,
+						float(hd_map[y * w + x]))
+			var front_span := float(row_hi - row_lo + 1) \
+				if row_hi >= row_lo else 0.0
+			var s_lo := int(span_lo[y]) if y < span_lo.size() else -1
+			var s_hi := int(span_hi[y]) if y < span_hi.size() else -1
+			# Expand toward the side outline span when the side
+			# row is clearly wider than the front row: a bird's
+			# tail / chest (konbu_cockatiel, niboshi -- front
+			# sprite has no tail, so the solid read as a thin
+			# vertical plate with no tail, 2026-12-26 live
+			# report), a horse's barrel, a cape.  Centre columns
+			# reach the full span, edge columns part-way, so the
+			# cross-section stays rounded instead of a slab.
+			var expand := row < 0 and not nonhuman and s_lo >= 0 \
+				and front_span > 0.0 \
+				and float(s_hi - s_lo + 1) > front_span * 1.10
+			for x in w:
+				var hd := float(hd_map[y * w + x])
+				if hd <= 0.0:
+					continue
+				var d_lo := w
+				var d_hi := -1
+				var e_lo := centre_y - hd
+				var e_hi := centre_y + hd
+				if expand and row_max_hd > 0.0:
+					var shape := 0.35 + 0.65 * clampf(
+						hd / row_max_hd, 0.0, 1.0)
+					e_lo = minf(e_lo,
+						dc + (float(s_lo) - dc) * shape)
+					e_hi = maxf(e_hi,
+						dc + (float(s_hi) - dc) * shape)
+				for d in w:
+					if (float(d) > e_lo and float(d) < e_hi) \
+							or d == int(floor(centre_y)) \
+							or d == int(ceil(centre_y)):
+						occ[(y * w + x) * w + d] = true
+						d_lo = mini(d_lo, d)
+						d_hi = maxi(d_hi, d)
+				for d in range(d_lo, d_hi + 1):
+					t_map[(y * w + x) * w + d] = \
+						float(d - d_lo) / float(maxi(1, d_hi - d_lo))
+	if row < 0 and not side_mode and not span_lo.is_empty():
+		# Trim depth outside the side outline span (with a
+		# small margin for the symbol-vs-section slack).
+		# Quadruped leg rows are masked exactly below, so
+		# they are skipped here.  A row that would lose
+		# most of its material (side/front row mismatch,
+		# e.g. a tail tip) is left alone.
+		var margin := 4 if debu else 2
+		var qy0_trim := int(quad.get("y0", -1))
+		for y in h:
+			if qy0_trim >= 0 and y >= qy0_trim:
 				continue
-			var d_lo := w
-			var d_hi := -1
-			for d in w:
-				if absf(float(d) - dc) < hd or d == int(floor(dc)) \
-						or d == int(ceil(dc)):
-					occ[(y * w + x) * w + d] = true
-					d_lo = mini(d_lo, d)
-					d_hi = maxi(d_hi, d)
-			for d in range(d_lo, d_hi + 1):
-				t_map[(y * w + x) * w + d] = \
-					float(d - d_lo) / float(maxi(1, d_hi - d_lo))
+			var lo := int(span_lo[y])
+			var hi := int(span_hi[y])
+			if lo < 0 or hi - lo + 1 < 4:
+				continue
+			var keep := 0
+			var total := 0
+			for x in w:
+				for d in w:
+					if occ[(y * w + x) * w + d]:
+						total += 1
+						if d >= lo - margin and d <= hi + margin:
+							keep += 1
+			if total == 0 or float(keep) < 0.4 * float(total):
+				continue
+			for x in w:
+				for d in w:
+					if d < lo - margin or d > hi + margin:
+						occ[(y * w + x) * w + d] = false
+	if row < 0 and not side_mode:
+		# Quadruped leg separation: below the belly, keep
+		# only the depths the side silhouette occupies, so
+		# the extruded front leg columns split into front
+		# and hind legs with the belly gap between them.
+		# Rows below the side sprite's feet reuse its last
+		# row (front legs drawn longer than the side view,
+		# e.g. LANU_WolfK, keep going down at the same
+		# depths instead of being truncated).  A row whose
+		# mask would erase everything is left alone.
+		if not quad.is_empty():
+			var qy0 := int(quad["y0"])
+			var qside: Array = quad["side"]
+			var qbottom := int(quad["side_bottom"])
+			for y in range(qy0, h):
+				var sy := mini(y, qbottom)
+				if sy < 0:
+					continue
+				var keep := 0
+				var total := 0
+				for x in w:
+					for d in w:
+						if occ[(y * w + x) * w + d]:
+							total += 1
+							if qside[sy * w + d] or (d > 0 and qside[sy * w + d - 1]) \
+								or (d + 1 < w and qside[sy * w + d + 1]):
+								keep += 1
+				if total == 0 or keep == 0:
+					continue
+				for x in w:
+					for d in w:
+						if not (qside[sy * w + d] or (d > 0 and qside[sy * w + d - 1]) \
+							or (d + 1 < w and qside[sy * w + d + 1])):
+							occ[(y * w + x) * w + d] = false
+	# Vertical closing: fill 1-row gaps in a column so the
+	# side stacking does not step / split between rows
+	# (konbu_cockatiel debu side, 2026-12-26).  Only where
+	# the rows above and below both occupy the column.
+	if row < 0:
+		var occ_close := occ.duplicate()
+		for y in range(1, h - 1):
+			for x in w:
+				for d in w:
+					if not occ[(y * w + x) * w + d] \
+							and occ[((y - 1) * w + x) * w + d] \
+							and occ[((y + 1) * w + x) * w + d]:
+						occ_close[(y * w + x) * w + d] = true
+						if float(t_map[(y * w + x) * w + d]) < 0.0:
+							t_map[(y * w + x) * w + d] = float(t_map[((y - 1) * w + x) * w + d])
+		occ = occ_close
+	# Garbage cleanup: drop tiny disconnected voxel
+	# components (stray sprite pixels / front-side
+	# mismatch flecks that read as debris floating off
+	# the body).  Real detached parts (orbs, held
+	# items) are larger and stay.
+	if row < 0:
+		var seen_c: Array = []
+		seen_c.resize(w * h * w)
+		seen_c.fill(false)
+		var min_comp := 3 if debu else 2
+		for start_i in occ.size():
+			if not occ[start_i] or seen_c[start_i]:
+				continue
+			var comp: Array = []
+			var stack: Array = [start_i]
+			seen_c[start_i] = true
+			while not stack.is_empty():
+				var ci := int(stack.pop_back())
+				comp.append(ci)
+				var cd := ci % w
+				var cx2 := (ci / w) % w
+				var cy2 := ci / (w * w)
+				# 26-connectivity: diagonal thin parts (sword,
+				# tail, hair spike) are one part, not garbage.
+				for ddx in range(-1, 2):
+					for ddy in range(-1, 2):
+						for ddz in range(-1, 2):
+							if ddx == 0 and ddy == 0 and ddz == 0:
+								continue
+							var nb := [cx2 + ddx, cy2 + ddy, cd + ddz]
+							if nb[0] < 0 or nb[0] >= w or nb[1] < 0 or nb[1] >= h \
+									or nb[2] < 0 or nb[2] >= w:
+								continue
+							var ni: int = (int(nb[1]) * w + int(nb[0])) * w + int(nb[2])
+							if occ[ni] and not seen_c[ni]:
+								seen_c[ni] = true
+								stack.append(ni)
+			if comp.size() < min_comp:
+				for ci2 in comp:
+					occ[int(ci2)] = false
 	# Colours. Front keeps the sprite's fine detail; back is
 	# simplified. Side / top / bottom colours wrap smoothly from the
 	# simplified back colour to the simplified front colour along t,
@@ -8463,6 +11869,23 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 			# never from the black outline at the edge.
 			col_side_f.append(_interior_sample(flat_f, w, x, y))
 			col_side_b.append(_interior_sample(flat_b, w, w - 1 - x, y))
+	var col_side_r: Array = []
+	var col_side_l: Array = []
+	if side_mode:
+		# Side faces carry the R/L picture itself, raw:
+		# majority simplification washed out small profile
+		# detail (konbu_cockatiel crest / eye / beak read
+		# as missing in the side view, 2026-12-26 live
+		# report).  The side projection is exact, so its
+		# colours must be exact too.
+		var flat_side_r := grid_side_r
+		var flat_side_l := grid_side_l
+		for y in h:
+			for d in w:
+				col_side_r.append(
+					_sample(flat_side_r, w, d, y))
+				col_side_l.append(
+					_sample(flat_side_l, w, d, y))
 	var col_wrap: Array = []
 	col_wrap.resize(w * h * w)
 	for y in h:
@@ -8478,6 +11901,10 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 					var s := clampf((t - 0.18) / 0.64, 0.0, 1.0)
 					s = s * s * (3.0 - 2.0 * s)
 					col_wrap[(y * w + x) * w + d] = back_c.lerp(front_c, s)
+	# Top / bottom faces keep the front/back wrap colour
+	# even in side mode: taking the side picture colour
+	# painted horizontal bands across the stepped front
+	# (2026-12-26 front-collapse report).
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
@@ -8493,7 +11920,7 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 					continue
 				var c: Color = col_f[y * w + x]
 				if enhanced:
-					c.a = _part_code(c, y, true)
+					c.a = _part_code(c, y, true, x, w)
 				var x1 := x
 				while x1 + 1 < w and _face_z(occ, w, x1 + 1, y, d, 1) \
 						and (col_f[y * w + x1 + 1] as Color).is_equal_approx(c):
@@ -8507,7 +11934,7 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 					# instead of one flat normal per run.
 					var ua := float(u_map[y * w + x])
 					var ub := float(u_map[y * w + x1])
-					var vt := clampf((float(hd_map[maxi(0, y - 1) * w + x]) \
+					var vt := (0.25 if side_mode else 1.0) * clampf((float(hd_map[maxi(0, y - 1) * w + x]) \
 						- float(hd_map[mini(h - 1, y + 1) * w + x])) * 0.10, -0.45, 0.45)
 					_quad_normals(verts, normals, colors,
 						Vector3(_x_edge(x, centers.x), _y_edge(y + 1), z),
@@ -8552,7 +11979,9 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 					Vector3(_x_edge(x1 + 1, centers.x), _y_edge(y), z),
 					Vector3(u_avg * 0.9, 0, -1).normalized(), c)
 				x = x1 + 1
-	# Right (+x) and left (-x) faces: wrap colours, merged along depth.
+	# Right (+x) and left (-x) faces: wrap colours for
+	# humanoids, the R/L sprite picture itself for
+	# non-humanoids; merged along depth.
 	for side in [1, -1]:
 		for y in h:
 			for x in w:
@@ -8561,17 +11990,24 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 					if not _face_x(occ, w, x, y, d, side):
 						d += 1
 						continue
-					var c: Color = col_wrap[(y * w + x) * w + d]
+					var c: Color = (col_side_r[y * w + d]
+						if side > 0 else col_side_l[y * w + d]) \
+						if side_mode else \
+						col_wrap[(y * w + x) * w + d]
 					if enhanced:
 						c.a = _part_code(c, y, false)
 					var d1 := d
 					while d1 + 1 < w and _face_x(occ, w, x, y, d1 + 1, side) \
-							and (col_wrap[(y * w + x) * w + d1 + 1] as Color).is_equal_approx(c):
+							and (((col_side_r[y * w + d1 + 1]
+								if side > 0
+								else col_side_l[y * w + d1 + 1])
+								if side_mode else
+								col_wrap[(y * w + x) * w + d1 + 1]) as Color).is_equal_approx(c):
 						d1 += 1
 					var t_avg := (float(t_map[(y * w + x) * w + d]) \
 						+ float(t_map[(y * w + x) * w + d1])) / 2.0
 					var normal := Vector3(float(side), 0,
-						(t_avg - 0.5) * (1.7 if enhanced else 1.2)).normalized()
+						(t_avg - 0.5) * ((2.6 if side_mode else 1.7) if enhanced else 1.2)).normalized()
 					var xe := _x_edge(x + 1 if side > 0 else x, centers.x)
 					if side > 0:
 						_quad(verts, normals, colors,
@@ -8600,14 +12036,25 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 						x += 1
 						continue
 					var shade := 0.05 if top_side > 0 else 0.30
-					var c: Color = (col_wrap[(y * w + x) * w + d] as Color).darkened(shade)
+					var wrap_v: Variant = col_wrap[(y * w + x) * w + d]
+					var c: Color = (wrap_v as Color).darkened(shade) \
+						if wrap_v != null else Color(0.4, 0.4, 0.4)
+					if side_mode and top_side > 0 \
+							and col_side_r[y * w + d] != null:
+						# Top of head / back in side view is a top
+						# face, not a side face: wrap colour alone
+						# painted konbu's yellow crest grey/black
+						# (profile read as missing).  Blend toward
+						# the side picture colour at this depth.
+						c = c.lerp((col_side_r[y * w + d] as Color).darkened(shade), 0.65)
 					if enhanced:
 						c.a = _part_code(c, y, false)
 					var x1 := x
 					while x1 + 1 < w and _occ_at(occ, w, x1 + 1, y, d) \
 							and not _occ_at(occ, w, x1 + 1,
 								y - 1 if top_side > 0 else y + 1, d) \
-							and (col_wrap[(y * w + x1 + 1) * w + d] as Color).darkened(shade).is_equal_approx(c):
+							and col_wrap[(y * w + x1 + 1) * w + d] != null \
+						and (col_wrap[(y * w + x1 + 1) * w + d] as Color).darkened(shade).is_equal_approx(c):
 						x1 += 1
 					if top_side > 0:
 						_quad(verts, normals, colors,
@@ -8629,9 +12076,11 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 	# actually cut, with smooth averaged normals, instead of
 	# stacked square pixels.  Colours stay per-vertex, so the
 	# sprite detail remains and only the silhouette softens.
-	var smoothed := _smooth_voxel_arrays(verts, normals)
+	var smoothed := _smooth_voxel_arrays(verts, normals, colors,
+		enhanced, side_mode)
 	verts = smoothed["verts"]
 	normals = smoothed["normals"]
+	colors = smoothed["colors"]
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -8643,7 +12092,10 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 
 
 static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
-		normals_in: PackedVector3Array = PackedVector3Array()) -> Dictionary:
+		normals_in: PackedVector3Array = PackedVector3Array(),
+		colors_in: PackedColorArray = PackedColorArray(),
+		subdivide: bool = true,
+		sharp_side: bool = false) -> Dictionary:
 	# Weld coincident vertices, move each toward its edge
 	# neighbours' centroid twice (corner cutting), expand
 	# slightly to offset the shrinkage, and average face
@@ -8659,6 +12111,140 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 			index_of[key] = pos.size()
 			pos.append(v)
 		remap.append(int(index_of[key]))
+	# Per-welded-vertex colour: incident average (first-incident
+	# shifted every boundary and smeared the face in samples).
+	# Front/back weigh double so side wrap does not bleed onto
+	# the face; dark face detail weighs double again; face
+	# vertices take face colours only.
+	var vcol: Array = []
+	vcol.resize(pos.size())
+	var vnorm: Array = []
+	vnorm.resize(pos.size())
+	var col_sum: Array = []
+	col_sum.resize(pos.size())
+	var col_w: Array = []
+	col_w.resize(pos.size())
+	col_w.fill(0.0)
+	var face_sum: Array = []
+	face_sum.resize(pos.size())
+	var face_w: Array = []
+	face_w.resize(pos.size())
+	face_w.fill(0.0)
+	for i in remap.size():
+		var vi := int(remap[i])
+		var cc: Color = colors_in[i] if i < colors_in.size() \
+			else Color(1, 1, 1, 0.66)
+		var nn: Vector3 = normals_in[i] if i < normals_in.size() \
+			else Vector3.UP
+		var wgt2 := 2.0 if absf(nn.z) > 0.5 \
+			or (sharp_side and absf(nn.x) > 0.5) else 1.0
+		if cc.a < 0.20 and cc.get_luminance() < 0.35:
+			wgt2 *= 2.0
+		if col_sum[vi] == null:
+			col_sum[vi] = Color(cc.r * wgt2, cc.g * wgt2,
+				cc.b * wgt2, cc.a * wgt2)
+		else:
+			var acc: Color = col_sum[vi]
+			col_sum[vi] = Color(acc.r + cc.r * wgt2,
+				acc.g + cc.g * wgt2, acc.b + cc.b * wgt2,
+				acc.a + cc.a * wgt2)
+		col_w[vi] = float(col_w[vi]) + wgt2
+		if cc.a < 0.20:
+			if face_sum[vi] == null:
+				face_sum[vi] = Color(cc.r * wgt2, cc.g * wgt2,
+					cc.b * wgt2, cc.a * wgt2)
+			else:
+				var facc: Color = face_sum[vi]
+				face_sum[vi] = Color(facc.r + cc.r * wgt2,
+					facc.g + cc.g * wgt2, facc.b + cc.b * wgt2,
+					facc.a + cc.a * wgt2)
+			face_w[vi] = float(face_w[vi]) + wgt2
+		if vnorm[vi] == null:
+			vnorm[vi] = nn
+	for vi2 in pos.size():
+		if col_sum[vi2] == null or float(col_w[vi2]) <= 0.0:
+			vcol[vi2] = Color(1, 1, 1, 0.66)
+		elif face_sum[vi2] != null \
+				and float(face_w[vi2]) >= 0.35 * float(col_w[vi2]):
+			var facc2: Color = face_sum[vi2]
+			var finv := 1.0 / float(face_w[vi2])
+			vcol[vi2] = Color(facc2.r * finv, facc2.g * finv,
+				facc2.b * finv, 0.12)
+		else:
+			var acc2: Color = col_sum[vi2]
+			var inv := 1.0 / float(col_w[vi2])
+			vcol[vi2] = Color(acc2.r * inv, acc2.g * inv,
+				acc2.b * inv, acc2.a * inv)
+	# Sharp front/back colours (v0.1.88, live report 2026-12-25:
+	# v0.1.87 colour gradients smeared the face and detail --
+	# eyes are 1-2 px, so a 1 px gradient destroys them).
+	# Geometry and normals stay smoothed (rounded silhouette),
+	# but z-planar triangles (front/back sprite faces) emit
+	# their original flat sprite colour at every corner, so
+	# colour boundaries stay exactly on the pixel edges the
+	# artist drew.  Side/top/bottom wrap faces keep the
+	# averaged vertex colours, so hair/skin/clothing still
+	# flow around the figure without a seam step.  For
+	# non-humanoids (sharp_side) the x-planar side faces
+	# carry the side sprite picture, so they are sharp the
+	# same way: a bird's eye / cheek / beak boundary stays
+	# on the drawn pixel edge instead of smearing.
+	var tri_sharp: Array = []
+	for t0 in range(0, remap.size() - 2, 3):
+		var pa: Vector3 = pos[int(remap[t0])]
+		var pb: Vector3 = pos[int(remap[t0 + 1])]
+		var pc: Vector3 = pos[int(remap[t0 + 2])]
+		var z_span := maxf(pa.z, maxf(pb.z, pc.z)) \
+			- minf(pa.z, minf(pb.z, pc.z))
+		var x_span := maxf(pa.x, maxf(pb.x, pc.x)) \
+			- minf(pa.x, minf(pb.x, pc.x))
+		if colors_in.size() > t0 and (z_span < 0.0001 \
+				or (sharp_side and x_span < 0.0001)):
+			tri_sharp.append(colors_in[t0])
+		else:
+			tri_sharp.append(null)
+	# Midpoint subdivision once (shared midpoints via edge key):
+	# silhouette steps become curves; front/back colour stays
+	# flat per parent triangle (above), wrap colour gradients.
+	var mid_of: Dictionary = {}
+	var tris: Array = []
+	var tris_sharp: Array = []
+	for t in (range(0, remap.size() - 2, 3) if subdivide else []):
+		var a := int(remap[t])
+		var b := int(remap[t + 1])
+		var c := int(remap[t + 2])
+		var mids: Array = []
+		for e in [[a, b], [b, c], [c, a]]:
+			var lo: int = mini(e[0], e[1])
+			var hi: int = maxi(e[0], e[1])
+			var ekey := lo * 100000 + hi
+			if not mid_of.has(ekey):
+				mid_of[ekey] = pos.size()
+				pos.append(((pos[lo] as Vector3)
+					+ (pos[hi] as Vector3)) * 0.5)
+				var ca: Color = vcol[lo]
+				var cb: Color = vcol[hi]
+				var wgt := 0.5
+				if ca.a < 0.20 and cb.a < 0.20:
+					var la := ca.get_luminance()
+					var lb := cb.get_luminance()
+					if absf(la - lb) > 0.35:
+						wgt = 0.68 if la < lb else 0.32
+				vcol.append(ca.lerp(cb, wgt))
+				vnorm.append(((vnorm[lo] as Vector3)
+					+ (vnorm[hi] as Vector3)).normalized())
+			mids.append(int(mid_of[ekey]))
+		tris.append([a, mids[0], mids[2]])
+		tris.append([mids[0], b, mids[1]])
+		tris.append([mids[2], mids[1], c])
+		tris.append([mids[0], mids[1], mids[2]])
+		for _s in 4:
+			tris_sharp.append(tri_sharp[t / 3])
+	if subdivide:
+		remap = []
+		for tri in tris:
+			remap.append_array(tri)
+		tri_sharp = tris_sharp
 	var neighbours: Array = []
 	for i in pos.size():
 		neighbours.append({})
@@ -8699,6 +12285,9 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 						face_normals[t])
 				corner_w[idx] = maxf(float(corner_w[idx]),
 						clampf(spread / 0.9, 0.0, 1.0))
+	# Two passes (was three in v0.1.87): enough corner cutting
+	# for the rounded silhouette without melting 1 px detail
+	# geometry (sword tips, hair spikes, eye placement).
 	for iteration in 2:
 		var next: Array = pos.duplicate()
 		for i in pos.size():
@@ -8710,7 +12299,7 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 				centroid += pos[int(j)] as Vector3
 			centroid /= float(ns.size())
 			var moved: Vector3 = (pos[i] as Vector3).lerp(centroid,
-					0.30 * float(corner_w[i]))
+					0.20 * float(corner_w[i]))
 			if absf((pos[i] as Vector3).y - min_y) < 0.0001:
 				moved.y = min_y
 			next[i] = moved
@@ -8722,9 +12311,9 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 		centre /= float(pos.size())
 	for i in pos.size():
 		var v: Vector3 = pos[i]
-		v.x = centre.x + (v.x - centre.x) * 1.05
-		v.z = centre.z + (v.z - centre.z) * 1.05
-		v.y = min_y + (v.y - min_y) * 1.015
+		v.x = centre.x + (v.x - centre.x) * 1.02
+		v.z = centre.z + (v.z - centre.z) * 1.02
+		v.y = min_y + (v.y - min_y) * 1.008
 		pos[i] = v
 	var normal_sum: Array = []
 	normal_sum.resize(pos.size())
@@ -8739,18 +12328,32 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 			normal_sum[idx] = (normal_sum[idx] as Vector3) + fn
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
 	for i in remap.size():
 		var idx := int(remap[i])
 		verts.append(pos[idx])
+		var sharp_c = tri_sharp[i / 3] if i / 3 < tri_sharp.size() else null
+		if sharp_c == null:
+			colors.append(vcol[idx])
+		else:
+			# Per-part sharpness: face fully sharp, skin mostly,
+			# hair/cloth/leather/metal 60% sprite colour + 40%
+			# averaged gradient, so large areas keep the smooth
+			# model feel without dissolving detail.
+			var sc: Color = sharp_c
+			var k := 1.0 if sc.a < 0.20 else (0.94 if sc.a < 0.39 else 0.88)
+			var mixed: Color = (vcol[idx] as Color).lerp(sc, k)
+			mixed.a = sc.a
+			colors.append(mixed)
 		var n: Vector3 = normal_sum[idx]
 		var smooth_n := n.normalized() if n.length() > 0.00001 \
 				else Vector3.UP
-		if i < normals_in.size():
-			# Half original, half averaged: rounded shading
-			# without washing the sprite detail flat.
-			smooth_n = (normals_in[i] + smooth_n).normalized()
+		# Mostly averaged, a little original: rounded shading
+		# without washing the sprite detail flat.
+		smooth_n = ((vnorm[idx] as Vector3) * 0.35
+			+ smooth_n * 0.65).normalized()
 		normals.append(smooth_n)
-	return {"verts": verts, "normals": normals}
+	return {"verts": verts, "normals": normals, "colors": colors}
 
 func _union_at(grid_f: Array, grid_b: Array, w: int, x: int, y: int) -> bool:
 	# Front sprite, or back sprite mirrored into model x.
@@ -8782,7 +12385,13 @@ func _z_edge(i: int, center: float) -> float:
 
 func _y_edge(i: int) -> float:
 	# World y of the top edge of sprite row i (i may be 32 = feet).
-	return float(32 - i) * PX
+	# BMP sprites are drawn from slightly above, so their
+	# vertical extent mixes height with depth and the raw
+	# stacking read squashed / top-heavy in true side view
+	# (2026-12-26 user: compensate so the model is true
+	# side-on).  Stretch height by 1.12 (about 1/cos of
+	# the drawing elevation) around the feet.
+	return float(32 - i) * PX * 1.12
 
 
 func _quad_normals(verts: PackedVector3Array, normals: PackedVector3Array,
@@ -8832,6 +12441,10 @@ func _grain_textures() -> Dictionary:
 	heights.resize(size * size)
 	var stains := PackedFloat32Array()
 	stains.resize(size * size)
+	var cracks := PackedFloat32Array()
+	cracks.resize(size * size)
+	var pebbles := PackedFloat32Array()
+	pebbles.resize(size * size)
 	for yy in size:
 		for xx in size:
 			var h := 0.0
@@ -8860,6 +12473,34 @@ func _grain_textures() -> Dictionary:
 			elif hv > 986:
 				h += 0.13
 			h += (float(_hash2(xx, yy, 271) % 100) / 100.0 - 0.5) * 0.05
+			# Ridged mid-frequency field -> hairline cracks; a
+			# cellular-ish high field -> pebble / aggregate bumps.
+			# Both fold into height (normal map) and albedo cavity
+			# darkening below (v0.1.87 realism pass).
+			var mid := 0.0
+			for gi2 in [2, 3]:
+				var cells3: int = grids[gi2][0]
+				var g3: Array = grids[gi2][1]
+				var cx3 := float(xx) / size * float(cells3 - 1)
+				var cy3 := float(yy) / size * float(cells3 - 1)
+				var x3 := int(cx3) % cells3
+				var y3 := int(cy3) % cells3
+				var fx3: float = cx3 - floor(cx3)
+				var fy3: float = cy3 - floor(cy3)
+				fx3 = fx3 * fx3 * (3.0 - 2.0 * fx3)
+				fy3 = fy3 * fy3 * (3.0 - 2.0 * fy3)
+				mid += lerpf(
+					lerpf(g3[y3 * cells3 + x3], g3[y3 * cells3 + (x3 + 1) % cells3], fx3),
+					lerpf(g3[((y3 + 1) % cells3) * cells3 + x3],
+						g3[((y3 + 1) % cells3) * cells3 + (x3 + 1) % cells3], fx3), fy3) \
+					* (0.62 if gi2 == 2 else 0.38)
+			var ridge := 1.0 - absf(mid * 2.0 - 1.0)
+			var crack := clampf((ridge - 0.945) / 0.055, 0.0, 1.0)
+			crack = crack * crack
+			cracks[yy * size + xx] = crack
+			var peb := clampf((float(_hash2(xx / 3, yy / 3, 431) % 100) / 100.0 - 0.55) / 0.45, 0.0, 1.0)
+			pebbles[yy * size + xx] = peb
+			h += peb * 0.055 - crack * 0.10
 			heights[yy * size + xx] = h
 			# Dirt stain field: low-frequency blotches plus
 			# vertical drip streaks (sampled stretched), so
@@ -8905,19 +12546,28 @@ func _grain_textures() -> Dictionary:
 		for xx in size:
 			var h: float = heights[yy * size + xx]
 			var stain2: float = stains[yy * size + xx]
-			var v := clampf(1.02 + h * 0.46 - stain2 * 0.17, 0.58, 1.14)
+			var crack2: float = cracks[yy * size + xx]
+			var peb2: float = pebbles[yy * size + xx]
+			# Cavity darkening in pits/cracks, pale worn crests;
+			# mean stays ~1.0 so approved chip colours hold.
+			var v := clampf(1.025 + h * 0.44 - stain2 * 0.11 \
+				- crack2 * 0.15 + peb2 * 0.045, 0.42, 1.20)
 			var tint := float(_hash2(xx / 4, yy / 4, 389) % 100) / 100.0 - 0.5
 			albedo.set_pixel(xx, yy, Color(
-				clampf(v * (1.0 + tint * 0.05 + stain2 * 0.045), 0.0, 1.0),
+				clampf(v * (1.0 + tint * 0.075 + stain2 * 0.055), 0.0, 1.0),
 				clampf(v * (1.0 - stain2 * 0.02), 0.0, 1.0),
-				clampf(v * (1.0 - tint * 0.05 - stain2 * 0.10), 0.0, 1.0)))
+				clampf(v * (1.0 - tint * 0.075 - stain2 * 0.12), 0.0, 1.0)))
 			var dx: float = heights[yy * size + (xx + 1) % size] \
 				- heights[yy * size + (xx - 1 + size) % size]
 			var dy: float = heights[((yy + 1) % size) * size + xx] \
 				- heights[((yy - 1 + size) % size) * size + xx]
-			var n := Vector3(-dx * 3.6, dy * 3.6, 1.0).normalized()
+			var n := Vector3(-dx * 5.2, dy * 5.2, 1.0).normalized()
 			normal.set_pixel(xx, yy, Color(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5))
-			var r := clampf(0.94 - h * 0.30 + stain2 * 0.08, 0.62, 1.0)
+			# Polished crests (low roughness) against dirty,
+			# cracked lows: specular breakup sells stone / earth /
+			# wood as real instead of matte plastic.
+			var r := clampf(0.93 - h * 0.42 + stain2 * 0.10 \
+				+ crack2 * 0.06 - peb2 * 0.10, 0.48, 1.0)
 			rough.set_pixel(xx, yy, Color(r, r, r))
 	var set_out := {}
 	for pair in [["albedo", albedo], ["normal", normal], ["rough", rough]]:
@@ -8941,49 +12591,100 @@ func _apply_surface_texture(m: StandardMaterial3D, normal_scale: float) -> void:
 	m.roughness_texture = set_tex["rough"]
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
-func _mat(color_in: Color, emission: float = 0.0) -> StandardMaterial3D:
+func _mat(color_in: Color, emission: float = 0.0,
+		kind: String = "") -> StandardMaterial3D:
+	# kind (v0.1.87): per-material-class grain scale / normal /
+	# roughness so foliage reads leafy, wood fibrous and metal
+	# smooth instead of every part sharing one tooth.  Colour
+	# itself always comes from the caller (chip palette).
 	var color := _adapt_color(color_in)
-	var key := (int(color.r * 255.0) << 24) | (int(color.g * 255.0) << 16) \
-		| (int(color.b * 255.0) << 8) | int(color.a * 255.0) \
-		| (int(emission * 100.0) << 32)
+	# Quantise to 1/128 steps: per-cell tone drift otherwise
+	# mints a new shared material for almost every cell on a
+	# long walk, growing GPU programs/buffers without bound
+	# (crash investigation 2026-12-25).  The step is far
+	# below visible difference.
+	color = Color(roundf(color.r * 128.0) / 128.0,
+		roundf(color.g * 128.0) / 128.0,
+		roundf(color.b * 128.0) / 128.0,
+		roundf(color.a * 128.0) / 128.0)
+	var key := "%d|%d|%s" % [
+		(int(color.r * 255.0) << 24) | (int(color.g * 255.0) << 16)
+		| (int(color.b * 255.0) << 8) | int(color.a * 255.0),
+		int(emission * 100.0), kind]
 	if _mats.has(key):
 		return _mats[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
-	_apply_surface_texture(m, 0.95)
-	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.72, 0.72, 0.72)
+	var normal_scale := 1.15
+	var uv_scale := Vector3(1.28, 1.28, 1.28)
 	m.roughness = 1.0
+	match kind:
+		"foliage":
+			normal_scale = 1.65
+			uv_scale = Vector3(3.1, 3.1, 3.1)
+		"wood":
+			normal_scale = 1.05
+			uv_scale = Vector3(0.85, 2.6, 0.85)
+			m.roughness = 0.92
+		"metal":
+			normal_scale = 0.35
+			uv_scale = Vector3(0.6, 0.6, 0.6)
+			m.roughness = 0.62
+			m.metallic = 0.42
+			m.metallic_specular = 0.72
+		"stone":
+			normal_scale = 1.45
+			uv_scale = Vector3(1.35, 1.35, 1.35)
+		"cloth":
+			normal_scale = 0.55
+			uv_scale = Vector3(2.2, 2.2, 2.2)
+	_apply_surface_texture(m, normal_scale)
+	m.uv1_triplanar = true
+	m.uv1_scale = uv_scale
 	if color.a < 1.0:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	if emission > 0.0:
 		m.emission_enabled = true
 		m.emission = color
 		m.emission_energy_multiplier = emission
+	if _mats.size() > 8192:
+		_mats.clear()
 	_mats[key] = m
 	return m
 
 
-func _box(parent: Node, pos: Vector3, size: Vector3, color: Color,
-		emission: float = 0.0) -> MeshInstance3D:
+func _box(parent: Node, pos: Vector3, size_in: Vector3, color: Color,
+		emission: float = 0.0, kind: String = "") -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
+	# Quantised sizes: continuous per-cell jitter otherwise
+	# mints a new cached mesh per cell forever (2026-12-25).
+	var size := Vector3(roundf(size_in.x * 200.0) / 200.0,
+		roundf(size_in.y * 200.0) / 200.0,
+		roundf(size_in.z * 200.0) / 200.0)
 	var mkey := Vector4(size.x, size.y, size.z, 1.0)
+	if _mesh_cache.size() > 8000:
+		_mesh_cache.clear()
 	if not _mesh_cache.has(mkey):
 		var mesh := BoxMesh.new()
 		mesh.size = size
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
-	mi.material_override = _mat(color, emission)
+	mi.material_override = _mat(color, emission, kind)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 	return mi
 
 
-func _cylinder(parent: Node, pos: Vector3, radius: float, height: float,
-		color: Color, emission: float = 0.0) -> MeshInstance3D:
+func _cylinder(parent: Node, pos: Vector3, radius_in: float, height_in: float,
+		color: Color, emission: float = 0.0,
+		kind: String = "") -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
+	var radius := roundf(radius_in * 500.0) / 500.0
+	var height := roundf(height_in * 200.0) / 200.0
 	var mkey := Vector4(radius, height, 0.0, 2.0)
+	if _mesh_cache.size() > 8000:
+		_mesh_cache.clear()
 	if not _mesh_cache.has(mkey):
 		var mesh := CylinderMesh.new()
 		mesh.top_radius = radius
@@ -8993,16 +12694,21 @@ func _cylinder(parent: Node, pos: Vector3, radius: float, height: float,
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
-	mi.material_override = _mat(color, emission)
+	mi.material_override = _mat(color, emission, kind)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 	return mi
 
 
-func _cone(parent: Node, pos: Vector3, radius: float, height: float,
-		color: Color, emission: float = 0.0) -> MeshInstance3D:
+func _cone(parent: Node, pos: Vector3, radius_in: float, height_in: float,
+		color: Color, emission: float = 0.0,
+		kind: String = "") -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
+	var radius := roundf(radius_in * 500.0) / 500.0
+	var height := roundf(height_in * 200.0) / 200.0
 	var mkey := Vector4(radius, height, 0.0, 3.0)
+	if _mesh_cache.size() > 8000:
+		_mesh_cache.clear()
 	if not _mesh_cache.has(mkey):
 		var mesh := CylinderMesh.new()
 		mesh.top_radius = 0.0
@@ -9012,7 +12718,7 @@ func _cone(parent: Node, pos: Vector3, radius: float, height: float,
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
-	mi.material_override = _mat(color, emission)
+	mi.material_override = _mat(color, emission, kind)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 	return mi
@@ -9029,27 +12735,36 @@ func _branch(parent: Node, from_p: Vector3, to_p: Vector3,
 	if length < 0.001:
 		return null
 	var mi := MeshInstance3D.new()
-	var mkey := Vector4(radius, length, 0.0, 4.0)
+	# Random branch lengths/radii quantised, or the mesh
+	# cache grows for every tree ever walked past.
+	var qradius := roundf(radius * 500.0) / 500.0
+	var qlength := roundf(length * 100.0) / 100.0
+	var mkey := Vector4(qradius, qlength, 0.0, 4.0)
+	if _mesh_cache.size() > 8000:
+		_mesh_cache.clear()
 	if not _mesh_cache.has(mkey):
 		var mesh := CylinderMesh.new()
-		mesh.top_radius = radius * 0.55
-		mesh.bottom_radius = radius
-		mesh.height = length
+		mesh.top_radius = qradius * 0.55
+		mesh.bottom_radius = qradius
+		mesh.height = qlength
 		mesh.radial_segments = 7
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = (from_p + to_p) * 0.5
 	mi.quaternion = Quaternion(Vector3.UP, dir.normalized())
-	mi.material_override = _mat(color)
+	mi.material_override = _mat(color, 0.0, "wood")
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 	return mi
 
-func _sphere(parent: Node, pos: Vector3, radius: float, color: Color,
+func _sphere(parent: Node, pos: Vector3, radius_in: float, color: Color,
 		scale_v: Vector3 = Vector3.ONE, emission: float = 0.0,
-		faceted: bool = false) -> MeshInstance3D:
+		faceted: bool = false, kind: String = "") -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
+	var radius := roundf(radius_in * 500.0) / 500.0
 	var mkey := Vector4(radius, 1.0 if faceted else 0.0, 0.0, 5.0)
+	if _mesh_cache.size() > 8000:
+		_mesh_cache.clear()
 	if not _mesh_cache.has(mkey):
 		var mesh := SphereMesh.new()
 		mesh.radius = radius
@@ -9063,7 +12778,9 @@ func _sphere(parent: Node, pos: Vector3, radius: float, color: Color,
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
 	mi.scale = scale_v
-	mi.material_override = _mat(color, emission)
+	# Faceted spheres are canopy / natural masses: leafy tooth.
+	mi.material_override = _mat(color, emission,
+		kind if kind != "" else ("foliage" if faceted else ""))
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 	return mi
@@ -9190,9 +12907,10 @@ func _map_overlays_allowed() -> bool:
 
 func _clear_transient_overlays() -> void:
 	for speaker in _bubbles:
-		var node: Variant = (_bubbles[speaker] as Dictionary).get("node")
-		if node != null and is_instance_valid(node):
-			(node as Node).queue_free()
+		for item_v in (_bubbles[speaker] as Dictionary).get("stack", []):
+			var node: Variant = (item_v as Dictionary).get("node")
+			if node != null and is_instance_valid(node):
+				(node as Node).queue_free()
 	_bubbles.clear()
 	for entry_v in _name_plates:
 		var panel: Variant = (entry_v as Dictionary).get("panel")
@@ -9215,6 +12933,9 @@ func _clear_transient_overlays() -> void:
 
 
 func _on_net_closed(force: bool = false) -> void:
+	_pending_map = {}
+	_reapply_pending = false
+	_clear_vis_fades()
 	_self_job = ""
 	_self_sex = ""
 	_jobs_by_chr.clear()
@@ -9310,6 +13031,25 @@ func _check_bigmap_watchdog() -> void:
 		_bigmap_watch_since = 0
 		_net.send_line("#ex-map size=57")
 
+func _reapply_last_map() -> void:
+	# Coalesced to once per frame in _process: a gate/login
+	# flood carries the centre sheet plus up to four slot
+	# defines, and each one used to repaint the whole board
+	# synchronously inside the receive loop.
+	_reapply_pending = true
+
+
+func _do_reapply_last_map() -> void:
+	# A slot define / centre sheet change must repaint the
+	# board already on screen; standing still sends no new
+	# map, so without this the old sheet colours stayed.
+	if not _online or _prev_board_w <= 0 or _tabs.is_empty():
+		return
+	var last_map: Dictionary = (_tabs[_active_tab] as Dictionary).get("last_map", {})
+	if not last_map.is_empty():
+		_apply_map(last_map.duplicate())
+
+
 func _on_net_event(event: Dictionary) -> void:
 	_net_events_this_frame += 1
 	match String(event.get("type", "")):
@@ -9351,12 +13091,16 @@ func _on_net_event(event: Dictionary) -> void:
 					_bigmap_fell_back = false
 					print("PHIA online: login ", _self_name)
 			if event.has("mapset"):
-				_mapset = String(event["mapset"])
-				_board_sig = ""
+				if _mapset != String(event["mapset"]):
+					_mapset = String(event["mapset"])
+					_board_sig = ""
+					_reapply_last_map()
 			if event.has("mapsetDefine"):
 				var def: Array = event["mapsetDefine"]
-				_mapset_defines[int(def[0])] = String(def[1])
-				_board_sig = ""
+				if String(_mapset_defines.get(int(def[0]), "")) != String(def[1]):
+					_mapset_defines[int(def[0])] = String(def[1])
+					_board_sig = ""
+					_reapply_last_map()
 			if event.has("world"):
 				_world_name = String(event["world"])
 				_status_label.text = "%s @ %s / %s" % [
@@ -9383,7 +13127,12 @@ func _on_net_event(event: Dictionary) -> void:
 				_refresh_connection_chrome()
 				_bigmap_pending_since = Time.get_ticks_msec()
 				_bigmap_attempts = 0
-			_apply_map(event)
+			# Latest board only, applied once per frame in
+			# _process: a gate transfer sends 7x7, then the
+			# 11x11/21x15 upgrade boards back to back, and
+			# rebuilding every intermediate board inside the
+			# receive loop froze the client (2026-12-25).
+			_pending_map = event
 		"jobSelf":
 			_self_job = String(event.get("job", ""))
 			_self_sex = String(event.get("sex", ""))
@@ -9427,6 +13176,9 @@ func _on_net_event(event: Dictionary) -> void:
 					pusers.append({"name": String(pu.get("name", "")),
 						"key": str(int(pu.get("no", 0)))})
 				_priv_window.rebuild_recipients(pusers, _self_name)
+		"mode":
+			if event.has("more"):
+				_in_more = bool(event.get("more", false))
 		"edit":
 			_on_edit_event(String(event.get("mode", "")))
 		"list":
@@ -9467,6 +13219,12 @@ func _on_net_event(event: Dictionary) -> void:
 			_reset_pet_trails()
 			_refresh_connection_chrome()
 			_board_sig = ""
+			_pending_map = {}
+			_reapply_pending = false
+			if not _tabs.is_empty():
+				# The old world's board must not be repainted
+				# by the new world's sheet defines.
+				(_tabs[_active_tab] as Dictionary)["last_map"] = {}
 			_clear_board_holders()
 			_host_edit.text = String(event.get("host", _host_edit.text))
 			_port_edit.text = str(int(event.get("port", 0)))
@@ -9800,24 +13558,21 @@ func _sample_palette(sheet: String) -> Dictionary:
 	# character): scan candidates, prefer chip folders, and
 	# require the 1024-wide chip-sheet shape.
 	var path := ""
-	var cand_dirs: Array = []
-	for dir_v in _graphics_candidates():
-		if "chip" in String(dir_v).get_file().to_lower():
-			cand_dirs.push_front(String(dir_v))
+	# Same chip-folder-first order as before, but through the
+	# shared filename index instead of listing every folder
+	# for every new sheet a gate transfer brings in.
+	var cand_paths: Array = []
+	for entry_v in _graphic_paths(sheet):
+		var cand := String((entry_v as Array)[1])
+		if "chip" in cand.get_base_dir().get_file().to_lower():
+			cand_paths.push_front(cand)
 		else:
-			cand_dirs.append(String(dir_v))
-	for dir_v in cand_dirs:
-		var da := DirAccess.open(String(dir_v))
-		if da == null:
-			continue
-		for file in da.get_files():
-			if file.to_lower() == (sheet + ".bmp").to_lower():
-				var cand := String(dir_v).path_join(file)
-				var probe := Image.new()
-				if probe.load(cand) == OK and probe.get_width() >= 1024:
-					path = cand
-					break
-		if path != "":
+			cand_paths.append(cand)
+	for cand_v in cand_paths:
+		var cand := String(cand_v)
+		var probe := Image.new()
+		if probe.load(cand) == OK and probe.get_width() >= 1024:
+			path = cand
 			break
 	if path == "":
 		path = _find_graphic(sheet)
@@ -10008,7 +13763,16 @@ func _clear_world() -> void:
 	# left freed references that crashed on reconnect
 	# (2026-12-23 live report: disconnect -> reconnect fell).
 	var keep: Array = [_camera, _env_node, _sun, _fill, _ui_layer,
-		_bgm_player, _image_http, _http, _update_http]
+		_bgm_player, _image_http, _http, _update_http,
+		# Tool windows are direct children too.  Freeing them
+		# on login / tab switch left dangling references in
+		# every _show_* helper (only == null was checked, and
+		# a visible check on a freed window is a script
+		# error); they are not world state, so keep them.
+		_eagle_window, _sound_window, _priv_window,
+		_medit_window, _detect_list_window,
+		_analyze_list_window, _unew_window, _chip_window,
+		_chara_window, _about_dialog, _file_dialog]
 	keep.append_array(_se_players)
 	for child in get_children().duplicate():
 		if child in keep:
@@ -10021,6 +13785,7 @@ func _clear_world() -> void:
 	_player_root = null
 	_alpha_mats.clear()
 	_cell_holders.clear()
+	_vis_fades.clear()
 	_obj_holders.clear()
 	_roof_nodes.clear()
 	_edge_nodes.clear()
@@ -10033,6 +13798,9 @@ func _clear_world() -> void:
 	_roof_panels_cache.clear()
 	_lava_nodes.clear()
 	_preview_root = null
+	_last_actor_root = null
+	_buff_auras.clear()
+	_occl_alpha.clear()
 	_board_sig = ""
 
 
@@ -10052,10 +13820,30 @@ func _apply_map(event: Dictionary) -> void:
 	# Signature over terrain + objects (not characters): rebuild
 	# the board only when it actually changes.
 	var sig := "%s|%dx%d|" % [_mapset, w, h]
+	# Position is part of the signature: stepping through
+	# uniform terrain (sky, water, plain floor) leaves every
+	# cell identical, and skipping the rebuild then also
+	# skipped the origin/scroll update, so the board froze
+	# and then lurched by the accumulated steps.
+	if event.has("pos"):
+		var pp: Dictionary = event["pos"]
+		sig += "pos%d,%d|" % [int(pp.get("x", 0)), int(pp.get("y", 0))]
+	if event.has("selfCell"):
+		var sc2: Dictionary = event["selfCell"]
+		sig += "self%d,%d|" % [int(sc2.get("x", 0)), int(sc2.get("y", 0))]
 	var objects: Array = []
 	var actors: Array = []
 	for ch_v in event.get("chars", []):
 		var ch: Dictionary = ch_v
+		# Nothing standing on a sight-blocked ('?') cell is
+		# drawn, even if a server still lists it: the cell
+		# is out of sight, so its object/actor must be too.
+		var cx := int(ch.get("x", -1))
+		var cy := int(ch.get("y", -1))
+		if cx >= 0 and cy >= 0 and cx < w and cy < h \
+				and int((cells[cy * w + cx] as Dictionary).get(
+					"chip", 0)) == 0x3F:
+			continue
 		if int(ch.get("layer", 12)) == 12:
 			actors.append(ch)
 		else:
@@ -10066,8 +13854,9 @@ func _apply_map(event: Dictionary) -> void:
 			int(cell.get("attr", 0)) & 0x7B, int(cell.get("height", 0))]
 	for obj_v in objects:
 		var o: Dictionary = obj_v
-		sig += "|%d,%d,%s,%s" % [int(o.get("x", 0)), int(o.get("y", 0)),
-			String(o.get("gra", "")), String(o.get("dir", ""))]
+		sig += "|%d,%d,%s,%s,%s" % [int(o.get("x", 0)), int(o.get("y", 0)),
+			String(o.get("gra", "")), String(o.get("dir", "")),
+			_magnify_sig(o.get("magnify"))]
 	if sig != _board_sig:
 		_board_sig = sig
 		var t0 := Time.get_ticks_usec()
@@ -10077,8 +13866,12 @@ func _apply_map(event: Dictionary) -> void:
 		_perf_rebuild_ms_sum += ms
 		_perf_rebuild_ms_max = maxf(_perf_rebuild_ms_max, ms)
 		_perf_rebuild_list.append(ms)
+		if _perf_rebuild_list.size() > 600:
+			_perf_rebuild_list = _perf_rebuild_list.slice(-600)
 		if _pending_step_msec > 0:
 			_latency_list.append(float(Time.get_ticks_msec() - _pending_step_msec))
+			if _latency_list.size() > 600:
+				_latency_list = _latency_list.slice(-600)
 			_pending_step_msec = 0
 	_record_automap(w, h, cells)
 	_update_actors(event, actors)
@@ -10154,6 +13947,28 @@ func _prof_add(key: String, t0: int) -> int:
 	return now
 
 
+func _in_trailing_ring(abs_pos: Vector2i, w: int, h: int,
+		ring: int) -> bool:
+	# One ring of cells just outside the board: the trailing
+	# side of a one-cell move.  Kept drawn until the move
+	# finishes (user instruction 2026-12-24: the opposite
+	# side must stay drawn until the one-cell move ends);
+	# the navy mask clips it at rest, and the glide lag
+	# reveals exactly this strip inside the mask.
+	var rel := abs_pos - _origin
+	# Outside the board only.  The old test also matched
+	# every interior cell, so an object that vanished from
+	# the board during a move (its cell turned '?' sight-
+	# blocked) was kept as "trailing" and stayed visible
+	# inside the sight-blocked area until a later rebuild
+	# with no origin move (2026-12-26 live report:
+	# objects sometimes visible out of sight).
+	if rel.x >= 0 and rel.y >= 0 and rel.x < w and rel.y < h:
+		return false
+	return rel.x >= -ring and rel.y >= -ring \
+		and rel.x < w + ring and rel.y < h + ring
+
+
 func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		objects: Array) -> void:
 	# Diff build: cells/objects are keyed by absolute coordinates
@@ -10162,6 +13977,9 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	# builds only the new column instead of the whole 11x11 board,
 	# which is what makes the 60ms held-key repeat pace reachable.
 	var _pt := Time.get_ticks_usec()
+	if _prev_board_w > 0 and (w != _prev_board_w or h != _prev_board_h):
+		# Board-size change (7x7/11x11/21x15): no fade across.
+		_clear_vis_fades()
 	var sheet := _mapset
 	var cls := _mapset_style(sheet)
 	var self_cell := Vector2i(w / 2, h / 2)
@@ -10171,43 +13989,33 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			int(sc.get("y", self_cell.y)))
 		if scv.x >= 0 and scv.y >= 0 and scv.x < w and scv.y < h:
 			self_cell = scv
+	var pending_origin := _origin
+	var has_pending_origin := false
+	var origin_delta := Vector2i.ZERO
+	_last_origin_delta = Vector2i.ZERO
 	if event.has("pos"):
 		var pos: Dictionary = event["pos"]
-		var new_origin := Vector2i(int(pos.get("x", 0)), int(pos.get("y", 0))) - self_cell
-		# Board scrolls instantly when the origin shifts; shift
-		# the interpolated positions (player, NPCs, camera focus)
-		# by the same amount so characters do not lag behind the
-		# scroll (2026-12-23 live video report).  Targets are
-		# recomputed from cells below; only currents move here.
-		var shift := Vector3(float(_origin.x - new_origin.x), 0,
-			float(_origin.y - new_origin.y))
-		if shift.length() > 4.0:
-			# Transfer / jump to a far origin: the smooth-scroll
-			# shift would drag the camera focus (and every reused
-			# holder offset) by the whole coordinate difference,
-			# so the board flew off to a corner and vanished
-			# (2026-12-24 live report).  Drop the diff holders
-			# and snap the focus instead.
-			_clear_board_holders()
-			_camera_focus_valid = false
-			_focus = _focus_target
-			shift = Vector3.ZERO
-		if shift != Vector3.ZERO and _online:
-			_focus += shift
-			if _player_root != null and is_instance_valid(_player_root):
-				_player_root.position += shift
-			for key in _actor_nodes:
-				var aroot := (_actor_nodes[key] as Dictionary).get("root") as Node3D
-				if aroot != null and is_instance_valid(aroot):
-					aroot.position += shift
-		_origin = new_origin
+		pending_origin = Vector2i(int(pos.get("x", 0)),
+			int(pos.get("y", 0))) - self_cell
+		has_pending_origin = true
 	var now_msec := Time.get_ticks_msec()
 	if _last_board_msec > 0:
 		var interval := float(now_msec - _last_board_msec) / 1000.0
-		_scroll_duration = clampf(minf(0.10, interval), 0.03, 0.10) \
-			if interval > 0.0 else 0.17
+		if interval > 0.0 and interval < 1.0:
+			# EMA of the board arrival interval: one late or
+			# early frame must not change the glide speed, and
+			# the duration must not exceed the step interval
+			# (20ms repeat with a 30ms floor glide fell behind
+			# a third of a cell per step, so a long hold
+			# skipped more and more, 2026-12-24 live report).
+			_scroll_interval_ema = interval \
+				if _scroll_interval_ema <= 0.0 else \
+				_scroll_interval_ema * 0.65 + interval * 0.35
+			_scroll_duration = clampf(_scroll_interval_ema,
+				0.016, 0.17)
 	_last_board_msec = now_msec
 	var chip_ids: Array = []
+	var chip_bytes: Array = []
 	var cell_mapsets: Array = []
 	var cell_palettes: Array = []
 	var cell_sheets: Array = []
@@ -10226,6 +14034,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		# area/roof/item/message bits, not '<'.  Gating on
 		# attr & 0x3C made real gates stairs (2026-12-23 report).
 		chip_ids.append(int(_BYTE_TO_CHIP_ID.get(byte, 0)))
+		chip_bytes.append(byte)
 		stairs_dirs.append("down" if byte == 0x3C else "")
 		heights.append(int(cell.get("height", 0)))
 		# attr lower 2 bits select the mapset slot (#mapset-define),
@@ -10241,6 +14050,8 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		# viewed 2026-12-22: 1 coins, 2 sword, 3 armor,
 		# 4 accessory, 5 blue gem, 6 pink gem, 7 tied sack.
 		var item_no := (attr & 0x70) >> 4
+		if byte == 0x3F:
+			item_no = 0
 		var item_kind: String = {1: "coin", 2: "sword", 3: "armor",
 			4: "ring", 5: "gem", 6: "gem", 7: "sack"}.get(item_no, "")
 		if byte in [0x78, 0x25] and item_no != 0:
@@ -10253,7 +14064,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		elif item_no != 0:
 			overlays.append({"x": i % w, "y": i / w, "type": "item",
 				"kind": item_kind, "no": item_no})
-		if (attr & 0x08) != 0:
+		if (attr & 0x08) != 0 and byte != 0x3F:
 			# Board overlay (NeoPHI attr 0x08): soft chip 18 =
 			# signpost with plaque, hard chip 20 = wall plaque
 			# for @#H=[{|% cells. Both viewed in Default.bmp.
@@ -10264,29 +14075,94 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			edges.append({"x": i % w, "y": i / w,
 				"r": int(cell.get("edge_r", 0)),
 				"d": int(cell.get("edge_d", 0))})
-	if not event.has("pos") and _prev_chip_ids.size() == w * h and _prev_board_w == w and _prev_board_h == h:
-		# No absolute position from this server: infer the scroll
-		# from board overlap (best-matching shift in -2..2).
+	if not has_pending_origin and _prev_chip_ids.size() == w * h \
+			and _prev_board_w == w and _prev_board_h == h:
+		# No absolute position from this server (7-cell worlds
+		# and other old DMs do not answer ex-abspos): infer the
+		# one-step scroll from board overlap.  Candidates are
+		# the four cardinal steps plus no move; the old -2..2
+		# search picked (-2,-2) on uniform terrain (first
+		# 100% match) and jumped the origin diagonally.
+		# The last move command breaks ties, as in NeoPHI.
+		var hint := Vector2i.ZERO
+		match _held_last_dir if _held_last_dir != "" else _last_step_dir:
+			"E": hint = Vector2i(1, 0)
+			"W": hint = Vector2i(-1, 0)
+			"S": hint = Vector2i(0, 1)
+			"N": hint = Vector2i(0, -1)
 		var best := Vector2i.ZERO
 		var best_score := -1
-		for dy in range(-2, 3):
-			for dx in range(-2, 3):
-				var score := 0
-				var total := 0
-				for y in h:
-					for x in w:
-						var px := x + dx
-						var py := y + dy
-						if px < 0 or py < 0 or px >= w or py >= h:
-							continue
-						total += 1
-						if int(chip_ids[y * w + x]) == int(_prev_chip_ids[py * w + px]):
-							score += 1
-				if total > 0 and score * 100 / total > best_score:
-					best_score = score * 100 / total
-					best = Vector2i(dx, dy)
+		for cand in [Vector2i.ZERO, Vector2i(1, 0), Vector2i(-1, 0),
+				Vector2i(0, 1), Vector2i(0, -1)]:
+			var score := 0
+			var total := 0
+			for y in h:
+				for x in w:
+					var px: int = x + cand.x
+					var py: int = y + cand.y
+					if px < 0 or py < 0 or px >= w or py >= h:
+						continue
+					total += 1
+					if int(chip_ids[y * w + x]) == int(_prev_chip_ids[py * w + px]):
+						score += 1
+			if total <= 0:
+				continue
+			var pct := score * 100 / total
+			# Tie-break: the hinted step wins; otherwise prefer
+			# no move over an unhinted step (facing changes and
+			# other people's moves must not slide the board).
+			var bonus := 2 if cand == hint and cand != Vector2i.ZERO \
+				else 1 if cand == Vector2i.ZERO else 0
+			if pct + bonus > best_score:
+				best_score = pct + bonus
+				best = cand
 		if best_score >= 70:
-			_origin += best
+			pending_origin = _origin + best
+			has_pending_origin = true
+	if has_pending_origin and pending_origin != _origin:
+		# Board holders jump instantly when the origin shifts;
+		# shift the interpolated positions (camera focus,
+		# actors, self visual) by the same amount, after first
+		# completing the previous glide.  Completing first is
+		# the NeoPHI form (scroll offset resets each board):
+		# lag is bounded by one cell and can never accumulate
+		# over a long hold.  This path now also runs for
+		# inferred origins, which previously shifted only the
+		# terrain and left the camera/self behind, so smooth
+		# scroll was simply absent on 7-cell worlds.
+		var delta_origin := pending_origin - _origin
+		origin_delta = delta_origin
+		_last_origin_delta = delta_origin
+		var shift := Vector3(float(-delta_origin.x), 0,
+			float(-delta_origin.y))
+		if shift.length() > 4.0:
+			# Transfer / jump to a far origin: drop the diff
+			# holders and snap instead of gliding across.
+			_clear_board_holders()
+			_camera_focus_valid = false
+			_focus = _focus_target
+			_player_visual_valid = false
+		elif _online:
+			if _smooth_scroll:
+				_focus = _focus_target
+				if _player_visual_valid:
+					_player_visual_pos = _player_pos
+				for key in _actor_nodes:
+					var entry0: Dictionary = _actor_nodes[key]
+					var aroot0 := entry0.get("root") as Node3D
+					if aroot0 != null and is_instance_valid(aroot0):
+						aroot0.position = entry0["pos"]
+			_focus += shift
+			if _player_visual_valid:
+				_player_visual_pos += shift
+			if _player_root != null and is_instance_valid(_player_root):
+				_player_root.position = _player_visual_pos \
+					if _player_visual_valid else _player_root.position + shift
+			for key in _actor_nodes:
+				var aroot := (_actor_nodes[key] as Dictionary).get("root") as Node3D
+				if aroot != null and is_instance_valid(aroot):
+					aroot.position += shift
+		_origin = pending_origin
 	var board := {
 		"mapset": cls["mapset"], "width": w, "height": h,
 		"cells": chip_ids, "objects": [], "actors": [],
@@ -10350,9 +14226,9 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			if not entry.is_empty() and String(entry.get("sig", "")) == sig \
 					and is_instance_valid(entry.get("holder")):
 				var holder := entry["holder"] as Node3D
-				var built: Vector2i = entry["built_origin"]
-				holder.position = Vector3(float(built.x - _origin.x), 0,
-					float(built.y - _origin.y))
+				holder.position = _holder_offset(
+					entry["built_origin"],
+					entry.get("built_dims", Vector2i.ZERO))
 				if entry.get("wall") != null and is_instance_valid(entry["wall"]):
 					var bid: int = _cell_building[y * w + x]
 					if bid >= 0:
@@ -10360,10 +14236,21 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 				for wn in entry.get("water", []):
 					if is_instance_valid(wn):
 						_water_nodes.append(wn)
+				entry["chip_byte"] = int(chip_bytes[y * w + x])
+				if _vis_fades.has(abs_key):
+					_vis_fade_apply(abs_key)
 				_prof["reused_cells"] = float(_prof.get("reused_cells", 0.0)) + 1.0
 				continue
+			var old_holder: Node3D = null
+			var old_built := _origin
+			var old_built_dims := Vector2i(w, h)
+			var prev_byte := -1
 			if not entry.is_empty() and is_instance_valid(entry.get("holder")):
-				(entry["holder"] as Node3D).free()
+				old_holder = entry["holder"] as Node3D
+				old_built = entry["built_origin"]
+				old_built_dims = entry.get("built_dims",
+					Vector2i(w, h))
+				prev_byte = int(entry.get("chip_byte", -1))
 			var holder := Node3D.new()
 			add_child(holder)
 			var before := get_child_count()
@@ -10375,12 +14262,72 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			var bid2: int = _cell_building[y * w + x]
 			if bid2 >= 0:
 				wall_node = (_buildings[bid2]["wall_nodes"] as Dictionary).get(y * w + x)
+			var new_byte := int(chip_bytes[y * w + x])
 			_cell_holders[abs_key] = {"holder": holder, "sig": sig,
 				"wall": wall_node, "built_origin": _origin,
+				"built_dims": Vector2i(w, h),
+				"chip_byte": new_byte,
 				"water": _water_nodes.slice(water_before)}
+			if old_holder != null:
+				# Only the '?' (0x3F, out of view) boundary
+				# fades.  Secret doors / deep water / barriers
+				# never arrive as distinct bytes, so nothing
+				# else is treated as black here.
+				if prev_byte >= 0 and _online \
+						and (prev_byte == 0x3F) != (new_byte == 0x3F):
+					var existing: Dictionary = _vis_fades.get(abs_key, {})
+					var black0 := float(existing.get("black",
+						1.0 if prev_byte == 0x3F else 0.0))
+					if not existing.is_empty() \
+							and is_instance_valid(existing.get("other")) \
+							and existing["other"] != old_holder:
+						# Reversal mid-fade: collapse the older
+						# layer, keep the current blackness and
+						# fade back from there.
+						(existing["other"] as Node).free()
+					_vis_fades[abs_key] = {"black": black0,
+						"target": 1.0 if new_byte == 0x3F else 0.0,
+						"other": old_holder,
+						"other_built_origin": old_built,
+						"other_built_dims": old_built_dims}
+					_vis_fade_apply(abs_key)
+				else:
+					old_holder.free()
+					if _vis_fades.has(abs_key):
+						# Chip changed without crossing '?'
+						# mid-fade: the crossfade continues
+						# onto the rebuilt holder.
+						_vis_fade_apply(abs_key)
+	var trail_ring := clampi(maxi(absi(origin_delta.x),
+		absi(origin_delta.y)), 1, 2)
 	for key in _cell_holders.keys():
 		if not seen_cells.has(key):
 			var entry: Dictionary = _cell_holders[key]
+			var parts := String(key).split(",")
+			# Trailing side of the move: do not erase yet.
+			# The board rebuilds instantly to the new origin
+			# while the camera still lags one cell behind, so
+			# freeing the exiting column/row at rebuild time
+			# left a black notch inside the mask on the side
+			# opposite the movement for the whole glide
+			# (2026-12-24 live video report).  Keep the ring
+			# just outside the board; it is masked at rest,
+			# reused if the player steps back, and freed
+			# once it falls two cells out.
+			if _smooth_scroll and origin_delta != Vector2i.ZERO \
+					and parts.size() == 2 \
+					and is_instance_valid(entry.get("holder")) \
+					and _in_trailing_ring(Vector2i(int(parts[0]),
+						int(parts[1])), w, h, trail_ring):
+				(entry["holder"] as Node3D).position = \
+					_holder_offset(entry["built_origin"],
+						entry.get("built_dims", Vector2i.ZERO))
+				continue
+			if _vis_fades.has(key):
+				var vf: Dictionary = _vis_fades[key]
+				if is_instance_valid(vf.get("other")):
+					(vf["other"] as Node).free()
+				_vis_fades.erase(key)
 			if is_instance_valid(entry.get("holder")):
 				(entry["holder"] as Node3D).free()
 			_cell_holders.erase(key)
@@ -10398,8 +14345,8 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		roof_sig += "|"
 	if roof_sig == _roof_sig and not _roof_nodes.is_empty() \
 			and is_instance_valid(_roof_nodes[0]):
-		var off := Vector3(float(_roof_built_origin.x - _origin.x), 0,
-			float(_roof_built_origin.y - _origin.y))
+		var off := _holder_offset(_roof_built_origin,
+			_roof_built_dims)
 		for n in _roof_nodes:
 			if is_instance_valid(n) and (n as Node3D).position != off:
 				(n as Node3D).position = off
@@ -10421,6 +14368,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_roof_sig = roof_sig
 		set_meta("roof_dirty", "1")
 		_roof_built_origin = _origin
+		_roof_built_dims = Vector2i(w, h)
 		_roof_panels_cache.clear()
 		for b_v in _buildings:
 			_roof_panels_cache.append((b_v as Dictionary).get("panels", []))
@@ -10436,14 +14384,19 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		var dir_letter := String(o.get("dir", "F"))
 		if String(o.get("gigant", "")) in ["*", "B"]:
 			dir_letter += "D"
-		var key := "%d,%d,%s,%s,%d" % [_origin.x + ox, _origin.y + oy,
-			String(o.get("gra", "")), dir_letter, int(o.get("default", 0))]
+		var ovar: String = {"N": "B", "E": "R", "S": "F", "W": "L"}.get(
+			dir_letter.substr(0, 1), dir_letter.substr(0, 1))
+		var key := "%d,%d,%s,%s,%d,%d,%s" % [_origin.x + ox, _origin.y + oy,
+			String(o.get("gra", "")), dir_letter, int(o.get("default", 0)),
+			1 if _kb_safe_context(String(o.get("gra", "")), ovar,
+				String(o.get("name", ""))) else 0,
+			_magnify_sig(o.get("magnify"))]
 		seen_objs[key] = true
 		var entry: Dictionary = _obj_holders.get(key, {})
 		if not entry.is_empty() and is_instance_valid(entry.get("holder")):
-			var built: Vector2i = entry["built_origin"]
-			(entry["holder"] as Node3D).position = Vector3(
-				float(built.x - _origin.x), 0, float(built.y - _origin.y))
+			(entry["holder"] as Node3D).position = _holder_offset(
+				entry["built_origin"],
+				entry.get("built_dims", Vector2i.ZERO))
 			continue
 		var holder := Node3D.new()
 		add_child(holder)
@@ -10452,17 +14405,35 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			"graphic": String(o.get("gra", "")), "dir": dir_letter,
 			"gigant": String(o.get("gigant", "")),
 			"default": int(o.get("default", 0)),
+			"magnify": o.get("magnify"),
 			"name": String(o.get("name", ""))})
 		_capture_into(holder, before)
 		var anchor := Node3D.new()
 		anchor.position = _cell_pos(ox, oy)
 		holder.add_child(anchor)
 		_obj_holders[key] = {"holder": holder, "built_origin": _origin,
+			"built_dims": Vector2i(w, h),
 			"name": String(o.get("name", "")).strip_edges(),
+			"gra": String(o.get("gra", "")),
+			"default": int(o.get("default", 0)),
+			"part": String(_object_entry(String(o.get("gra", "")),
+				ovar).get("part", "")),
 			"anchor": anchor}
 	for key in _obj_holders.keys():
 		if not seen_objs.has(key):
 			var entry: Dictionary = _obj_holders[key]
+			var parts := String(key).split(",")
+			# Same trailing ring as cells: objects on the
+			# exiting side stay until the move finishes.
+			if _smooth_scroll and origin_delta != Vector2i.ZERO \
+					and parts.size() >= 2 \
+					and is_instance_valid(entry.get("holder")) \
+					and _in_trailing_ring(Vector2i(int(parts[0]),
+						int(parts[1])), w, h, trail_ring):
+				(entry["holder"] as Node3D).position = \
+					_holder_offset(entry["built_origin"],
+						entry.get("built_dims", Vector2i.ZERO))
+				continue
 			if is_instance_valid(entry.get("holder")):
 				(entry["holder"] as Node3D).free()
 			_obj_holders.erase(key)
@@ -10475,8 +14446,8 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			_origin.y + int(e["y"]), int(e["r"]), int(e["d"])]
 	if edge_sig == _edge_sig and not _edge_nodes.is_empty() \
 			and is_instance_valid(_edge_nodes[0]):
-		var eoff := Vector3(float(_edge_built_origin.x - _origin.x), 0,
-			float(_edge_built_origin.y - _origin.y))
+		var eoff := _holder_offset(_edge_built_origin,
+			_edge_built_dims)
 		for n in _edge_nodes:
 			if is_instance_valid(n):
 				(n as Node3D).position = eoff
@@ -10493,6 +14464,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_edge_nodes.append(holder_e)
 		_edge_sig = edge_sig
 		_edge_built_origin = _origin
+		_edge_built_dims = Vector2i(w, h)
 	_build_overlays(overlays)
 	if String(get_meta("roof_dirty", "")) == "1":
 		set_meta("roof_dirty", "")
@@ -10522,7 +14494,16 @@ func _cell_sig(chip_ids: Array, w: int, h: int, x: int, y: int,
 		"locked_door", "secret_door_metal", "secret_door_brick",
 		"door_open", "window_wall", "rock", "rock_wall", "cliff",
 		"fence", "rail_fence", "chain_fence", "bars", "glass_wall",
-		"plate", "water", "deep_water", "bridge", "hedge"] else []
+		"plate", "water", "deep_water", "bridge", "hedge",
+		"invisible"] else []
+	if part == "invisible":
+		sig += "|void:" + _void_style
+	if part == "invisible" or part in NATURAL_PARTS:
+		# The black sheet and the natural terrain both follow the
+		# height field, which changes when neighbours appear /
+		# vanish; a reused holder would keep the old surface and
+		# step against its neighbours (the black-band report).
+		sig += "|h%d" % int(round(_terrain_h_at(x, y) * 50.0))
 	for d in dirs:
 		var nx: int = x + d.x
 		var ny: int = y + d.y
@@ -10548,16 +14529,19 @@ func _build_overlays(overlays: Array) -> void:
 	# Floor items and signboards, reused while the absolute set
 	# is unchanged (same holder-offset trick as edges/roofs).
 	var sig := ""
+	_board_cells.clear()
 	for o_v in overlays:
 		var o: Dictionary = o_v
+		if String(o["type"]) == "board":
+			_board_cells["%d,%d" % [_origin.x + int(o["x"]),
+				_origin.y + int(o["y"])]] = true
 		sig += "%d,%d,%s,%s,%s;" % [_origin.x + int(o["x"]),
 			_origin.y + int(o["y"]), String(o["type"]),
 			String(o.get("kind", "")), str(o.get("hard", ""))]
 	if sig == _overlay_sig and not _overlay_nodes.is_empty() \
 			and is_instance_valid(_overlay_nodes[0]):
-		(_overlay_nodes[0] as Node3D).position = Vector3(
-			float(_overlay_built_origin.x - _origin.x), 0,
-			float(_overlay_built_origin.y - _origin.y))
+		(_overlay_nodes[0] as Node3D).position = _holder_offset(
+			_overlay_built_origin, _overlay_built_dims)
 		return
 	for n in _overlay_nodes:
 		if is_instance_valid(n):
@@ -10585,6 +14569,7 @@ func _build_overlays(overlays: Array) -> void:
 	_overlay_nodes.append(holder)
 	_overlay_sig = sig
 	_overlay_built_origin = _origin
+	_overlay_built_dims = Vector2i(_map_w, _map_h)
 
 
 func _signboard(parent: Node3D, p: Vector3, hard: bool) -> void:
@@ -10643,7 +14628,8 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 	for ch_v in actors:
 		var ch: Dictionary = ch_v
 		var name := String(ch.get("name", "")).strip_edges()
-		var key := "%s|%s" % [name, String(ch.get("gra", ""))]
+		var key := "%s|%s|%s" % [name, String(ch.get("gra", "")),
+			_magnify_sig(ch.get("magnify"))]
 		seen[key] = true
 		var cx := int(ch.get("x", 0))
 		var cy := int(ch.get("y", 0))
@@ -10664,6 +14650,7 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 				aroot.position = pos
 			entry["name"] = name
 			entry["big"] = big
+			entry["trailing"] = false
 			(entry["root"] as Node3D).rotation_degrees.y = \
 				{"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(dir, 0.0)
 		else:
@@ -10671,7 +14658,7 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 				"graphic": String(ch.get("gra", "")),
 				"default_code": int(ch.get("default", 0)),
 				"debu": String(ch.get("gigant", "")) in ["*", "B"],
-				"big": big,
+				"big": big, "magnify": ch.get("magnify"),
 				"lying": _is_corpse_name(String(ch.get("gra", ""))) \
 					or _is_corpse_name(name),
 				"color": "#d64541" if is_self else "#4a7ab5"}
@@ -10680,13 +14667,49 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 		_actor_markers(_actor_nodes[key], int(ch.get("cn", 0)),
 			int(ch.get("status", 0)))
 		if is_self:
+			# One-step authoritative move without a board
+			# shift (new-map dead zone): finish the previous
+			# self glide first so lag stays within one cell,
+			# then _process glides the visual to the new cell.
+			# A jump snaps instead of gliding across the map.
+			if _player_visual_valid and _smooth_scroll:
+				if _player_pos.distance_to(pos) > 2.5:
+					_player_visual_valid = false
+				elif _player_pos != pos:
+					_player_visual_pos = _player_pos \
+						+ (_focus - _focus_target)
 			_player_cell = Vector2i(cx, cy)
 			_player_dir = dir
 			_player_root = (_actor_nodes[key] as Dictionary)["root"]
 			_player_pos = pos
 	for key in _actor_nodes.keys():
 		if not seen.has(key):
-			var root := (_actor_nodes[key] as Dictionary)["root"] as Node3D
+			var entry: Dictionary = _actor_nodes[key]
+			var root := entry["root"] as Node3D
+			# Trailing side of a one-cell move: an actor on
+			# the exiting row/column stays drawn until the
+			# move finishes, same as cells and objects.
+			# Kept for one board only; if it is still absent
+			# on the next board it is really gone.
+			if _smooth_scroll and _last_origin_delta != Vector2i.ZERO \
+					and not bool(entry.get("trailing", false)) \
+					and is_instance_valid(root):
+				var cell_rel := Vector2(
+					root.position.x + float(_map_w - 1) / 2.0,
+					root.position.z + float(_map_h - 1) / 2.0)
+				if cell_rel.x >= -1.01 and cell_rel.y >= -1.01 \
+						and cell_rel.x < float(_map_w) + 0.01 \
+						and cell_rel.y < float(_map_h) + 0.01 \
+						and (cell_rel.x < -0.01 or cell_rel.y < -0.01 \
+							or cell_rel.x >= float(_map_w) - 0.99 \
+							or cell_rel.y >= float(_map_h) - 0.99):
+					entry["trailing"] = true
+					# Glide target follows the origin shift,
+					# like the root already did in the rebuild.
+					entry["pos"] = (entry["pos"] as Vector3) + Vector3(
+						float(-_last_origin_delta.x), 0,
+						float(-_last_origin_delta.y))
+					continue
 			if is_instance_valid(root):
 				root.queue_free()
 			_actor_nodes.erase(key)
@@ -10695,7 +14718,10 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 func _apply_tod(delta: float) -> void:
 	# Time of day: tint sun/ambient by phase. auto/clock/flow carry
 	# seconds of day; fixed carries a phase; off restores daylight.
-	if _sun == null or _env_node == null:
+	if _sun == null or _env_node == null \
+			or not is_instance_valid(_sun) \
+			or not is_instance_valid(_env_node) \
+			or _env_node.environment == null:
 		return
 	var phase := "day"
 	if not _tod_enabled:
@@ -10937,6 +14963,7 @@ func _set_fast(on: bool) -> void:
 
 
 func _clear_board_holders() -> void:
+	_clear_vis_fades()
 	for key in _cell_holders:
 		var e: Dictionary = _cell_holders[key]
 		if is_instance_valid(e.get("holder")):
@@ -11089,6 +15116,7 @@ func _build_eagle_preview(event: Dictionary) -> Dictionary:
 		"overlay_nodes": _overlay_nodes.duplicate(),
 		"overlay_sig": _overlay_sig,
 		"overlay_origin": _overlay_built_origin,
+		"overlay_dims": _overlay_built_dims,
 		"door_cache": _door_metal_cache.duplicate(),
 	}
 	if _chip_mapping_cache.is_empty():
@@ -11130,7 +15158,10 @@ func _build_eagle_preview(event: Dictionary) -> Dictionary:
 			var entry: Dictionary = _walk_actors[_walk_actors.size() - 1]
 			_walk_actors.remove_at(_walk_actors.size() - 1)
 			pairs.append(entry.get("frames", []))
-		else:
+		elif not ok:
+			# t_man specified but missing already built the
+			# unknown "?" solid; only a hard failure gets
+			# the plain marker.
 			var mk := _cylinder(root, Vector3(0, 0.35, 0), 0.16,
 				0.7, Color(0.92, 0.80, 0.45))
 			mk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -11165,6 +15196,7 @@ func _build_eagle_preview(event: Dictionary) -> Dictionary:
 	_overlay_nodes = saved["overlay_nodes"]
 	_overlay_sig = String(saved["overlay_sig"])
 	_overlay_built_origin = saved["overlay_origin"]
+	_overlay_built_dims = saved.get("overlay_dims", Vector2i.ZERO)
 	_door_metal_cache = saved["door_cache"]
 	return {"root": holder, "dim": dim, "frames": pairs}
 
@@ -11247,8 +15279,9 @@ func _pet_sheet() -> Image:
 
 func _pet_node(ptype: String) -> Node3D:
 	# Real Pets.bmp (viewed: rows fairy/cat/dog/bird, cols B/R/F/L,
-	# 32x32 frames, teal key) inflated front+back like characters.
-	# Side pictures are not used for shape or colour.
+	# 32x32 frames, teal key).  All four views go into the
+	# synthetic sheet, so cat/dog/bird take the non-humanoid
+	# side-picture path and the fairy stays humanoid.
 	var root := Node3D.new()
 	var sheet := _pet_sheet()
 	var row: int = {"fairy": 0, "cat": 1, "dog": 2, "bird": 3}.get(ptype, 3)
@@ -11256,24 +15289,48 @@ func _pet_node(ptype: String) -> Node3D:
 		if not _pet_mesh_cache.has(ptype):
 			var synth := Image.create(96, 128, false, Image.FORMAT_RGBA8)
 			synth.fill(Color(0, 0.5, 0.5, 1))
-			# back frame -> row0 debu slots x=32,64 ; front -> row2
-			synth.blit_rect(sheet, Rect2i(0, row * 32, 32, 32), Vector2i(32, 0))
-			synth.blit_rect(sheet, Rect2i(0, row * 32, 32, 32), Vector2i(64, 0))
-			synth.blit_rect(sheet, Rect2i(64, row * 32, 32, 32), Vector2i(32, 64))
-			synth.blit_rect(sheet, Rect2i(64, row * 32, 32, 32), Vector2i(64, 64))
-			_pet_mesh_cache[ptype] = _voxel_mesh(synth, true, 0, Vector2(16, 16), true)
-		var mi := MeshInstance3D.new()
-		mi.mesh = _pet_mesh_cache[ptype]
-		mi.material_override = _voxel_material_enhanced()
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			# B/R/F/L frames -> rows 0/1/2/3 debu slots x=32,64
+			for view in 4:
+				synth.blit_rect(sheet,
+					Rect2i(view * 32, row * 32, 32, 32),
+					Vector2i(32, view * 32))
+				synth.blit_rect(sheet,
+					Rect2i(view * 32, row * 32, 32, 32),
+					Vector2i(64, view * 32))
+			# Dual front/side solids like every actor:
+			# the single auto (side) solid read as a
+			# thin black stem from behind (blue bird
+			# pet, 2026-12-26 live report).
+			_pet_mesh_cache[ptype] = [
+				_voxel_mesh(synth, true, 0, Vector2(16, 16), true, -1, 1),
+				_voxel_mesh(synth, true, 0, Vector2(16, 16), true, -1, 2)]
+		var pair: Array = []
+		for mesh_v in _pet_mesh_cache[ptype]:
+			var mi := MeshInstance3D.new()
+			mi.mesh = mesh_v
+			mi.material_override = _voxel_material_enhanced()
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			root.add_child(mi)
+			pair.append(mi)
 		_contact_shadow(root, Vector3(0, 0.012, 0), 0.22)
-		# Debu sprite is ~1.15 cells; NeoPHI pet reads ~0.6-0.8 cell.
-		mi.scale = Vector3.ONE * 0.68
-		root.add_child(mi)
+		# Debu sprite is ~1.15 cells; NeoPHI pet reads
+		# ~0.6-0.8 cell.  Scale on the root: the view
+		# blend owns the mesh instances' scale (morph).
+		root.scale = Vector3.ONE * 0.68
+		if pair.size() == 2:
+			var m0 := (pair[0] as MeshInstance3D).mesh
+			var m1 := (pair[1] as MeshInstance3D).mesh
+			pair.append(m0.get_aabb().size if m0 != null else Vector3.ONE)
+			pair.append(m1.get_aabb().size if m1 != null else Vector3.ONE)
+			var vent := {"root": root, "pairs": [pair], "weight": -1.0}
+			_view_actors.append(vent)
+			_apply_view_blend(vent, 1.0)
 		return root
-	# No sheet anywhere: small marker only (never a ball pet).
-	var mark := _cone(root, Vector3(0, 0.35, 0), 0.16, 0.5, Color(0.45, 0.65, 0.95))
-	mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Pet type is specified but Pets.bmp is nowhere: the
+	# unknown "?" solid, scaled like the pet (2026-12-26
+	# graphic rule), never a cone / ball marker.
+	root.scale = Vector3.ONE * 0.68
+	_build_unknown_question(root)
 	return root
 
 
@@ -11354,7 +15411,8 @@ func _update_pets(delta: float) -> void:
 		pet["pos"] = (pet["pos"] as Vector3).lerp(target, minf(1.0, delta * 10.0))
 		node2.position = (pet["pos"] as Vector3) + Vector3(0, hop_y + bob, 0)
 		node2.rotation_degrees.y = {"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(face, 0.0)
-		node2.modulate = Color(1, 1, 1, 1.0) if bool(pet.get("active", false)) else Color(0.75, 0.75, 0.8, 0.55)
+		if "modulate" in node2:
+			node2.modulate = Color(1, 1, 1, 1.0) if bool(pet.get("active", false)) else Color(0.75, 0.75, 0.8, 0.55)
 
 
 func _apply_cond(text: String) -> void:
@@ -11458,6 +15516,8 @@ func _actor_markers(entry: Dictionary, cn: int, status: int) -> void:
 			ami.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			holder.add_child(ami)
 			_buff_auras.append(amat)
+			while _buff_auras.size() > 64:
+				_buff_auras.pop_front()
 	if status in [0x20, 0x21, 0x22]:
 		var ring := _cylinder(holder, Vector3(0, -1.45, 0), 0.42, 0.04,
 			Color(0.45, 0.70, 1.0, 0.55))
@@ -11775,7 +15835,8 @@ func _load_neophi_ini_common() -> void:
 		_map_zoom_mode = 1 if int(cfg.get_value("Map", "ZoomMode", 0)) == 1 else 0
 		_map_zoom_fixed = clampi(int(cfg.get_value("Map", "ZoomFixed", 3)), 1, 8)
 		_automap_enabled = bool(cfg.get_value("Map", "AutoMap", true))
-		_smooth_scroll = bool(cfg.get_value("Map", "SmoothMapScroll", true))
+		_smooth_scroll = bool(cfg.get_value("Disp", "SmoothMapScroll",
+			cfg.get_value("Map", "SmoothMapScroll", true)))
 		_map_align = clampi(int(cfg.get_value("Map", "MapAlign", 0)), 0, 2)
 		_search_hint_name = bool(cfg.get_value("Map", "SearchHintName", true))
 		_disp_magic_enabled = bool(cfg.get_value("Map", "DispMagicClientSide", true))
@@ -11860,6 +15921,8 @@ func _load_config(path: String = "") -> bool:
 	_bgm_enabled = bool(cfg.get_value("phia", "bgm", true))
 	_se_enabled = bool(cfg.get_value("phia", "se", true))
 	_automap_enabled = bool(cfg.get_value("phia", "automap", true))
+	if cfg.has_section_key("Map", "SmoothMapScroll"):
+		_smooth_scroll = bool(cfg.get_value("Map", "SmoothMapScroll", true))
 	if cfg.has_section_key("phia", "search_hint_name"):
 		_search_hint_name = bool(cfg.get_value("phia", "search_hint_name", true))
 	_log_image_enabled = bool(cfg.get_value("phia", "log_image", true))
@@ -11926,6 +15989,20 @@ func _load_config(path: String = "") -> bool:
 		_magic_f[i] = String(cfg.get_value("phia", "magic_f%d" % (i + 1), ""))
 	if not _roof_cli:
 		_roof_mode = String(cfg.get_value("phia", "roof_mode", _roof_mode))
+	if not _void_cli:
+		# v0.1.104: hatch+translucent became the default.
+		# A void_style saved by the trial build (no marker)
+		# does not override the new default; a choice made
+		# from this version on carries the marker and sticks.
+		if bool(cfg.get_value("phia", "void_style_chosen", false)):
+			_void_style = String(cfg.get_value("phia", "void_style",
+				_void_style))
+		if not (_void_style in ["trans", "hatchtrans"]):
+			# Menu is a single toggle now (checked hatchtrans,
+		# unchecked translucent black); old saved black /
+		# opaque hatch choices land on the unchecked side.
+			_void_style = "trans" if _void_style in ["black", "hatch"] \
+				else "hatchtrans"
 	_camera_fixed = bool(cfg.get_value("phia", "camera_fixed", false))
 	if _camera_fixed:
 		_yaw = 0.0
@@ -12020,6 +16097,8 @@ func _save_config() -> void:
 	for i in 7:
 		cfg.set_value("phia", "magic_f%d" % (i + 1), String(_magic_f[i]))
 	cfg.set_value("phia", "roof_mode", _roof_mode)
+	cfg.set_value("phia", "void_style", _void_style)
+	cfg.set_value("phia", "void_style_chosen", true)
 	cfg.set_value("phia", "camera_fixed", _camera_fixed)
 	cfg.set_value("phia", "log_dir", _log_dir_path)
 	cfg.set_value("phia", "screenshot_dir", _screenshot_dir_path)
@@ -12410,13 +16489,18 @@ func _mouse_move_to(screen_pos: Vector2) -> void:
 
 
 func _sound_roots() -> Array:
-	var roots: Array = _asset_bases()
-	roots.append("user://")
+	var roots: Array = []
+	var add_root := func(path: String) -> void:
+		if path != "" and not roots.has(path):
+			roots.append(path)
+	for root_v in _asset_bases():
+		add_root.call(String(root_v))
+	add_root.call("user://")
 	if _graphics_dir != "":
-		roots.append(_graphics_dir)
-		roots.append(_graphics_dir.get_base_dir())
+		add_root.call(_graphics_dir)
+		add_root.call(_graphics_dir.get_base_dir())
 	for cand in _graphics_candidates():
-		roots.append(String(cand).get_base_dir())
+		add_root.call(String(cand).get_base_dir())
 	return roots
 
 
@@ -13012,7 +17096,7 @@ func _ensure_tab() -> Dictionary:
 func _blank_tab(title: String) -> Dictionary:
 	var tab := {"id": _next_tab_id, "title": title, "net": null,
 		"online": false, "self": "", "world": "", "area": "",
-		"mapset": "", "log": [], "entries": [], "last_map": {}, "automap": {},
+		"mapset": "", "mapset_defines": {}, "log": [], "entries": [], "last_map": {}, "automap": {},
 		"unread": false, "host": "", "port": 0, "char_id": ""}
 	_next_tab_id += 1
 	return tab
@@ -13171,9 +17255,16 @@ func _save_active_tab() -> void:
 	tab["world"] = _world_name
 	tab["area"] = _area_name
 	tab["mapset"] = _mapset
+	tab["mapset_defines"] = _mapset_defines.duplicate()
 	tab["log"] = _log_lines.duplicate()
-	tab["entries"] = _log_entries.duplicate(true)
+	# Shallow: entry dictionaries are never mutated after
+	# creation.  The deep copy of up to 2000 entries plus the
+	# automap dictionary ran after every single network event
+	# (see _on_tab_net_event) and was a main gate-freeze cost.
+	tab["entries"] = _log_entries.duplicate()
 	tab["automap"] = _automap_cells.duplicate()
+	_tab_save_dirty = false
+	_tab_save_msec = Time.get_ticks_msec()
 	if _self_name != "":
 		tab["title"] = _self_name
 
@@ -13181,6 +17272,11 @@ func _save_active_tab() -> void:
 func _switch_tab(index: int) -> void:
 	if index < 0 or index >= _tabs.size():
 		return
+	_flush_log_buffer()
+	if not _pending_map.is_empty() and not _tabs.is_empty():
+		(_tabs[_active_tab] as Dictionary)["last_map"] = _pending_map.duplicate()
+	_pending_map = {}
+	_reapply_pending = false
 	_save_active_tab()
 	_active_tab = index
 	var tab: Dictionary = _tabs[index]
@@ -13191,8 +17287,9 @@ func _switch_tab(index: int) -> void:
 	_world_name = String(tab["world"])
 	_area_name = String(tab["area"])
 	_mapset = String(tab["mapset"])
+	_mapset_defines = (tab.get("mapset_defines", {}) as Dictionary).duplicate()
 	_log_lines = (tab["log"] as Array).duplicate()
-	_log_entries = (tab.get("entries", []) as Array).duplicate(true)
+	_log_entries = (tab.get("entries", []) as Array).duplicate()
 	_automap_cells = (tab["automap"] as Dictionary).duplicate()
 	_rebuild_log_view()
 	_chrome_visible = _online
@@ -13281,7 +17378,10 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 		return
 	if int(_tabs[_active_tab]["id"]) == tab_id:
 		_on_net_event(event)
-		_save_active_tab()
+		# Coalesced in _process (250ms) and forced on tab
+		# switch: saving here deep-copied the whole log and
+		# automap after every event of a gate/login flood.
+		_tab_save_dirty = true
 		return
 	tab["unread"] = true
 	match String(event.get("type", "")):
@@ -13294,6 +17394,18 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 				tab["world"] = String(event["world"])
 			if event.has("area"):
 				tab["area"] = String(event["area"])
+			if event.has("mapset"):
+				tab["mapset"] = String(event["mapset"])
+			if event.has("mapsetDefine"):
+				# A background tab's slot defines must be kept with
+				# the tab: dropping them left slot cells (the sea
+				# outside a Mansion room, Town_Night) rendering in
+				# the centre sheet, so the window view turned red
+				# carpet (2026-12-24 live report).
+				var defs: Dictionary = tab.get("mapset_defines", {})
+				var def: Array = event["mapsetDefine"]
+				defs[int(def[0])] = String(def[1])
+				tab["mapset_defines"] = defs
 		"map":
 			tab["last_map"] = event.duplicate()
 		"message":
@@ -13490,12 +17602,15 @@ func _toggle_eagle() -> void:
 
 
 func _reload_graphics() -> void:
+	_bgm_missing = ""
 	_asset_bases_cache.clear()
 	_button_icon_cache.clear()
 	_refresh_toolbar_icons()
 	_graphic_cache.clear()
+	_graphic_index.clear()
 	_candidates_cache.clear()
 	_palette_cache.clear()
+	_part_cache.clear()
 	_voxel_cache.clear()
 	_pet_sheet_img = null
 	_pet_mesh_cache.clear()
@@ -13741,7 +17856,9 @@ func _v012_init() -> void:
 	_build_status_compass()
 	_place_log_chat()
 	_apply_float_fonts()
-	if _bench_board != "":
+	if _stress_7 > 0:
+		_run_stress_7()
+	elif _bench_board != "":
 		_run_bench_board()
 	elif _test_v012:
 		_run_test_v012()
@@ -13754,7 +17871,7 @@ func _v012_process(_delta: float) -> void:
 	_update_bubbles()
 	_update_name_plates()
 	_update_hover_hint()
-	if _automap_dirty and Time.get_ticks_msec() - _automap_save_msec > 3000:
+	if _automap_dirty and Time.get_ticks_msec() - _automap_save_msec > 10000:
 		_automap_save_msec = Time.get_ticks_msec()
 		_save_automap_store()
 		_automap_dirty = false
@@ -14566,6 +18683,7 @@ func _menu_check_state(action: String) -> int:
 		"LogDeleteFilter": return 1 if _log_filter_on else 0
 		"CameraFix": return 1 if _camera_fixed else 0
 		"Roof": return 1 if _roof_mode != "eaves" else 0
+		"VoidHatchTrans": return 1 if _void_style == "hatchtrans" else 0
 		"Shadow": return 1 if _shadow_enabled else 0
 		"Fast": return 1 if _fast_forced != 0 else 0
 		"SmoothScroll": return 1 if _smooth_scroll else 0
@@ -15454,6 +19572,7 @@ func _do_action(action: String) -> void:
 			_save_config()
 		"bgm-toggle":
 			_bgm_enabled = not _bgm_enabled
+			_bgm_missing = ""
 			_refresh_bgm()
 			_refresh_toolbar_states()
 			_save_config()
@@ -15478,6 +19597,12 @@ func _do_action(action: String) -> void:
 			_set_camera_fixed(not _camera_fixed)
 		"roof-toggle":
 			_cycle_roof()
+		"void-toggle":
+			# Checked: hatch+translucent.  Unchecked:
+			# translucent black (2026-12-26 user decision;
+			# the other styles left the menu).
+			_set_void_style("trans" if _void_style == "hatchtrans"
+				else "hatchtrans")
 		"shadow-toggle":
 			_toggle_shadow()
 		"fast-cycle":
@@ -15563,6 +19688,7 @@ func _disconnect_all_tabs(force: bool) -> void:
 	_online = false
 	_connecting = false
 	_chrome_visible = false
+	_clear_vis_fades()
 	_clear_transient_overlays()
 	_refresh_connection_chrome()
 	_update_status()
@@ -16589,10 +20715,14 @@ func _send_move_step(key: String, mods: String) -> void:
 				"W": Vector2i(-1, 0), "E": Vector2i(1, 0)}[dir]
 			_move_player(delta.x, delta.y, dir)
 	_held_seq_sent = true
+	_held_map_since_send = false
 	_held_last_dir = _direction_of(key)
 	_held_last_send = Time.get_ticks_msec()
 	_last_step_msec = _held_last_send
 	_step_times.append(_held_last_send)
+	while _step_times.size() > 0 \
+			and _held_last_send - int(_step_times[0]) > 1000:
+		_step_times.pop_front()
 
 
 func _repeat_held_step() -> Array:
@@ -16662,10 +20792,11 @@ func _send_held_repeat() -> void:
 
 
 func _repeat_on_map() -> void:
+	_prune_held()
+	_held_map_since_send = true
 	if _held_gate and not _held_repeat_started and _move_repeat_start_ms > 0:
 		_held_gate = false
 		return
-	_prune_held()
 	if _repeat_ready():
 		_send_held_repeat()
 
@@ -16683,13 +20814,18 @@ func _repeat_ticks() -> void:
 			if _repeat_ready():
 				_send_held_repeat()
 		return
-	# Repeat pacing runs at physics rate (120Hz), not only on
-	# map-frame receipt / 500ms fallback: board rebuilds made
-	# long-press movement slower than NeoPHI (2026-12-23 live
-	# report).  Interval 0 is NeoPHI high speed, capped at
-	# 16ms so the server is not flooded at 120Hz.
+	# Repeat pacing: at most one step may be outstanding.
+	# Sending every 60ms at physics rate regardless of the
+	# server's map response queued steps ahead of the server,
+	# so releasing the key still walked the backlog out
+	# (2026-12-25 live report: long press does not stop).
+	# NeoPHI sends the next step on map receipt with a 500ms
+	# fallback; keep that, plus the interval timer so a fast
+	# response still paces at the configured interval.
 	var interval := maxi(_move_repeat_ms, 16)
-	if Time.get_ticks_msec() - _held_last_send >= interval:
+	var now := Time.get_ticks_msec()
+	if now - _held_last_send >= interval \
+			and (_held_map_since_send or now - _held_last_send >= 500):
 		_prune_held()
 		if _repeat_ready():
 			_send_held_repeat()
@@ -17063,6 +21199,11 @@ func _show_appraisal(kind: String) -> void:
 
 
 func _maybe_bubble(plain: String) -> void:
+	if _in_more:
+		# Board search results and documents arrive inside
+		# #more..#end-more; quoted speech in them is not a
+		# person speaking here.
+		return
 	# Bubbles are speech only (user 2026-12-23): talk from a
 	# visible name, object speech, and dialogue "DM > Name「..」".
 	# DM messages (attack/equip/system/action lines) never bubble;
@@ -17096,7 +21237,50 @@ func _maybe_bubble(plain: String) -> void:
 		found = PhiBubbles.bubble_from_dialogue_line(plain)
 	if found == null:
 		return
+	if _bubble_is_signboard(String(found[0])):
+		# Reading a signboard is not speech (2026-12-25 live
+		# report: the sign text came out as a bubble).  The
+		# line stays in the log only, like DM messages.
+		return
 	_show_bubble(String(found[0]), String(found[1]))
+
+
+func _bubble_is_signboard(speaker: String) -> bool:
+	if speaker == _self_name:
+		return false
+	for key in _actor_nodes:
+		if String(key).begins_with(speaker + "|"):
+			return false
+	if speaker in ["看板", "掲示板", "案内板", "石碑", "道標", "signboard"]:
+		return true
+	var sign_parts := ["signboard", "notice_board", "sign_inn",
+		"sign_weapon", "sign_armor", "sign_magic", "sign_potion",
+		"sign_shield", "sign_food", "stele"]
+	for key in _obj_holders:
+		var entry: Dictionary = _obj_holders[key]
+		if String(entry.get("name", "")) == speaker and (
+				String(entry.get("part", "")) in sign_parts
+				or int(entry.get("default", 0)) == 0x81):
+			return true
+	# Unnamed object speech anchors to the faced cell; if that
+	# cell holds a signboard (object or board overlay), the
+	# line is the sign's text, not a person speaking.
+	if _player_cell.x >= 0:
+		var d: Vector2i = {"N": Vector2i(0, -1), "S": Vector2i(0, 1),
+			"E": Vector2i(1, 0), "W": Vector2i(-1, 0)}.get(
+			_player_dir, Vector2i(0, 1))
+		var faced_abs := _origin + _player_cell + d
+		if _board_cells.has("%d,%d" % [faced_abs.x, faced_abs.y]):
+			return true
+		for key in _obj_holders:
+			var parts := String(key).split(",")
+			if parts.size() >= 2 and int(parts[0]) == faced_abs.x \
+					and int(parts[1]) == faced_abs.y:
+				var entry2: Dictionary = _obj_holders[key]
+				if String(entry2.get("part", "")) in sign_parts \
+						or int(entry2.get("default", 0)) == 0x81:
+					return true
+	return false
 
 
 func _show_bubble(speaker: String, body: String) -> void:
@@ -17133,10 +21317,21 @@ func _show_bubble(speaker: String, body: String) -> void:
 		root = _bubble_faced_anchor
 	if root == null or not is_instance_valid(root):
 		return
-	if _bubbles.has(speaker):
-		var old: Dictionary = _bubbles[speaker]
-		if is_instance_valid(old.get("node")):
-			(old["node"] as Node).queue_free()
+	# NeoPHI stacking: a new line does not replace the old
+	# one; the previous bubbles move up and stay until
+	# their own time runs out (base 2.5s + 60ms/char, max
+	# 8s), at most 4 per speaker.  The same text again
+	# only extends its life.
+	var ms := minf(8000.0, 2500.0 + 60.0 * body.length())
+	var entry: Dictionary = _bubbles.get(speaker, {"stack": []})
+	var stack: Array = entry.get("stack", [])
+	if not stack.is_empty() \
+			and String((stack[stack.size() - 1] as Dictionary).get("text", "")) == body:
+		(stack[stack.size() - 1] as Dictionary)["until"] = _time + ms / 1000.0
+		entry["root"] = root
+		_bubbles[speaker] = entry
+		_update_bubbles()
+		return
 	# NeoPHI bubble: white rounded box, black border, tail to the
 	# head, black text.  Drawn in screen space over the 3D view.
 	var holder := Control.new()
@@ -17171,10 +21366,20 @@ func _show_bubble(speaker: String, body: String) -> void:
 	panel.add_child(label)
 	holder.add_child(panel)
 	_ui_layer.add_child(holder)
-	_bubbles[speaker] = {"node": holder, "panel": panel, "tail": tail,
-		"tail_line": tail_line, "root": root, "until": _time + 4.0}
+	stack.append({"node": holder, "panel": panel, "tail": tail,
+		"tail_line": tail_line, "text": body,
+		"until": _time + ms / 1000.0})
+	while stack.size() > 4:
+		var dropped: Dictionary = stack.pop_front()
+		if is_instance_valid(dropped.get("node")):
+			(dropped["node"] as Node).queue_free()
+	entry["stack"] = stack
+	entry["root"] = root
+	# Compatibility for checks that look at the newest panel.
+	entry["panel"] = panel
+	entry["node"] = holder
+	_bubbles[speaker] = entry
 	_update_bubbles()
-
 
 func _update_bubbles() -> void:
 	if not _map_overlays_allowed():
@@ -17183,45 +21388,83 @@ func _update_bubbles() -> void:
 		return
 	for speaker in _bubbles.keys():
 		var entry: Dictionary = _bubbles[speaker]
-		var holder: Control = entry.get("node")
 		var root: Node3D = entry.get("root")
-		if _time > float(entry.get("until", 0.0)) or holder == null \
-				or not is_instance_valid(holder) or root == null \
-				or not is_instance_valid(root):
-			if holder != null and is_instance_valid(holder):
-				holder.queue_free()
+		var stack: Array = entry.get("stack", [])
+		var kept: Array = []
+		for item_v in stack:
+			var item: Dictionary = item_v
+			var holder: Control = item.get("node")
+			if _time > float(item.get("until", 0.0)) or holder == null \
+					or not is_instance_valid(holder):
+				if holder != null and is_instance_valid(holder):
+					holder.queue_free()
+				continue
+			kept.append(item)
+		if kept.is_empty() or root == null or not is_instance_valid(root):
+			for item_v in kept:
+				var h2: Variant = (item_v as Dictionary).get("node")
+				if h2 != null and is_instance_valid(h2):
+					(h2 as Node).queue_free()
 			_bubbles.erase(speaker)
 			continue
+		entry["stack"] = kept
+		entry["panel"] = (kept[kept.size() - 1] as Dictionary)["panel"]
+		entry["node"] = (kept[kept.size() - 1] as Dictionary)["node"]
 		if _camera == null:
-			holder.visible = false
+			for item_v in kept:
+				((item_v as Dictionary)["node"] as Control).visible = false
 			continue
 		var head := root.global_position + Vector3(0, 1.85, 0)
 		if _camera.is_position_behind(head):
-			holder.visible = false
+			for item_v in kept:
+				((item_v as Dictionary)["node"] as Control).visible = false
 			continue
-		holder.visible = true
 		var sp := _camera.unproject_position(head)
-		var panel: PanelContainer = entry["panel"]
-		var sz := panel.get_combined_minimum_size()
-		panel.size = sz
 		var view := get_viewport().get_visible_rect().size
-		var x0 := clampf(sp.x - sz.x * 0.5, 4.0, maxf(4.0, view.x - sz.x - 4.0))
-		var y1 := sp.y - 14.0
-		var y0 := y1 - sz.y
-		if y0 < 76.0:
-			y0 = 76.0
-			y1 = y0 + sz.y
-		panel.position = Vector2(x0, y0)
-		var tail: Polygon2D = entry["tail"]
-		var base_x := clampf(sp.x, x0 + 14.0, x0 + sz.x - 14.0)
-		tail.polygon = PackedVector2Array([
-			Vector2(base_x - 9.0, y1 - 2.0), Vector2(base_x + 9.0, y1 - 2.0),
-			Vector2(sp.x, sp.y - 2.0)])
-		var tl: Line2D = entry["tail_line"]
-		tl.points = PackedVector2Array([
-			Vector2(base_x - 9.0, y1 - 2.0), Vector2(sp.x, sp.y - 2.0),
-			Vector2(base_x + 9.0, y1 - 2.0)])
-
+		var gap := 4.0
+		var sizes: Array = []
+		var total_h := 0.0
+		for item_v in kept:
+			var panel: PanelContainer = (item_v as Dictionary)["panel"]
+			var sz := panel.get_combined_minimum_size()
+			panel.size = sz
+			sizes.append(sz)
+			total_h += sz.y
+		total_h += gap * float(maxi(kept.size() - 1, 0))
+		# Newest bubble sits over the head; older ones stack
+		# above it (NeoPHI).  If the stack would leave the
+		# top, shift the whole stack down.
+		var bottom_y := sp.y - 14.0
+		var top_y := bottom_y - total_h
+		if top_y < 76.0:
+			top_y = 76.0
+			bottom_y = top_y + total_h
+		var y := top_y
+		for i in kept.size():
+			var item: Dictionary = kept[i]
+			var holder: Control = item["node"]
+			holder.visible = true
+			var panel: PanelContainer = item["panel"]
+			var sz: Vector2 = sizes[i]
+			var x0 := clampf(sp.x - sz.x * 0.5, 4.0,
+				maxf(4.0, view.x - sz.x - 4.0))
+			var y0 := y
+			var y1 := y0 + sz.y
+			panel.position = Vector2(x0, y0)
+			var is_newest := i == kept.size() - 1
+			var tip_y := sp.y - 2.0 if is_newest else y1 + 12.0
+			var tail: Polygon2D = item["tail"]
+			var base_x := clampf(sp.x, x0 + 14.0, x0 + sz.x - 14.0)
+			tail.polygon = PackedVector2Array([
+				Vector2(base_x - 9.0, y1 - 2.0),
+				Vector2(base_x + 9.0, y1 - 2.0),
+				Vector2(sp.x, tip_y)])
+			var tl: Line2D = item["tail_line"]
+			tl.points = PackedVector2Array([
+				Vector2(base_x - 9.0, y1 - 2.0),
+				Vector2(sp.x, tip_y),
+				Vector2(base_x + 9.0, y1 - 2.0)])
+			y = y1 + gap
 
 # ------------------------------------------------------------ BGM / sound
 func _stop_bgm() -> void:
@@ -17239,10 +21482,19 @@ func _play_bgm_named(name: String) -> void:
 		return
 	if name == _bgm_current:
 		return
+	if name == _bgm_missing:
+		# Already scanned every root and logged once.  Old DMs
+		# re-send #bgm on area/map updates; rescanning (and
+		# relogging) each time froze the UI (2026-12-25 report).
+		# Toggling BGM or reloading graphics clears this.
+		return
 	var path := _find_sound(name)
 	if path == "":
+		_bgm_missing = name
+		_stop_bgm()
 		_log("BGMファイルが見つかりません: " + name)
 		return
+	_bgm_missing = ""
 	_play_bgm_path(path, name)
 
 
@@ -17948,7 +22200,7 @@ func _build_chara_sample() -> void:
 				"name": graphics[gi], "dir": "S", "debu": false}, enhanced)
 			if _walk_actors.size() > before:
 				_walk_actors.remove_at(_walk_actors.size() - 1)
-			var lab := _preview_label("推し案" if enhanced else "現行",
+			var lab := _preview_label("新質感" if enhanced else "現行",
 				root.position + Vector3(0, 2.45, 0.3), 60)
 			holder.add_child(lab)
 		# Walk bob + tilt, enhanced frame 1 (proposal item 4).
@@ -17980,29 +22232,134 @@ func _build_chara_sample() -> void:
 	_update_camera()
 
 
+func _build_front_sample() -> void:
+	# Front->side view-switch sample: rows are graphics
+	# (non-humanoid, bird, humanoid, wolf), columns are
+	# actor rotation 0/30/45/60/90 degrees against a
+	# fixed camera, debu frames.  Used to judge the
+	# front picture, the diagonal crossfade ghost and
+	# the side picture in one shot.
+	if _ui_layer != null:
+		_ui_layer.visible = false
+	var base_y := 9.0
+	var holder := Node3D.new()
+	_front_holder = holder
+	add_child(holder)
+	_box(holder, Vector3(0, base_y - 0.26, 0), Vector3(13.5, 0.5, 8.5),
+		Color(0.42, 0.38, 0.33))
+	var backdrop := MeshInstance3D.new()
+	var bplane := PlaneMesh.new()
+	bplane.size = Vector2(15.0, 8.0)
+	backdrop.mesh = bplane
+	backdrop.position = Vector3(0, base_y + 2.6, -3.8)
+	backdrop.rotation_degrees.x = 90.0
+	var bmat := StandardMaterial3D.new()
+	bmat.albedo_color = Color(0.16, 0.19, 0.26)
+	bmat.roughness = 1.0
+	backdrop.material_override = bmat
+	holder.add_child(backdrop)
+	var graphics := ["elb_cat", "konbu_cockatiel", "LANU_Oyaji", "LANU_WolfK", "t_goddess"]
+	var env_graphics := OS.get_environment("PHI_FRONT_GRAPHICS")
+	if env_graphics != "":
+		graphics = env_graphics.split(",", false)
+	var angles := [0.0, 30.0, 45.0, 60.0, 90.0]
+	var env_angles := OS.get_environment("PHI_FRONT_ANGLES")
+	if env_angles != "":
+		angles = []
+		for av in env_angles.split(",", false):
+			angles.append(float(av))
+	for gi in graphics.size():
+		for ai in angles.size():
+			var root := Node3D.new()
+			root.position = Vector3((float(ai) - float(angles.size() - 1) / 2.0) * 2.6,
+				base_y + float(graphics.size() - 1 - gi) * 2.3, 0.0)
+			root.rotation_degrees.y = angles[ai]
+			root.set_meta("view_fixed_yaw", 0.0)
+			root.scale = Vector3.ONE * 1.25
+			holder.add_child(root)
+			# Keep walk actors: the movie sample toggles the
+			# two frames + bob while rotating, so animation
+			# defects (frame mismatch, popping parts) show.
+			_build_voxel_actor(root, {"graphic": graphics[gi],
+				"name": graphics[gi], "dir": "S",
+				"debu": OS.get_environment("PHI_FRONT_DEBU") != "0"}, true)
+		var lab := _preview_label(graphics[gi],
+			Vector3(-6.6, base_y + float(graphics.size() - 1 - gi) * 2.3 + 0.8, 0.3), 44)
+		holder.add_child(lab)
+	for ai in angles.size():
+		var alab := _preview_label(str(int(angles[ai])) + "deg",
+			Vector3((float(ai) - float(angles.size() - 1) / 2.0) * 2.6, base_y + 6.6, 0.3), 48)
+		holder.add_child(alab)
+	_focus = Vector3(0, base_y + float(graphics.size()) * 1.15, -0.2)
+	_focus_target = _focus
+	_yaw = 0.0
+	_yaw_target = 0.0
+	_pitch = _front_pitch
+	_dist = 13.0 + float(graphics.size()) * 1.6
+	_dist_target = _dist
+	_update_camera()
+
+
 func _build_chara_preview(graphic: String) -> Dictionary:
 	var holder := Node3D.new()
 	var pairs: Array = []
 	var dirs := [["B", 180.0], ["R", 90.0], ["F", 0.0], ["L", -90.0]]
+	# The viewer must judge person vs thing exactly as the real
+	# map does (object_parts.json, per B/R/F/L variant): a thing
+	# shows its real-map part and stands still, only a person
+	# sheet gets the walk frames.  Building every sheet as a
+	# voxel person made slot machines, trees and trash bins
+	# walk here while they stood still in game (2026-12-25).
+	# The kb-set05 safe/board split depends on the live area
+	# name; the preview shows the board form, not whichever
+	# room the player happens to stand in.
+	var area_before := _area_name
+	_area_name = ""
 	for row in 2:
 		var debu := row == 0
 		for i in 4:
-			var root := Node3D.new()
-			# Small row on a raised shelf behind, large row on the
-			# ground in front: at one level the large bodies hid
-			# the small ones almost completely.
-			root.position = Vector3(-2.4 + i * 1.6,
+			var variant := String(dirs[i][0])
+			var pos := Vector3(-2.4 + i * 1.6,
 				0.0 if debu else 1.55, 1.1 if debu else -0.9)
-			root.rotation_degrees.y = float(dirs[i][1])
-			root.scale = Vector3.ONE * (1.30 if debu else 1.05)
-			holder.add_child(root)
-			var before := _walk_actors.size()
-			var ok := _build_voxel_actor(root, {"graphic": graphic,
-				"name": graphic, "dir": "S", "debu": debu})
-			if ok and _walk_actors.size() > before:
-				var entry: Dictionary = _walk_actors[_walk_actors.size() - 1]
-				_walk_actors.remove_at(_walk_actors.size() - 1)
-				pairs.append(entry.get("frames", []))
+			var preview_scale := 1.30 if debu else 1.05
+			var explicit := _object_entry_explicit(graphic, variant, debu)
+			var part := String(explicit.get("part", ""))
+			var root: Node3D = null
+			if not explicit.is_empty() and part != "person":
+				# Thing: build through the real-map object path
+				# (same part, same row variant, static), then
+				# move the built root into the preview holder.
+				var before_children := get_child_count()
+				var before_walk := _walk_actors.size()
+				_build_object({"x": 0, "y": 0, "graphic": graphic,
+					"dir": variant + ("D" if debu else ""),
+					"name": ""})
+				while _walk_actors.size() > before_walk:
+					_walk_actors.remove_at(_walk_actors.size() - 1)
+				if get_child_count() > before_children:
+					root = get_child(get_child_count() - 1) as Node3D
+					remove_child(root)
+					var built_scale := root.scale.x
+					root.position = pos
+					root.scale = Vector3.ONE * preview_scale * built_scale
+					holder.add_child(root)
+			if root == null:
+				root = Node3D.new()
+				root.position = pos
+				root.rotation_degrees.y = float(dirs[i][1])
+				# Preview camera is fixed south; the main
+				# board camera yaw must not flip the
+				# front/side weight here (B/F slivers).
+				root.set_meta("view_fixed_yaw", 0.0)
+				root.scale = Vector3.ONE * preview_scale
+				holder.add_child(root)
+				var before := _walk_actors.size()
+				var ok := _build_voxel_actor(root, {"graphic": graphic,
+					"name": graphic, "dir": "S", "debu": debu})
+				if ok and _walk_actors.size() > before:
+					var entry: Dictionary = _walk_actors[_walk_actors.size() - 1]
+					_walk_actors.remove_at(_walk_actors.size() - 1)
+					pairs.append(entry.get("frames", []))
 			# Direction labels only on the front (large) row: the
 			# small row's labels hid behind the large bodies and
 			# doubled the letters on screen.
@@ -18010,6 +22367,7 @@ func _build_chara_preview(graphic: String) -> Dictionary:
 				var lab := _preview_label(String(dirs[i][0]),
 					root.position + Vector3(0, -0.28, 0.35))
 				holder.add_child(lab)
+	_area_name = area_before
 	var ground := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(8.4, 4.6)
@@ -18317,6 +22675,102 @@ func _run_bench_board() -> void:
 	get_tree().quit()
 
 
+func _run_stress_7() -> void:
+	# Crash stress (2026-12-25 macOS report: character select ->
+	# 7-cell board shown -> immediate EXC_BAD_ACCESS): cycle
+	# 7x7 / 11x11 / 21x15 boards with out-of-view '?' cells
+	# toggling (vis crossfade incl. water/cloud shader parts),
+	# walls/trees (occlusion + roof ghost), actors, and periodic
+	# _clear_world (login / tab switch), through _apply_map.
+	await get_tree().process_frame
+	_online = true
+	_self_name = "Stress"
+	_mapset = "default"
+	_clear_world()
+	var sizes := [Vector2i(7, 7), Vector2i(7, 7), Vector2i(11, 11),
+		Vector2i(21, 15), Vector2i(7, 7)]
+	var chips_cycle := [0x20, 0x23, 0x54, 0x5F, 0x3A, 0x2B, 0x78, 0x48]
+	for step in _stress_7:
+		if step > 0 and step % 40 == 0:
+			_clear_world()
+			_origin = Vector2i.ZERO
+		var dims: Vector2i = sizes[step % sizes.size()]
+		var w := dims.x
+		var h := dims.y
+		var cells: Array = []
+		for y in h:
+			for x in w:
+				var chip: int = chips_cycle[(x * 3 + y * 5 + step) % chips_cycle.size()]
+				if (x + y + step) % 4 == 0:
+					chip = 0x3F
+				if x == w / 2 and y == h / 2:
+					chip = 0x20
+				cells.append({"chip": chip, "attr": 0})
+		var event := {"type": "map", "w": w, "h": h, "cells": cells,
+			"chars": [
+				{"x": w / 2, "y": h / 2, "name": "Stress",
+					"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+					"default": 1, "gigant": "", "status": 0, "cn": 0},
+				{"x": maxi(w / 2 - 1, 0), "y": h / 2, "name": "Npc",
+					"gra": "LANU_Oyaji", "dir": "B", "layer": 12,
+					"default": 0, "gigant": "", "status": 0, "cn": 1}],
+			"pos": {"x": step + w / 2, "y": h / 2},
+			"selfCell": {"x": w / 2, "y": h / 2}}
+		_apply_map(event)
+		_update_vis_fades(0.05)
+		_update_roofs(0.05)
+		_apply_tod(0.05)
+		await get_tree().process_frame
+	print("PHIA stress7: steps=%d nodes=%d mats=%d meshes=%d alpha_mats=%d occl=%d door_cache=%d holders=%d vis_fades=%d" % [
+		_stress_7, _count_nodes(self), _mats.size(), _mesh_cache.size(),
+		_alpha_mats.size(), _occl_alpha.size(),
+		_door_metal_cache.size(), _cell_holders.size(),
+		_vis_fades.size()])
+	get_tree().quit()
+
+func _run_audit_graphics(path: String) -> void:
+	# Full-set mesh audit (2026-12-26 user: full check
+	# however long it takes): every bundled graphic, debu
+	# and small, both walk frames, front and side solids.
+	# CSV of AABB sizes + vertex counts; outliers (empty,
+	# sliver, frame jump) are judged from the CSV.
+	var lines: Array = ["graphic,debu,frame,view,x,y,z,verts,nonhuman,side_diff"]
+	var graphics := _scan_chara_graphics()
+	var done := 0
+	for entry_v in graphics:
+		var gname := String((entry_v as Array)[0])
+		var gpath := _find_graphic(gname)
+		if gpath == "":
+			continue
+		var img := Image.load_from_file(gpath)
+		if img == null or img.get_width() < 96 or img.get_height() < 128:
+			lines.append("%s,skip,0,0,0,0,0,0,0,0" % gname)
+			continue
+		var nonhuman := _nonhumanoid_side_mode(img, 0) \
+			or _nonhumanoid_side_mode(img, 1)
+		for debu in [true, false]:
+			var sdiff := _side_frame_diff(img, debu)
+			for frame in 2:
+				for view_mode in [1, 2]:
+					var mesh := _voxel_mesh(img, debu, frame,
+						_voxel_centers(img, debu), true, -1, view_mode)
+					var size := mesh.get_aabb().size if mesh != null else Vector3.ZERO
+					var verts := 0
+					if mesh != null and mesh.get_surface_count() > 0:
+						verts = (mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+					lines.append("%s,%d,%d,%d,%.3f,%.3f,%.3f,%d,%d,%.3f" % [
+						gname, 1 if debu else 0, frame, view_mode,
+						size.x, size.y, size.z, verts,
+						1 if nonhuman else 0, sdiff])
+		done += 1
+		if done % 100 == 0:
+			print("PHIA audit graphics ", done, "/", graphics.size())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_string("\n".join(lines) + "\n")
+	print("PHIA audit graphics saved: ", path, " rows=", lines.size())
+
+
 func _run_test_v012() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -18331,7 +22785,10 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.80")
+	check.call("version", VERSION == "0.1.115")
+	check.call("cloud shader fade uniform",
+		_cloud_mat(Color(0.3, 0.6, 1.0)).shader.code.contains(
+			"uniform float fade_alpha"))
 	check.call("log window", _log_panel != null and _log_panel.visible
 		and _log_title.text == "Log Window")
 	check.call("chat window", _chat_panel != null and _chat_panel.visible
@@ -18524,6 +22981,12 @@ func _run_test_v012() -> void:
 	check.call("self no constant name plate", _name_plates.size() == plates_before)
 	_actor_label(Node3D.new(), {"name": "Other"})
 	check.call("other name plate shown", _name_plates.size() == plates_before + 1)
+	_actor_label(Node3D.new(), {"name": "/*太陽神ラー*/"})
+	check.call("hidden tag name no plate", _name_plates.size() == plates_before + 1)
+	_actor_label(Node3D.new(), {"name": "ラー/*太陽神*/"})
+	check.call("hidden tag stripped from plate", _name_plates.size() == plates_before + 2
+		and String(_name_plates[_name_plates.size() - 1].get("text", "")) == "ラー")
+	check.call("hidden tag hover empty", _hover_text_for("/*太陽神ラー*/") == "")
 	_pets["Other"] = {"type": "bird", "name": "Piyo", "active": true}
 	_jobs_by_chr["Other"] = {"job": "魔法使い", "sex": "女性"}
 	check.call("hover text NeoPHI lines", _hover_text_for("Other") == "Other\nPiyo (鳥)\n魔法使い 女性")
@@ -18540,7 +23003,7 @@ func _run_test_v012() -> void:
 		and _resolve_door_metal(3, 3, 8, 0))
 	_door_metal_cache.clear()
 	check.call("gate is magic circle", String((_object_table.get("entries", {}) as Dictionary).get("bm_gate", {}).get("part", "")) == "magic_circle")
-	check.call("t_gate is magic circle", _object_entry("t_gate", "F").get("part", "") == "magic_circle")
+	check.call("t_gate is portal bowl", _object_entry("t_gate", "F").get("part", "") == "portal_bowl")
 	check.call("barrier not stairs", int(_BYTE_TO_CHIP_ID.get(0x21, -1)) == 0 and int(_BYTE_TO_CHIP_ID.get(0x2E, -1)) == 0)
 	check.call("roof color stable %d=%d" % [rc1, rc2], rc1 == rc2)
 	check.call("speech bubble", _bubbles.has("Guest")
@@ -18617,6 +23080,39 @@ func _run_test_v012() -> void:
 	check.call("bgm gate settling", _bgm_suspended())
 	_bgm_busy_until = 0
 	check.call("bgm gate open", not _bgm_suspended())
+	# Missing BGM: one scan/log, then cached; root lists must not
+	# grow per lookup (2026-12-25 freeze).
+	var roots_before := _asset_bases().size()
+	var log_before := _log_entries.size()
+	var saved_bgm_enabled := _bgm_enabled
+	_bgm_enabled = true
+	_play_bgm_named("phia_no_such_track_20261225.mp3")
+	_play_bgm_named("phia_no_such_track_20261225.mp3")
+	_play_bgm_named("phia_no_such_track_20261225.mp3")
+	check.call("missing bgm logged once",
+		_log_entries.size() == log_before + 1
+		and _bgm_missing == "phia_no_such_track_20261225.mp3")
+	check.call("sound roots do not grow",
+		_asset_bases().size() == roots_before)
+	_bgm_missing = ""
+	_bgm_enabled = saved_bgm_enabled
+	# Gate-freeze regressions (2026-12-25): log appends batch
+	# to one flush, tab save is dirty-flagged not per event,
+	# graphic lookup goes through the shared filename index.
+	_log_pending_bbcode = ""
+	_log_message("system", "phia gate freeze probe")
+	check.call("log append batched", _log_pending_bbcode.contains("phia gate freeze probe"))
+	_flush_log_buffer()
+	check.call("log buffer flushed", _log_pending_bbcode == "")
+	_tab_save_dirty = false
+	if not _tabs.is_empty():
+		_on_tab_net_event({"type": "message", "text": "phia gate freeze probe"}, int((_tabs[_active_tab] as Dictionary)["id"]))
+	check.call("tab save coalesced", _tabs.is_empty() or _tab_save_dirty)
+	_graphic_index_build()
+	check.call("graphic index built", _no_graphics or not _graphic_index.is_empty())
+	_pending_map = {"type": "map", "w": 1, "h": 1, "cells": [{"chip": 0x20, "attr": 0}], "chars": []}
+	check.call("pending map coalesces", not _pending_map.is_empty())
+	_pending_map = {}
 	_online = saved_online
 	_connecting = saved_connecting
 	var job_ev := PhiNet._parse_ex_job('#ex-job self "剣士" "男性"')
@@ -18626,8 +23122,70 @@ func _run_test_v012() -> void:
 	var job_chr := PhiNet._parse_ex_job('#ex-job chr "KURO" "魔法使い" "女性"')
 	check.call("ex-job chr parse", String(job_chr.get("chr", "")) == "KURO"
 		and String(job_chr.get("job", "")) == "魔法使い")
+	var mag_net := PhiNet.new()
+	mag_net._parse_ex_obj("#ex-obj S 64 64 16 Blue dragon")
+	mag_net._parse_ex_obj("#ex-obj S 24 24 00 Baby rat")
+	var mag_chara := {"name": "Blue dragon", "gra": "NK"}
+	mag_net._note_char(mag_chara)
+	check.call("ex-obj S parse and attach",
+		mag_chara.get("magnify") != null
+		and int((mag_chara["magnify"] as Dictionary).get("w", 0)) == 64
+		and int((mag_chara["magnify"] as Dictionary).get("z", 0)) == 16)
+	var mag_plain := {"name": "Blue dragon statue", "gra": "NK"}
+	mag_net._note_char(mag_plain)
+	check.call("ex-obj S exact name only",
+		mag_plain.get("magnify") == null)
+	check.call("ex-obj S scale debu 64",
+		_magnify_scale({"w": 64, "h": 64, "z": 16}, true)
+		== Vector3(2, 2, 2))
+	check.call("ex-obj S scale small 24",
+		_magnify_scale({"w": 24, "h": 24, "z": 0}, false)
+		== Vector3(1.5, 0.75, 1.5))
+	check.call("ex-obj S lift",
+		absf(_magnify_lift({"w": 64, "h": 64, "z": 16})
+			- (16.0 - 32.0 / 6.0) * 0.036) < 0.0001)
+	# Spirit statue (obje ED, phi.bb "#ex-obj S 64 64 00
+	# 精霊の像"): Japanese name must attach and the built
+	# object root must actually scale 2x.  The table must
+	# also survive a transfer (phi.bb is login-only; the
+	# arrival batch sends phi.inf alone), which is why
+	# _complete_transfer no longer clears it.
+	var mag_jp := PhiNet.new()
+	mag_jp._parse_ex_obj("#ex-obj S 64 64 00 精霊の像")
+	var mag_statue := {"name": "精霊の像", "gra": "obje"}
+	mag_jp._note_char(mag_statue)
+	check.call("ex-obj S japanese name attaches",
+		mag_statue.get("magnify") != null
+		and int((mag_statue["magnify"] as Dictionary).get("w", 0)) == 64)
+	var statue_before := get_child_count()
+	_build_object({"x": 0, "y": 0, "graphic": "obje", "dir": "ED",
+		"default": 0x80, "name": "精霊の像",
+		"magnify": mag_statue.get("magnify")})
+	var statue_root := get_child(get_child_count() - 1) as Node3D
+	check.call("spirit statue magnified 2x",
+		get_child_count() == statue_before + 1
+		and statue_root.scale.is_equal_approx(Vector3(2, 2, 2)))
+	statue_root.free()
 	check.call("obje spirit statue part",
-		String(_object_entry("obje", "R").get("part", "")) == "spirit_statue")
+		String(_object_entry("obje", "R").get("part", "")) == "inflate_row")
+	# Pack priority matches NeoPHI: obje.bmp differs between
+	# chara_tofup (spirit statue) and chara_guran (red circle
+	# sheet); the tofup picture must win (2026-12-26 report).
+	check.call("pack priority order",
+		_pack_priority("chara_tofup") < _pack_priority("chara_guran")
+		and _pack_priority("chara_typecall") < _pack_priority("chara_guran")
+		and _pack_priority("chip_tofup") < _pack_priority("chip_ryur"))
+	var obje_path := _find_graphic("obje")
+	check.call("obje resolves to tofup pack",
+		_no_graphics or obje_path == ""
+		or obje_path.to_lower().contains("chara_tofup"))
+	# Large side-motion sheets keep the single solid.
+	var wing_path := _find_graphic("LANU_eagle")
+	var oyaji_path := _find_graphic("LANU_Oyaji")
+	check.call("side frame diff gates wing flap",
+		_no_graphics or wing_path == "" or oyaji_path == ""
+		or (_side_frame_diff(Image.load_from_file(wing_path), true) > 0.42
+			and _side_frame_diff(Image.load_from_file(oyaji_path), true) <= 0.42))
 	check.call("bgm deactivate default", not _bgm_deactivate)
 	var tw_theme := _tool_window_theme()
 	check.call("tool window single frame", tw_theme.get_constant("title_height", "Window") == 0
@@ -18653,9 +23211,9 @@ func _run_test_v012() -> void:
 		and PhiVersion.about_text().contains("Godot "))
 	check.call("update check tag fallback",
 		PhiaFeatures.parse_latest_tag(
-			'[{"name":"v0.1.9"},{"name":"v0.1.99"},{"name":"test"}]')
-			== "v0.1.99"
-		and PhiaFeatures.version_is_newer("v0.1.99", VERSION)
+			'[{"name":"v0.1.9"},{"name":"v0.2.0"},{"name":"test"}]')
+			== "v0.2.0"
+		and PhiaFeatures.version_is_newer("v0.2.0", VERSION)
 		and not PhiaFeatures.version_is_newer("v" + VERSION, VERSION))
 	check.call("shortcut dialog NeoPHI contents",
 		sc_joined.contains("Alt+G") and sc_joined.contains("リスト")
@@ -18730,10 +23288,54 @@ func _run_test_v012() -> void:
 	_bubbles.erase("Guest")
 	_maybe_bubble("Guest > hello")
 	check.call("talk bubble again", _bubbles.has("Guest"))
+	_show_bubble("Guest", "second line")
+	_show_bubble("Guest", "third line")
+	check.call("bubbles stack like NeoPHI",
+		(_bubbles["Guest"]["stack"] as Array).size() == 3)
+	_show_bubble("Guest", "third line")
+	check.call("same bubble text refreshes only",
+		(_bubbles["Guest"]["stack"] as Array).size() == 3)
+	_show_bubble("Guest", "fourth line")
+	_show_bubble("Guest", "fifth line")
+	check.call("bubble stack max 4",
+		(_bubbles["Guest"]["stack"] as Array).size() == 4)
 	_maybe_bubble("DM > 緑川 > ようこそ")
 	check.call("unnamed object npc bubble", _bubbles.has("緑川"))
 	_maybe_bubble("コック > いらっしゃい")
 	check.call("object speech bubble", _bubbles.has("コック"))
+	_bubbles.erase("コック")
+	_maybe_bubble("看板 > ALBA ROSE は Elisa の力を見定めた。")
+	check.call("signboard no bubble", not _bubbles.has("看板"))
+	var board_cells_before := _board_cells.duplicate()
+	var player_cell_before := _player_cell
+	var player_dir_before := _player_dir
+	_player_cell = Vector2i(5, 5)
+	_player_dir = "S"
+	_board_cells = {"%d,%d" % [_origin.x + 5, _origin.y + 6]: true}
+	_bubbles.erase("緑川")
+	_maybe_bubble("DM > 緑川 > ようこそ")
+	check.call("faced signboard no bubble", not _bubbles.has("緑川"))
+	var bubbles_before_board := _bubbles.size()
+	_maybe_bubble("1) [ 5] ALBA ROSE       (Sun Jul  6 20:13) DM > ALBA ROSE は Elisa の力を見定めた.")
+	check.call("board list line no bubble",
+		_bubbles.size() == bubbles_before_board)
+	_maybe_bubble("[ 5] ALBA ROSE       (Sun Jul  6 20:13) DM > ALBA ROSE は Elisa の力を見定めた.")
+	check.call("board list rphiwin no bubble",
+		PhiBubbles.bubble_from_object_speech_line(
+			"[ 5] ALBA ROSE (Sun Jul  6 20:13) DM > text") == null)
+	check.call("board search line no bubble",
+		PhiBubbles.bubble_from_object_speech_line(
+			" [ +3W,+3N] ALBA ROSE (Sun Jul  6 20:13) DM > text") == null)
+	check.call("object speech still bubbles",
+		PhiBubbles.bubble_from_object_speech_line("コック > いらっしゃい") != null)
+	_in_more = true
+	_bubbles.erase("緑川")
+	_maybe_bubble("DM > 緑川 > ようこそ")
+	check.call("more block no bubble", not _bubbles.has("緑川"))
+	_in_more = false
+	_board_cells = board_cells_before
+	_player_cell = player_cell_before
+	_player_dir = player_dir_before
 	_apply_pet({"self": true, "pet_type": "bird", "name": "こんぶ", "mp": 100, "st": 100, "mpMax": 100, "stMax": 100, "active": true})
 	check.call("pet mp/st kept", int(_self_pet.get("mp", 0)) == 100 and int(_self_pet.get("st", 0)) == 100)
 	_online = false
@@ -18981,18 +23583,57 @@ func _run_test_v012() -> void:
 		_walk_actors.remove_at(_walk_actors.size() - 1)
 	check.call("enhanced chara all live", enh_ok
 		and enh_root.get_child_count() >= 3
-		and (enh_root.get_child(0) as MeshInstance3D).material_override \
+		and ((enh_root.get_child(0) as Node3D).get_child(0) as MeshInstance3D).material_override \
 			is ShaderMaterial
 		and bool(enh_entry.get("bob", false)))
 	enh_root.free()
+	var sm_max_x := -INF
+	var sm_smooth_n := false
+	for vi in sm_verts.size():
+		sm_max_x = maxf(sm_max_x, sm_verts[vi].x)
+		if absf(sm_normals[vi].x) > 0.2 and sm_normals[vi].z > 0.2:
+			sm_smooth_n = true
 	check.call("chara dots rounded",
-		sm_verts[2].x < 1.05 and sm_verts[2].y < 1.02
-		and absf(sm_normals[2].x) > 0.2 and sm_normals[2].z > 0.2)
+		sm_verts.size() == 48 and sm_max_x < 1.08 and sm_smooth_n)
+	# Face/detail sharpness (v0.1.88): two adjacent front
+	# (z-planar) quads, red | blue, must emit only the pure
+	# sprite colours -- no purple gradient corners -- while
+	# the geometry still subdivides/smooths.
+	var sharp_verts := PackedVector3Array([
+		Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(1, 1, 0),
+		Vector3(0, 0, 0), Vector3(1, 1, 0), Vector3(0, 1, 0),
+		Vector3(1, 0, 0), Vector3(2, 0, 0), Vector3(2, 1, 0),
+		Vector3(1, 0, 0), Vector3(2, 1, 0), Vector3(1, 1, 0)])
+	var sharp_normals := PackedVector3Array()
+	var sharp_colors := PackedColorArray()
+	for si in 12:
+		sharp_normals.append(Vector3(0, 0, 1))
+		sharp_colors.append(Color(1, 0, 0, 0.12) if si < 6
+			else Color(0, 0, 1, 0.12))
+	var sm_sharp := _smooth_voxel_arrays(sharp_verts, sharp_normals,
+		sharp_colors, true)
+	var sm_sharp_colors: PackedColorArray = sm_sharp["colors"]
+	var sharp_pure := sm_sharp_colors.size() == 48
+	var sharp_has_red := false
+	var sharp_has_blue := false
+	for sc in sm_sharp_colors:
+		if sc.is_equal_approx(Color(1, 0, 0, 0.12)):
+			sharp_has_red = true
+		elif sc.is_equal_approx(Color(0, 0, 1, 0.12)):
+			sharp_has_blue = true
+		else:
+			sharp_pure = false
+	check.call("chara face colours sharp",
+		sharp_pure and sharp_has_red and sharp_has_blue)
 	# WM gate signboard: graphic signbd has no BMP; the type
 	# code 0x81 must make a signboard, never a villager.
 	if _object_table.is_empty():
 		_object_table = _load_json("res://data/object_parts.json")
 	check.call("castle gate not pillar", not (CHIP_VARIANTS2.get("castle", {}) as Dictionary).has(6))
+	# Rock shell must be double-sided or a slit / occlusion
+	# fade shows the hollow interior (2026-12-25 live report).
+	check.call("rock double sided",
+		_rock_mat().cull_mode == BaseMaterial3D.CULL_DISABLED)
 	check.call("signbd is signboard",
 		String(_object_entry("signbd", "F").get("part", "")) == "signboard")
 	var sb_before := get_child_count()
@@ -19002,6 +23643,919 @@ func _run_test_v012() -> void:
 	check.call("missing board graphic not a person",
 		get_child_count() == sb_before + 1 and sb_root.get_child_count() >= 2)
 	sb_root.free()
+	# Unknown named graphic (no BMP): "?" solid for persons and
+	# objects, still, never the villager default; an empty
+	# graphic keeps the type default (2026-12-25 user request).
+	var unk_walk_before := _walk_actors.size()
+	var unk_root := Node3D.new()
+	add_child(unk_root)
+	var unk_ok := _build_voxel_actor(unk_root,
+		{"graphic": "no_such_gra_xyz", "name": "Unknown",
+			"dir": "S", "default_code": 1})
+	check.call("unknown person graphic is question solid",
+		unk_ok and bool(unk_root.get_meta("unknown_graphic", false))
+		and unk_root.get_child_count() >= 2
+		and String((unk_root.get_child(0) as Node).name) == "UnknownQuestion"
+		and _walk_actors.size() == unk_walk_before)
+	unk_root.free()
+	var unk_obj_before := get_child_count()
+	_build_object({"x": 0, "y": 0, "graphic": "no_such_gra_xyz",
+		"dir": "F", "default": 0x70, "name": "UnknownThing"})
+	var unk_obj_root := get_child(get_child_count() - 1) as Node3D
+	var unk_obj_body := unk_obj_root.get_child(0) as Node3D \
+		if unk_obj_root.get_child_count() > 0 else null
+	check.call("unknown object graphic is question solid",
+		get_child_count() == unk_obj_before + 1
+		and unk_obj_body != null
+		and bool(unk_obj_body.get_meta("unknown_graphic", false)))
+	unk_obj_root.free()
+	var def_root := Node3D.new()
+	add_child(def_root)
+	var def_ok := _build_voxel_actor(def_root,
+		{"graphic": "", "name": "", "dir": "S",
+			"default_code": 1, "static": true})
+	check.call("empty graphic keeps type default",
+		def_ok and not bool(def_root.get_meta("unknown_graphic", false))
+		and def_root.get_child_count() >= 1)
+	def_root.free()
+	# Graphic rule (2026-12-26 user): specified graphic with
+	# no BMP = "?", no graphic setting = initial graphic.
+	# Whitespace-only counts as no setting; the type table
+	# covers 0x70 / 0x75 (skin Chara/Index.txt) too; a table
+	# part does not rescue a specified missing BMP.
+	var ws_root := Node3D.new()
+	add_child(ws_root)
+	var ws_ok := _build_voxel_actor(ws_root,
+		{"graphic": "   ", "name": "", "dir": "S",
+			"default_code": 1, "static": true})
+	check.call("whitespace graphic is no setting",
+		ws_ok and not bool(ws_root.get_meta("unknown_graphic", false))
+		and String(ws_root.get_meta("graphic_used", "")) == "LANU_Oyaji")
+	ws_root.free()
+	for code_case in [[0x70, "LANU_Oyaji"], [0x75, "Defboardobj"],
+			[0x81, "Defboardobj"], [0x82, "Defmagicobj"]]:
+		var code_root := Node3D.new()
+		add_child(code_root)
+		var code_ok := _build_voxel_actor(code_root,
+			{"graphic": "", "name": "", "dir": "S",
+				"default_code": int(code_case[0]), "static": true})
+		var want_gra := String(code_case[1])
+		if _find_graphic(want_gra) == "":
+			want_gra = "LANU_Oyaji"
+		check.call("empty graphic initial by type %02x" % int(code_case[0]),
+			code_ok
+			and not bool(code_root.get_meta("unknown_graphic", false))
+			and String(code_root.get_meta("graphic_used", ""))
+				== want_gra)
+		code_root.free()
+	var td_before := get_child_count()
+	_build_object({"x": 0, "y": 0, "graphic": "TrainingDummy",
+		"dir": "F", "default": 0x70, "name": "Dummy"})
+	var td_root := get_child(get_child_count() - 1) as Node3D
+	var td_body := td_root.get_child(0) as Node3D \
+		if td_root.get_child_count() > 0 else null
+	check.call("specified missing bmp object is question solid",
+		get_child_count() == td_before + 1 and td_body != null
+		and bool(td_body.get_meta("unknown_graphic", false)))
+	td_root.free()
+	var eo_before := get_child_count()
+	_build_object({"x": 0, "y": 0, "graphic": "",
+		"dir": "F", "default": 0x75, "name": ""})
+	var eo_root := get_child(get_child_count() - 1) as Node3D
+	var eo_body := eo_root.get_child(0) as Node3D \
+		if eo_root.get_child_count() > 0 else null
+	check.call("empty graphic object keeps initial graphic",
+		get_child_count() == eo_before + 1 and eo_body != null
+		and not bool(eo_body.get_meta("unknown_graphic", false))
+		and String(eo_body.get_meta("graphic_used", ""))
+			== ("Defboardobj" if _find_graphic("Defboardobj") != ""
+				else "LANU_Oyaji"))
+	eo_root.free()
+	# WM guest (2026-12-26 live report): no graphic setting
+	# arrives as gra="human" with type code 00 (CHRGRA
+	# placeholder), and must be the initial character, not
+	# "?".  Measured on a local NEO copy with a guest at
+	# the spirit statue: "#m57 O C0001:3 3 F Guest ... 70
+	# human # 00".  An explicitly set human (code 0x40)
+	# with no BMP stays a specified missing graphic.
+	if _find_graphic("human") == "":
+		var guest_root := Node3D.new()
+		add_child(guest_root)
+		var guest_ok := _build_voxel_actor(guest_root,
+			{"graphic": "human", "name": "Guest", "dir": "S",
+				"default_code": 0, "static": true})
+		check.call("human placeholder is initial character",
+			guest_ok
+			and not bool(guest_root.get_meta("unknown_graphic", false))
+			and String(guest_root.get_meta("graphic_used", ""))
+				== "LANU_Oyaji")
+		guest_root.free()
+		var setcg_root := Node3D.new()
+		add_child(setcg_root)
+		var setcg_ok := _build_voxel_actor(setcg_root,
+			{"graphic": "human", "name": "Setcg", "dir": "S",
+				"default_code": 0x40, "static": true})
+		check.call("setcg human missing bmp is question",
+			setcg_ok
+			and bool(setcg_root.get_meta("unknown_graphic", false)))
+		setcg_root.free()
+	# kb-set05 B is a notice board (dark board, pale writing),
+	# not a safe: the same graphic is guide boards/signposts,
+	# and making it a safe turned every board into one
+	# (2026-12-25 live report).  L is the Food sign.
+	check.call("kb-set05 B is notice board",
+		String(_object_entry("kb-set05", "B").get("part", "")) == "notice_board")
+	var area_before := _area_name
+	_area_name = "Murder Club・支配人室"
+	check.call("kb-set05 B safe in manager room",
+		_kb_safe_context("kb-set05", "B", ""))
+	_area_name = "Murder Club・ロビー"
+	check.call("kb-set05 B board in lobby",
+		not _kb_safe_context("kb-set05", "B", ""))
+	check.call("kb-set05 B safe by name",
+		_kb_safe_context("kb-set05", "B", "金庫"))
+	check.call("kb-set05 R not safe in manager room",
+		not _kb_safe_context("kb-set05", "R", ""))
+	_area_name = area_before
+	check.call("t_gomi is trash bin",
+		String(_object_entry("t_gomi", "B").get("part", "")) == "trash_bin")
+	# Mixed sheet t_gate: small = waitress (person),
+	# debu = portal bowl (2026-12-26 live report).
+	check.call("t_gate small person debu bowl",
+		String(_object_entry("t_gate", "R", false).get("part", "")) == "person"
+		and String(_object_entry("t_gate", "R", true).get("part", "")) == "portal_bowl")
+	check.call("bm_kguk R is trash bin",
+		String(_object_entry("bm_kguk", "R").get("part", "")) == "trash_bin")
+	check.call("bm_kguk F is red flower pot",
+		String(_object_entry("bm_kguk", "F").get("part", "")) == "flowers_pot_red")
+	var held_before: Array = _held_moves.duplicate()
+	var seq_before := _held_seq_sent
+	var started_before := _held_repeat_started
+	var last_send_before := _held_last_send
+	_held_moves = [{"code": 0, "key": "8", "mods": "none"}]
+	_held_seq_sent = true
+	_held_repeat_started = true
+	_held_map_since_send = false
+	_held_last_send = Time.get_ticks_msec() - 100
+	var probe_send := _held_last_send
+	_repeat_ticks()
+	check.call("repeat waits for map response",
+		_held_last_send == probe_send)
+	_held_moves = held_before
+	_held_seq_sent = seq_before
+	_held_repeat_started = started_before
+	_held_last_send = last_send_before
+	_held_map_since_send = false
+	check.call("bm_kguk B is tree",
+		String(_object_entry("bm_kguk", "B").get("part", "")) == "tree_obj")
+	# All-graphic object audit (2026-12-25): every thing sheet
+	# in the bundle has an entry; t_* things must not fall into
+	# the t_* person pattern (slot machines walked), and
+	# row-variant things inflate only their own row.
+	check.call("t_slot is machine not person",
+		String(_object_entry("t_slot", "F").get("part", "")) == "machine")
+	check.call("t_Mtree1 is row inflate",
+		String(_object_entry("t_Mtree1", "F").get("part", "")) == "inflate_row")
+	check.call("LANU_BookB is book",
+		String(_object_entry("LANU_BookB", "F").get("part", "")) == "book_red")
+	check.call("LANU_BashaK is carriage",
+		String(_object_entry("LANU_BashaK", "F").get("part", "")) == "carriage")
+	check.call("bm_ubbn B is lantern L is row inflate",
+		String(_object_entry("bm_ubbn", "B").get("part", "")) == "lantern"
+		and String(_object_entry("bm_ubbn", "L").get("part", "")) == "inflate_row")
+	var row_root := Node3D.new()
+	add_child(row_root)
+	var row_ok := _build_voxel_actor(row_root, {"graphic": "Pudding",
+		"debu": true, "dir": "S", "default_code": 1,
+		"static": true, "row": 2, "name": "pudding"})
+	check.call("row inflate builds still",
+		row_ok and row_root.get_child_count() >= 1)
+	row_root.free()
+	check.call("obje rows inflate own sheet",
+		String(_object_entry("obje", "B").get("part", "")) == "inflate_row"
+		and String(_object_entry("obje", "R").get("part", "")) == "inflate_row"
+		and String(_object_entry("t_koma", "F").get("part", "")) == "inflate_row"
+		and String(_object_entry("t_dwo", "F").get("part", "")) == "inflate_row")
+	var walk_before := _walk_actors.size()
+	var static_root := Node3D.new()
+	add_child(static_root)
+	_build_voxel_actor(static_root, {"graphic": "LANU_Oyaji",
+		"debu": false, "dir": "S", "default_code": 1,
+		"static": true, "name": "thing"})
+	check.call("thing object stays still",
+		_walk_actors.size() == walk_before)
+	static_root.free()
+	# Character viewer judges person vs thing by the same table
+	# as the real map: things stand still there too (no walk
+	# frame pairs), persons keep walking (2026-12-25 report).
+	var viewer_walk_before := _walk_actors.size()
+	var thing_preview := _build_chara_preview("bm_kguk")
+	var thing_root: Node3D = thing_preview.get("root")
+	check.call("chara viewer thing stands still",
+		thing_root != null
+		and (thing_preview.get("frames", []) as Array).is_empty()
+		and _walk_actors.size() == viewer_walk_before)
+	if thing_root != null:
+		thing_root.free()
+	var slot_preview := _build_chara_preview("t_slot")
+	var slot_root: Node3D = slot_preview.get("root")
+	check.call("chara viewer slot machine stands still",
+		slot_root != null
+		and (slot_preview.get("frames", []) as Array).is_empty()
+		and _walk_actors.size() == viewer_walk_before)
+	if slot_root != null:
+		slot_root.free()
+	var person_preview := _build_chara_preview("LANU_Oyaji")
+	var person_root: Node3D = person_preview.get("root")
+	check.call("chara viewer person still walks",
+		person_root != null
+		and (person_preview.get("frames", []) as Array).size() == 8
+		and _walk_actors.size() == viewer_walk_before)
+	if person_root != null:
+		person_root.free()
+	var basket_preview := _build_chara_preview("LANU_Basket")
+	var basket_root: Node3D = basket_preview.get("root")
+	check.call("chara viewer basket woman still walks",
+		basket_root != null
+		and (basket_preview.get("frames", []) as Array).size() == 8)
+	if basket_root != null:
+		basket_root.free()
+	# Side-width thickness (2026-12-25): elb_cat debu is 21px
+	# wide from the front but 29-30px from the side, so its
+	# solid must be far deeper than the old 19px cap; a human
+	# (LANU_Oyaji) measures narrower from the side and comes
+	# out a little thinner than the old inferred depth.
+	for depth_case in [["elb_cat", 0.85, 1.20],
+			["LANU_WolfK", 0.80, 1.20],
+			["LANU_Slime", 0.85, 1.20],
+			["zbm_miko", 0.38, 0.55],
+			["LANU_Oyaji", 0.45, 0.65],
+			["bm_uma", 0.65, 1.20]]:
+		var dpath := _find_graphic(String(depth_case[0]))
+		if dpath == "":
+			continue
+		var dimg := Image.load_from_file(dpath)
+		if dimg == null:
+			continue
+		var dmesh := _voxel_mesh(dimg, true, 0,
+			_voxel_centers(dimg, true), true)
+		var dz := dmesh.get_aabb().size.z
+		check.call("side width depth %s dz=%.3f" % [depth_case[0], dz],
+			dz > float(depth_case[1]) and dz < float(depth_case[2]))
+	# Quadruped leg separation (2026-12-25 live report):
+	# elb_cat / wolf / horse front leg columns extruded
+	# through the whole depth joined front and hind legs
+	# into one slab from the side.  The side silhouette
+	# below the belly now masks the depth, so the legs
+	# separate; humanoids must not be carved.
+	for quad_case in [["elb_cat", true], ["LANU_WolfK", true],
+			["LANU_HorseK", true], ["bm_uma", true],
+			["LANU_Oyaji", false], ["zbm_miko", false],
+			["LANU_Slime", false],
+			["LANU_TravelerM", false]]:
+		var qpath := _find_graphic(String(quad_case[0]))
+		if qpath == "":
+			continue
+		var qimg := Image.load_from_file(qpath)
+		if qimg == null:
+			continue
+		for qframe in 2:
+			var qmask := _quadruped_leg_mask(qimg, true, qframe)
+			check.call("quadruped mask %s f%d y0=%d" % [
+					quad_case[0], qframe,
+					int(qmask.get("y0", -1))],
+				qmask.is_empty() != bool(quad_case[1]))
+	# Mesh-level: elb_cat debu lower vertices must leave a
+	# depth gap where the side belly gap is (d 9..11), with
+	# leg material on both sides of it.
+	var cpath := _find_graphic("elb_cat")
+	if cpath != "":
+		var cimg := Image.load_from_file(cpath)
+		if cimg != null:
+			var cmesh := _voxel_mesh(cimg, true, 0,
+				_voxel_centers(cimg, true), true)
+			var carr := cmesh.surface_get_arrays(0)
+			var cverts: PackedVector3Array = carr[Mesh.ARRAY_VERTEX]
+			var low_back := 0
+			var low_gap := 0
+			var low_front := 0
+			for v in cverts:
+				if v.y > 0.23:
+					continue
+				if v.z < -0.24:
+					low_back += 1
+				elif v.z > -0.12:
+					low_front += 1
+				else:
+					low_gap += 1
+			# Body caps (v0.1.111, elb_cat debu block): front
+			# solid keeps the front width but not the body
+			# length as depth; side solid keeps the body
+			# length but not the head width as body width.
+			var fmesh := _voxel_mesh(cimg, true, 0,
+				_voxel_centers(cimg, true), true, -1, 1)
+			var smesh := _voxel_mesh(cimg, true, 0,
+				_voxel_centers(cimg, true), true, -1, 2)
+			check.call("elb_cat front solid not block x=%.3f z=%.3f"
+				% [fmesh.get_aabb().size.x, fmesh.get_aabb().size.z],
+				fmesh.get_aabb().size.x > 0.65
+				and fmesh.get_aabb().size.z < 0.72)
+			check.call("elb_cat side solid not block x=%.3f z=%.3f"
+				% [smesh.get_aabb().size.x, smesh.get_aabb().size.z],
+				smesh.get_aabb().size.x < 0.55
+				and smesh.get_aabb().size.z > 0.80)
+			check.call("elb_cat legs separated back=%d gap=%d front=%d"
+					% [low_back, low_gap, low_front],
+				low_back > 20 and low_front > 20
+				and low_gap < (low_back + low_front) / 4)
+			# Collar arc behind the head must not sit on the
+			# forehead / across the eyes (2026-12-26 report):
+			# no pink vertices in the centre above eye height
+			# on either walk frame's front solid.
+			for cframe in 2:
+				var cm2 := _voxel_mesh(cimg, true, cframe,
+					_voxel_centers(cimg, true), true, -1, 1)
+				var ca := cm2.surface_get_arrays(0)
+				var cv: PackedVector3Array = ca[Mesh.ARRAY_VERTEX]
+				var cc: PackedColorArray = ca[Mesh.ARRAY_COLOR]
+				var pink_fore := 0
+				for vi in cv.size():
+					if absf(cv[vi].x) < 0.18 and cv[vi].y > 0.66 and cv[vi].z > 0.05 \
+							and cc[vi].r > 0.6 \
+							and cc[vi].r > cc[vi].g + 0.2:
+						pink_fore += 1
+				check.call("elb_cat collar not on face f%d pink=%d"
+					% [cframe, pink_fore], pink_fore == 0)
+	for face_case in [["LANU_Oyaji", true], ["elb_cat", false],
+			["konbu_cockatiel", false], ["LANU_WolfK", false]]:
+		var fpath := _find_graphic(String(face_case[0]))
+		if fpath != "":
+			var fimg := Image.load_from_file(fpath)
+			check.call("humanoid face %s" % face_case[0],
+				_humanoid_face(fimg) == bool(face_case[1]))
+	check.call("top-down height compensation y=%.3f" % _y_edge(0),
+		_y_edge(0) > 32.0 * PX * 1.10 and _y_edge(32) == 0.0)
+	for prof_case in ["LANU_Oyaji", "konbu_cockatiel", "elb_cat"]:
+		var ppath := _find_graphic(prof_case)
+		if ppath != "":
+			var pimg := Image.load_from_file(ppath)
+			var prof := _side_outline_profile(pimg, true, 0, 32, -1)
+			var pshifts: Array = prof["shifts"]
+			var max_step := 0.0
+			for yy in range(1, 32):
+				max_step = maxf(max_step,
+					absf(float(pshifts[yy]) - float(pshifts[yy - 1])))
+			check.call("layer shift smooth %s step=%.2f"
+				% [prof_case, max_step], max_step <= 0.36)
+	# All quadruped / bird side solids stay body-shaped:
+	# side width capped, front depth capped (v0.1.111
+	# elb_cat block; side re-check 2026-12-26).
+	for gname in ["elb_cat", "LANU_WolfK", "LANU_HorseK",
+			"bm_uma", "bm_tora", "bm_hituzi", "dog",
+			"konbu_cockatiel", "niboshi"]:
+		var apath := _find_graphic(gname)
+		if apath == "":
+			continue
+		var aimg := Image.load_from_file(apath)
+		if aimg == null:
+			continue
+		var af := _voxel_mesh(aimg, true, 0,
+			_voxel_centers(aimg, true), true, -1, 1)
+		var asd := _voxel_mesh(aimg, true, 0,
+			_voxel_centers(aimg, true), true, -1, 2)
+		check.call("quad side caps %s fx=%.2f fz=%.2f sx=%.2f sz=%.2f"
+			% [gname, af.get_aabb().size.x, af.get_aabb().size.z,
+				asd.get_aabb().size.x, asd.get_aabb().size.z],
+			af.get_aabb().size.z < 0.72
+			and asd.get_aabb().size.x < 0.55
+			and asd.get_aabb().size.z > 0.55)
+	# Biped suspects whose side stride / staff can look
+	# quadruped-like: any mask must start at the feet /
+	# lower body, never carve the torso.
+	for gname in ["will", "LANU_KingP", "t_ranx", "LANU_Shamshir"]:
+		var bpath := _find_graphic(gname)
+		if bpath == "":
+			continue
+		var bimg := Image.load_from_file(bpath)
+		if bimg != null:
+			var bmask := _quadruped_leg_mask(bimg, true, 0)
+			check.call("biped mask low " + gname,
+				bmask.is_empty() or int(bmask.get("y0", 0)) >= 21)
+	# Secondary quadruped form (front almost as wide as
+	# the side, or a 2px belly gap): tiger / sheep / dog /
+	# unicorn must still separate their legs.
+	for gname in ["bm_tora", "bm_hituzi", "dog", "lanu_ikkaku"]:
+		var spath := _find_graphic(gname)
+		if spath == "":
+			continue
+		var simg := Image.load_from_file(spath)
+		if simg != null:
+			check.call("quadruped mask secondary " + gname,
+				not _quadruped_leg_mask(simg, true, 0).is_empty())
+	# Biped side-outline profile: a mounted knight's head
+	# sits behind the horse (negative depth shift up top)
+	# while the torso stays centred, and an ordinary
+	# villager's profile barely moves anything.
+	var kpath := _find_graphic("t_knightx")
+	if kpath != "":
+		var kimg := Image.load_from_file(kpath)
+		if kimg != null:
+			var kprof := _side_outline_profile(kimg, true, 0, 32, -1)
+			var kshifts: Array = kprof.get("shifts", [])
+			check.call("biped profile mounted head back %.2f"
+					% float(kshifts[2]),
+				kshifts.size() == 32 and float(kshifts[2]) < -0.5)
+			check.call("biped profile torso centred %.2f"
+					% float(kshifts[20]),
+				absf(float(kshifts[20])) < 1.5)
+	var opath := _find_graphic("LANU_Oyaji")
+	if opath != "":
+		var oimg := Image.load_from_file(opath)
+		if oimg != null:
+			var oprof := _side_outline_profile(oimg, true, 0, 32, -1)
+			var omax := 0.0
+			for v in oprof.get("shifts", []):
+				omax = maxf(omax, absf(float(v)))
+			check.call("biped profile oyaji max %.2f" % omax,
+				omax < 2.0)
+	# Non-humanoid side-picture mode (v0.1.104): animals
+	# and birds take it, humanoids must not.
+	for side_case in [["elb_cat", true], ["LANU_WolfK", true],
+			["bm_uma", true], ["konbu_cockatiel", true],
+			["niboshi", true], ["LANU_Oyaji", false],
+			["zbm_miko", false], ["girl2", false],
+			["t_kimonop", false], ["LANU_TravelerM", false],
+			["LANU_Slime", false]]:
+		var spath2 := _find_graphic(String(side_case[0]))
+		if spath2 == "":
+			continue
+		var simg2 := Image.load_from_file(spath2)
+		if simg2 != null:
+			check.call("side picture mode %s" % side_case[0],
+				_nonhumanoid_side_mode(simg2, 0)
+					== bool(side_case[1]))
+	# Front->side view switching (v0.1.105 sample): weight
+	# is exact front at 0/180, exact side at 90, blended
+	# only on the diagonal; every person/monster graphic
+	# builds both solids, row-variant objects one.
+	check.call("view weight front/side/back",
+		_side_view_weight(0.0) == 0.0 and _side_view_weight(90.0) == 1.0
+		and _side_view_weight(180.0) == 0.0
+		and _side_view_weight(30.0) == 0.0
+		and _side_view_weight(45.0) > 0.4 and _side_view_weight(45.0) < 0.6
+		and _side_view_weight(60.0) == 1.0
+		and _side_view_weight(-90.0) == 1.0)
+	check.call("view switch narrow range",
+		_side_view_weight(34.0) == 0.0
+		and _side_view_weight(56.0) == 1.0)
+	var dual_root := Node3D.new()
+	add_child(dual_root)
+	var view_before := _view_actors.size()
+	var dual_ok := _build_voxel_actor(dual_root,
+		{"graphic": "LANU_Oyaji", "name": "dual", "dir": "S", "debu": true})
+	check.call("view dual humanoid builds both",
+		dual_ok and _view_actors.size() == view_before + 1
+		and dual_root.get_child_count() >= 2
+		and (dual_root.get_child(0) as Node3D).get_child_count() == 2)
+	dual_root.free()
+	# Non-humanoids stay dual even when the side walk
+	# cycle differs a lot (wolf debu / elb_cat small):
+	# single side solid = front/back sliver + thin back
+	# (2026-12-26 live reports).
+	for dual_case in [["LANU_WolfK", true], ["bm_uma", true],
+			["elb_cat", false], ["LANU_WolfK", false]]:
+		var droot := Node3D.new()
+		add_child(droot)
+		var vbefore := _view_actors.size()
+		var dok := _build_voxel_actor(droot,
+			{"graphic": dual_case[0], "name": "dual2",
+			"dir": "S", "debu": bool(dual_case[1])})
+		check.call("view dual nonhuman %s debu=%s" % dual_case,
+			dok and _view_actors.size() == vbefore + 1
+			and (droot.get_child(0) as Node3D).get_child_count() == 2)
+		droot.free()
+	# Bird solid: depth from the side picture (tail to
+	# beak), and the side picture's own colours (orange
+	# cheek / beak) present on the mesh.
+	var bpath2 := _find_graphic("konbu_cockatiel")
+	if bpath2 != "":
+		var bimg2 := Image.load_from_file(bpath2)
+		if bimg2 != null:
+			var bmesh := _voxel_mesh(bimg2, true, 0,
+				_voxel_centers(bimg2, true), true)
+			var barr := bmesh.surface_get_arrays(0)
+			var bcols: PackedColorArray = barr[Mesh.ARRAY_COLOR]
+			var orange := 0
+			for c in bcols:
+				if c.r > 0.75 and c.g > 0.35 and c.g < 0.75 \
+						and c.b < 0.35:
+					orange += 1
+			check.call("bird side profile dz=%.3f orange=%d"
+					% [bmesh.get_aabb().size.z, orange],
+				bmesh.get_aabb().size.z > 0.62 and orange > 20)
+	# Corpse plate: flat textured board, not an inflated
+	# solid (v0.1.104).
+	if _find_graphic("mc_body1") != "":
+		var plate_root := Node3D.new()
+		add_child(plate_root)
+		var plate_ok := _build_corpse_plate(plate_root,
+			"mc_body1", 2)
+		var plate_flat := false
+		for child in plate_root.get_children():
+			if child is MeshInstance3D \
+					and bool(child.get_meta("corpse_plate", false)):
+				var paabb := (child as MeshInstance3D).get_aabb()
+				plate_flat = paabb.size.y < 0.05 \
+					and paabb.size.x > 0.5
+		check.call("corpse plate flat", plate_ok and plate_flat)
+		plate_root.free()
+	# Out-of-view cell styles: hatch+translucent is the
+	# default (2026-12-26 user decision); black /
+	# unchecked is translucent black (menu toggle only).
+	var saved_void := _void_style
+	_void_style = "black"
+	var vm_black := _void_mat() as StandardMaterial3D
+	check.call("void style black opaque",
+		vm_black != null and vm_black.albedo_color.a > 0.99)
+	_void_style = "trans"
+	var vm_trans := _void_mat() as StandardMaterial3D
+	check.call("void style trans alpha",
+		vm_trans != null and vm_trans.albedo_color.a > 0.3
+		and vm_trans.albedo_color.a < 0.8
+		and vm_trans.transparency
+			== BaseMaterial3D.TRANSPARENCY_ALPHA)
+	_void_style = "hatch"
+	check.call("void style hatch shader",
+		_void_mat() is ShaderMaterial)
+	_void_style = "hatchtrans"
+	var vm_ht := _void_mat() as ShaderMaterial
+	check.call("void style hatchtrans alpha shader",
+		vm_ht != null and vm_ht.shader != null
+		and vm_ht.shader.code.contains("ALPHA = 0.35"))
+	check.call("void style menu toggle only",
+		_action_defs().has("VoidHatchTrans")
+		and not _action_defs().has("VoidBlack")
+		and not _action_defs().has("VoidTrans")
+		and not _action_defs().has("VoidHatch")
+		and _menu_check_state("VoidHatchTrans") == 1)
+	_void_style = "trans"
+	check.call("name plate font small",
+		_name_plates.is_empty()
+		or int((_name_plates[0] as Dictionary).get("font", 99)) <= 12)
+	check.call("void style unchecked is trans",
+		_menu_check_state("VoidHatchTrans") == 0)
+	_void_style = saved_void
+	# Lying-sprite corpses (mc_body1-3) and birds
+	# (konbu_cockatiel / niboshi), when the graphics are
+	# present in the test environment.
+	if _find_graphic("mc_body1") != "":
+		check.call("lying sprite mc_body1",
+			_is_lying_sprite("mc_body1"))
+	if _find_graphic("LANU_Oyaji") != "":
+		check.call("lying sprite oyaji no",
+			not _is_lying_sprite("LANU_Oyaji"))
+	if _find_graphic("west_obj01") != "":
+		var wb: Color = _object_bmp_palette("west_obj01", "B", true)["main"]
+		var wr: Color = _object_bmp_palette("west_obj01", "R", true)["main"]
+		var wf: Color = _object_bmp_palette("west_obj01", "F", true)["main"]
+		var wl: Color = _object_bmp_palette("west_obj01", "L", true)["main"]
+		check.call("object palette flag rows",
+			wb.r > wb.b and wr.b > wr.r and wf.g > wf.r
+			and wl.r > wl.g and wl.b > wl.g)
+	if _find_graphic("LANU_Crystal") != "":
+		var cb: Color = _object_bmp_palette("LANU_Crystal", "B", true)["main"]
+		var cf: Color = _object_bmp_palette("LANU_Crystal", "F", true)["main"]
+		check.call("object palette crystal rows",
+			cb.r > cb.b and cf.b > cf.g)
+	check.call("goddess statue part",
+		String(_object_entry_explicit("t_goddess", "F").get(
+			"part", "")) == "goddess_statue"
+		and String(_object_entry_explicit("t_goddessb", "F").get(
+			"part", "")) == "goddess_statue")
+	# Front/back layer alignment (2026-12-25 live report,
+	# =M= Montreux / Polyantha / Sirius debu): the body is
+	# drawn off the frame centre, so mirroring the back
+	# around the frame centre stacked the layers shifted.
+	# After alignment the debu solid must sit centred on x
+	# and stay narrow (front and back layers overlapping,
+	# not side by side).
+	for align_case in ["=M= Montreux", "=M= Polyantha",
+			"=M= Sirius", "=M= Tatra", "LANU_Oyaji"]:
+		var apath := _find_graphic(align_case)
+		if apath == "":
+			continue
+		var aimg := Image.load_from_file(apath)
+		if aimg == null:
+			continue
+		for aframe in 2:
+			var amesh := _voxel_mesh(aimg, true, aframe,
+				_voxel_centers(aimg, true), true)
+			var aabb := amesh.get_aabb()
+			check.call("fb layers aligned %s f%d cx=%.3f sx=%.3f"
+				% [align_case, aframe,
+				aabb.position.x + aabb.size.x / 2.0, aabb.size.x],
+				absf(aabb.position.x + aabb.size.x / 2.0) < 0.16
+				and aabb.size.x < 1.05)
+	check.call("kb-set05 L is food sign",
+		String(_object_entry("kb-set05", "L").get("part", "")) == "sign_food")
+	# Window view red: a background tab's mapset-define must be
+	# stored with the tab and restored on switch, so slot-1
+	# Town_Night sea outside a Mansion room never renders in
+	# the centre sheet (Mansion water = red carpet).
+	var tabs_before := _tabs.duplicate()
+	var active_before := _active_tab
+	_tabs = [_blank_tab("a"), _blank_tab("b")]
+	_active_tab = 0
+	_mapset = "Mansion"
+	_mapset_defines = {}
+	_on_tab_net_event({"type": "notice", "mapset": "Mansion",
+		"mapsetDefine": [1, "Town_Night"]},
+		int(_tabs[1]["id"]))
+	_switch_tab(1)
+	check.call("background define kept per tab",
+		String(_mapset_defines.get(1, "")) == "Town_Night"
+		and _mapset == "Mansion")
+	_switch_tab(0)
+	check.call("define not leaked to other tab",
+		not _mapset_defines.has(1))
+	# Slot-cell colours come from the cell's own sheet, not the
+	# centre sheet: Mansion centre + Town_Night sea must not
+	# take Mansion's red-carpet water entry (2026-12-25).
+	var pal_w_before := _map_w
+	var pal_grid_before := _cell_palette_grid.duplicate()
+	_map_w = 2
+	_cell_palette_grid = [{"15": {"base": [0.8, 0.1, 0.1]}},
+		{"15": {"base": [0.05, 0.1, 0.3]}}]
+	var sea_entry := _cell_pal_entry(1, 0, "15",
+		{"base": [0.8, 0.1, 0.1]})
+	check.call("slot water colour from own sheet",
+		float((sea_entry["base"] as Array)[2]) > 0.25)
+	_map_w = pal_w_before
+	_cell_palette_grid = pal_grid_before
+	# Black map-area mask: quad is fixed under scroll lag and
+	# reshapes when the 3D camera angle changes.
+	_map_w_now = 11
+	_map_h_now = 11
+	_yaw = 0.0
+	_pitch = BASE_PITCH
+	_focus = Vector3(2, 0.55, 1)
+	_focus_target = Vector3(0, 0.55, 0)
+	_update_camera()
+	var quad_lag := _map_mask_quad()
+	_focus = _focus_target
+	_update_camera()
+	var quad_rest := _map_mask_quad()
+	_yaw = 45.0
+	_update_camera()
+	var quad_yaw := _map_mask_quad()
+	_yaw = 0.0
+	_update_camera()
+	check.call("map mask fixed under scroll lag",
+		quad_lag.size() == 4 and quad_lag == quad_rest)
+	check.call("map mask reshapes with camera angle",
+		quad_yaw.size() == 4 and quad_yaw != quad_rest)
+	# Hard outer mask (user correction 2026-12-24): no fade
+	# on the navy plate.  Show/hide is instant, a walk step
+	# and a size change do not animate it, and the shader
+	# carries no blend/fade/feather uniforms any more.
+	var mask_online_before := _online
+	var mask_origin_before := _origin
+	var mask_mapset_before := _mapset
+	_online = true
+	_map_w_now = 11
+	_map_h_now = 11
+	_origin = Vector2i(100, 100)
+	_update_map_mask(0.016)
+	check.call("map mask shows instantly", _map_mask.visible)
+	_origin = Vector2i(101, 100)
+	_update_map_mask(0.016)
+	var mask_mat := _map_mask.material as ShaderMaterial
+	check.call("map mask hard on walk step", _map_mask.visible
+		and mask_mat.get_shader_parameter("blend") == null
+		and mask_mat.get_shader_parameter("fade") == null
+		and mask_mat.get_shader_parameter("feather") == null)
+	_map_w_now = 21
+	_map_h_now = 15
+	_update_map_mask(0.016)
+	check.call("map mask hard on size change", _map_mask.visible)
+	_online = false
+	_update_map_mask(0.016)
+	check.call("map mask hides instantly", not _map_mask.visible)
+	# Out-of-view cell black fade: a visible cell turning '?'
+	# crossfades to black over about 0.20 s (smoothstep),
+	# follows the absolute cell across an origin step,
+	# reverses from the current blackness, and completes
+	# back to the plain opaque holder with no transparent
+	# material left.  '?'-to-visible is the mirror image.
+	_online = true
+	_mapset = "default"
+	_mapset_defines = {}
+	_clear_board_holders()
+	_board_sig = ""
+	var vis_self := [{"x": 5, "y": 5, "name": _self_name,
+		"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+		"default": 1, "gigant": "", "status": 0, "cn": 0}]
+	var vis_cells: Array = []
+	for i in 121:
+		vis_cells.append({"chip": 0x20, "attr": 0})
+	_apply_map({"type": "map", "w": 11, "h": 11, "cells": vis_cells,
+		"chars": vis_self, "pos": {"x": 105, "y": 105},
+		"selfCell": {"x": 5, "y": 5}})
+	var vis_key := "108,105"
+	check.call("vis fade none at first sight",
+		not _vis_fades.has(vis_key)
+		and int((_cell_holders[vis_key] as Dictionary)["chip_byte"]) == 0x20)
+	var vis_cells_q := vis_cells.duplicate()
+	vis_cells_q[5 * 11 + 8] = {"chip": 0x3F, "attr": 0}
+	_apply_map({"type": "map", "w": 11, "h": 11, "cells": vis_cells_q,
+		"chars": vis_self, "pos": {"x": 105, "y": 105},
+		"selfCell": {"x": 5, "y": 5}})
+	check.call("vis fade starts to black", _vis_fades.has(vis_key)
+		and float((_vis_fades[vis_key] as Dictionary)["target"]) == 1.0
+		and float((_vis_fades[vis_key] as Dictionary)["black"]) == 0.0
+		and is_instance_valid((_vis_fades[vis_key] as Dictionary)["other"]))
+	_update_vis_fades(0.05)
+	var vis_stack: Array = [(_cell_holders[vis_key] as Dictionary)["holder"]]
+	var vis_alpha_mid := -1.0
+	while not vis_stack.is_empty():
+		var vn: Node = vis_stack.pop_back()
+		if vn is MeshInstance3D:
+			var vm := (vn as MeshInstance3D).material_override
+			if vm is StandardMaterial3D:
+				vis_alpha_mid = maxf(vis_alpha_mid,
+					(vm as StandardMaterial3D).albedo_color.a)
+			elif vm is ShaderMaterial:
+				vis_alpha_mid = maxf(vis_alpha_mid,
+					1.0 - (vn as MeshInstance3D).transparency)
+		for vc in vn.get_children():
+			vis_stack.append(vc)
+	# black=0.25 after 0.05/0.20 s; smoothstep(0.25)=0.156,
+	# clearly below the linear 0.25.
+	check.call("vis fade smoothstep 0.20s",
+		absf(float((_vis_fades[vis_key] as Dictionary)["black"]) - 0.25) < 0.001
+		and vis_alpha_mid > 0.10 and vis_alpha_mid < 0.22)
+	_update_vis_fades(0.05)
+	# Walk east: the same absolute cell is now at board x=7
+	# and still '?'; the fade and both holders follow it.
+	var vis_cells_q2: Array = []
+	for i in 121:
+		vis_cells_q2.append({"chip": 0x20, "attr": 0})
+	vis_cells_q2[5 * 11 + 7] = {"chip": 0x3F, "attr": 0}
+	_apply_map({"type": "map", "w": 11, "h": 11, "cells": vis_cells_q2,
+		"chars": vis_self, "pos": {"x": 106, "y": 105},
+		"selfCell": {"x": 5, "y": 5}})
+	var vis_main := (_cell_holders[vis_key] as Dictionary)["holder"] as Node3D
+	var vis_other := (_vis_fades[vis_key] as Dictionary)["other"] as Node3D
+	check.call("vis fade follows origin step", _origin == Vector2i(101, 100)
+		and _vis_fades.has(vis_key)
+		and absf(vis_main.position.x + 1.0) < 0.001
+		and absf(vis_other.position.x + 1.0) < 0.001)
+	# Reverse mid-fade: visible again at the same absolute
+	# cell; blackness continues from 0.5, not from 1.
+	_apply_map({"type": "map", "w": 11, "h": 11, "cells": vis_cells,
+		"chars": vis_self, "pos": {"x": 106, "y": 105},
+		"selfCell": {"x": 5, "y": 5}})
+	var vis_black_holder := (_vis_fades[vis_key] as Dictionary)["other"] as Node3D
+	check.call("vis fade reverses from current", _vis_fades.has(vis_key)
+		and float((_vis_fades[vis_key] as Dictionary)["target"]) == 0.0
+		and absf(float((_vis_fades[vis_key] as Dictionary)["black"]) - 0.5) < 0.001)
+	_update_vis_fades(0.10)
+	vis_main = (_cell_holders[vis_key] as Dictionary)["holder"] as Node3D
+	var vis_stack2: Array = [vis_main]
+	var vis_mesh_seen := false
+	var vis_transparent_left := false
+	while not vis_stack2.is_empty():
+		var vn2: Node = vis_stack2.pop_back()
+		if vn2 is MeshInstance3D:
+			vis_mesh_seen = true
+			var vm2 := (vn2 as MeshInstance3D).material_override
+			if vm2 != null and vm2.has_meta("phia_orig_mat"):
+				vis_transparent_left = true
+		for vc2 in vn2.get_children():
+			vis_stack2.append(vc2)
+	check.call("vis fade completes plain", not _vis_fades.has(vis_key)
+		and not is_instance_valid(vis_black_holder)
+		and vis_main.position.y == 0.0
+		and vis_mesh_seen and not vis_transparent_left)
+	# Full run to black takes the whole 0.20 s, then the
+	# cell is the plain black slab (chip_byte '?' recorded).
+	_apply_map({"type": "map", "w": 11, "h": 11, "cells": vis_cells_q2,
+		"chars": vis_self, "pos": {"x": 106, "y": 105},
+		"selfCell": {"x": 5, "y": 5}})
+	_update_vis_fades(0.19)
+	var vis_still := _vis_fades.has(vis_key)
+	_update_vis_fades(0.02)
+	check.call("vis fade to black full 0.20s", vis_still
+		and not _vis_fades.has(vis_key)
+		and int((_cell_holders[vis_key] as Dictionary)["chip_byte"]) == 0x3F)
+	# The black '?' sheet follows the terrain height field
+	# (diffused from visible neighbours), not a flat slab at
+	# +0.12: its height sits between its neighbours and the
+	# sheet mesh is thin, so no step / side face reads as a
+	# hole in undulating ground (2026-12-25 live image).
+	var void_h := _terrain_h_at(7, 5)
+	var void_neigh := (_terrain_h_at(6, 5) + _terrain_h_at(8, 5)
+		+ _terrain_h_at(7, 4) + _terrain_h_at(7, 6)) / 4.0
+	var void_sheet := false
+	var void_stack: Array = [(_cell_holders[vis_key] as Dictionary)["holder"]]
+	while not void_stack.is_empty():
+		var vn3: Node = void_stack.pop_back()
+		if vn3 is MeshInstance3D:
+			var vmi := vn3 as MeshInstance3D
+			var vmat := vmi.material_override
+			if vmat != null and vmi.mesh != null \
+					and ((vmat is StandardMaterial3D \
+						and (vmat as StandardMaterial3D).shading_mode \
+							== BaseMaterial3D.SHADING_MODE_UNSHADED \
+						and (vmat as StandardMaterial3D).albedo_color \
+							== Color.BLACK) \
+					or vmat is ShaderMaterial):
+				var vaabb := vmi.mesh.get_aabb()
+				if vaabb.size.y < 0.20 and vaabb.position.y > -0.30:
+					void_sheet = true
+		for vc3 in vn3.get_children():
+			void_stack.append(vc3)
+	check.call("void sheet follows terrain height",
+		absf(void_h - void_neigh) < 0.03 and void_sheet)
+	# Board-size change snaps any fade instead of carrying it.
+	_apply_map({"type": "map", "w": 11, "h": 11, "cells": vis_cells,
+		"chars": vis_self, "pos": {"x": 106, "y": 105},
+		"selfCell": {"x": 5, "y": 5}})
+	var vis_fading := _vis_fades.has(vis_key)
+	var vis_cells7: Array = []
+	for i in 49:
+		vis_cells7.append({"chip": 0x20, "attr": 0})
+	_apply_map({"type": "map", "w": 7, "h": 7, "cells": vis_cells7,
+		"chars": [{"x": 3, "y": 3, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 106, "y": 105}, "selfCell": {"x": 3, "y": 3}})
+	check.call("vis fade cleared on size change", vis_fading
+		and _vis_fades.is_empty())
+	# Board-size promotion (gate transfer 7x7 -> 11x11 -> 21x15):
+	# reused holders must keep their ground on its own cell.
+	# The offset used to be the origin shift alone, but
+	# _cell_pos centres on the board, so reused ground sat
+	# (centre difference) cells south-east and the north-west
+	# strip was missing over the black base slab (2026-12-25
+	# live report).  11->21 here keeps the origin shift small
+	# (selfCell off-centre) so holders really are reused.
+	_clear_board_holders()
+	_board_sig = ""
+	var promo_cells7: Array = []
+	for i in 49:
+		promo_cells7.append({"chip": 0x3A, "attr": 0})
+	_apply_map({"type": "map", "w": 7, "h": 7, "cells": promo_cells7,
+		"chars": [{"x": 3, "y": 3, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 105, "y": 105}, "selfCell": {"x": 3, "y": 3}})
+	var promo_cells11: Array = []
+	for i in 121:
+		promo_cells11.append({"chip": 0x3A, "attr": 0})
+	_apply_map({"type": "map", "w": 11, "h": 11,
+		"cells": promo_cells11,
+		"chars": [{"x": 5, "y": 5, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 105, "y": 105}, "selfCell": {"x": 5, "y": 5}})
+	var promo_ground_at := func(key: String, expect: Vector3) -> bool:
+		var promo_stack: Array = [
+			(_cell_holders[key] as Dictionary)["holder"]]
+		while not promo_stack.is_empty():
+			var pn: Node = promo_stack.pop_back()
+			if pn is MeshInstance3D and pn.has_meta("no_fade") \
+					and (pn as MeshInstance3D).visible:
+				var gp: Vector3 = (pn as Node3D).global_position
+				if absf(gp.x - expect.x) < 0.6 \
+						and absf(gp.z - expect.z) < 0.6:
+					return true
+			for pc in pn.get_children():
+				promo_stack.append(pc)
+		return false
+	check.call("promotion 7 to 11 ground stays on cell",
+		promo_ground_at.call("108,108", _cell_pos(8, 8))
+		and promo_ground_at.call("102,102", _cell_pos(2, 2)))
+	var promo_cells21: Array = []
+	for i in 315:
+		promo_cells21.append({"chip": 0x3A, "attr": 0})
+	_apply_map({"type": "map", "w": 21, "h": 15,
+		"cells": promo_cells21,
+		"chars": [{"x": 8, "y": 6, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 105, "y": 105}, "selfCell": {"x": 8, "y": 6}})
+	check.call("promotion 11 to 21 ground stays on cell",
+		promo_ground_at.call("108,108", _cell_pos(11, 9))
+		and promo_ground_at.call("100,100", _cell_pos(3, 1)))
+	_online = mask_online_before
+	_origin = mask_origin_before
+	_mapset = mask_mapset_before
+	_map_w_now = 11
+	_map_h_now = 11
+	_tabs = tabs_before
+	_active_tab = active_before
+	_mapset_defines = {}
 	# Oversized frame crop + centre self cell.
 	var v6net := PhiNet.new()
 	var v6ev: Array = []
@@ -19043,6 +24597,79 @@ func _run_test_v012() -> void:
 		_player_cell = Vector2i(step_x, 7)
 		_update_camera_focus(21, 15)
 	check.call("dead zone follows axis", _camera_focus_abs.x == focus0.x + 2 and _camera_focus_abs.y == focus0.y)
+	# Smooth scroll (2026-12-24): a one-step origin shift puts
+	# the focus one cell behind its target and the self visual
+	# carries the same lag (no adjacent-cell teleport); the
+	# next board completes the previous glide first, so lag
+	# never accumulates over a long hold.  Inferred origin
+	# (no pos, 7-cell form) must shift the focus too.
+	_online = true
+	_smooth_scroll = true
+	_origin = Vector2i(50, 50)
+	_prev_chip_ids.clear()
+	_focus = Vector3.ZERO
+	_focus_target = Vector3.ZERO
+	_player_pos = Vector3.ZERO
+	_player_visual_pos = Vector3.ZERO
+	_player_visual_valid = true
+	var cells7: Array = []
+	for i in 49:
+		cells7.append({"chip": 0x20, "attr": 0})
+	# Prime one 7x7 board first (board-size change snaps).
+	_apply_map({"type": "map", "w": 7, "h": 7, "cells": cells7,
+		"chars": [{"x": 3, "y": 3, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 53, "y": 53}, "selfCell": {"x": 3, "y": 3}})
+	_focus = _focus_target
+	_player_visual_pos = _player_pos
+	_player_visual_valid = true
+	_apply_map({"type": "map", "w": 7, "h": 7, "cells": cells7,
+		"chars": [{"x": 3, "y": 3, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 54, "y": 53}, "selfCell": {"x": 3, "y": 3}})
+	check.call("scroll lag one cell", _focus.distance_to(_focus_target) > 0.9
+		and _focus.distance_to(_focus_target) < 1.1)
+	# Trailing side stays drawn until the move finishes:
+	# after one step east the exiting west column (abs x=50)
+	# is still held, one cell outside the board.
+	var trail_west := 0
+	for key in _cell_holders.keys():
+		if int(String(key).split(",")[0]) == _origin.x - 1:
+			trail_west += 1
+	check.call("trailing column kept during glide", trail_west == 7)
+	var lag_target := _player_pos + (_focus - _focus_target)
+	check.call("self visual carries lag",
+		Vector2(_player_visual_pos.x, _player_visual_pos.z).distance_to(
+			Vector2(lag_target.x, lag_target.z)) < 0.01)
+	for step_i in range(55, 75):
+		_apply_map({"type": "map", "w": 7, "h": 7, "cells": cells7,
+			"chars": [{"x": 3, "y": 3, "name": _self_name,
+				"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+				"default": 1, "gigant": "", "status": 0, "cn": 0}],
+			"pos": {"x": step_i, "y": 53}, "selfCell": {"x": 3, "y": 3}})
+	check.call("scroll lag never accumulates",
+		_focus.distance_to(_focus_target) < 1.1)
+	# Only one trailing ring is kept, however long the hold:
+	# 7x7 board plus the 7-cell exiting column.
+	check.call("trailing ring bounded", _cell_holders.size() == 56)
+	check.call("trailing ring excludes interior",
+		not _in_trailing_ring(_origin + Vector2i(3, 3), 7, 7, 1)
+		and _in_trailing_ring(_origin + Vector2i(-1, 3), 7, 7, 1))
+	# Inferred origin: uniform board, hint east, no pos.
+	_held_last_dir = "E"
+	var origin_before := _origin
+	var focus_before := _focus
+	_apply_map({"type": "map", "w": 7, "h": 7, "cells": cells7,
+		"chars": [{"x": 3, "y": 3, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}]})
+	check.call("inferred origin shifts focus",
+		_origin == origin_before + Vector2i(1, 0)
+		and _focus.distance_to(_focus_target) > 0.9
+		and _focus.x <= focus_before.x + 0.01)
+	_held_last_dir = ""
 	var pet_node := _pet_node("bird")
 	check.call("pet inflated mesh", pet_node.get_child_count() >= 1 and pet_node.get_child(0) is MeshInstance3D)
 	pet_node.free()

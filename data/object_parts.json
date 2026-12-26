@@ -14,7 +14,7 @@
    "part": "table_long"
   },
   "LANU_Oac:L": {
-   "part": "counter"
+   "part": "table_long"
   },
   "LANU_Oaclong:B": {
    "part": "counter"
@@ -39,35 +39,36 @@
    "part": "stool"
   },
   "LANU_Rchair:L": {
-   "part": "lantern"
+   "part": "stump"
   },
   "elb_ob01:B": {
-   "part": "table_long"
+   "part": "bed",
+   "color": "#e8e4da"
   },
   "elb_ob01:R": {
-   "part": "table_long"
+   "part": "table_long",
+   "color": "#8a6a44"
   },
   "elb_ob01:F": {
-   "part": "table_long"
+   "part": "crystal_table"
   },
   "elb_ob01:L": {
-   "part": "table_long"
+   "part": "well"
   },
   "elb_ob02:B": {
-   "part": "cabinet",
-   "color": "#9a9da2"
+   "part": "crate_goods"
   },
   "elb_ob02:R": {
-   "part": "cabinet",
-   "color": "#9a9da2"
+   "part": "piano",
+   "color": "#2a2a30"
   },
   "elb_ob02:F": {
-   "part": "cabinet",
-   "color": "#9a9da2"
+   "part": "piano",
+   "color": "#2a2a30"
   },
   "elb_ob02:L": {
-   "part": "cabinet",
-   "color": "#9a9da2"
+   "part": "piano",
+   "color": "#2a2a30"
   },
   "bm_bed:R": {
    "part": "bed"
@@ -79,7 +80,7 @@
    "part": "bed"
   },
   "bm_bed:B": {
-   "part": "person"
+   "part": "bed"
   },
   "LANU_ShelfR": {
    "part": "bookshelf"
@@ -94,16 +95,16 @@
    "part": "water_tub"
   },
   "bm_sekihi:B": {
-   "part": "stele"
+   "part": "inflate_row"
   },
   "bm_sekihi:F": {
-   "part": "stele"
+   "part": "inflate_row"
   },
   "bm_sekihi:R": {
-   "part": "statue"
+   "part": "inflate_row"
   },
   "bm_sekihi:L": {
-   "part": "rockpile"
+   "part": "inflate_row"
   },
   "obj_kaidan": {
    "part": "stairs_obj"
@@ -124,8 +125,8 @@
    "part": "magic_circle"
   },
   "kb-set05:B": {
-   "part": "stele",
-   "color": "#6d7076"
+   "part": "notice_board",
+   "color": "#4a4d52"
   },
   "kb-set05:R": {
    "part": "magic_circle",
@@ -135,11 +136,8 @@
    "part": "stone_wall"
   },
   "kb-set05:L": {
-   "part": "flowers",
-   "color": "#c23b3b"
-  },
-  "point": {
-   "part": "flag"
+   "part": "sign_food",
+   "color": "#c8a878"
   },
   "LANU_Crystal": {
    "part": "crystal"
@@ -148,18 +146,18 @@
    "part": "cabbage"
   },
   "LANU_Carrot": {
-   "part": "carrot"
+   "part": "pumpkin"
   },
   "bm_t_hako:B": {
    "part": "chest"
   },
   "bm_t_hako:R": {
-   "part": "crystal",
-   "color": "#7fb2e8"
+   "part": "chest",
+   "color": "#3b5fa8"
   },
   "bm_t_hako:F": {
    "part": "chest",
-   "color": "#3b5fa8"
+   "color": "#e8e8ec"
   },
   "bm_t_hako:L": {
    "part": "chest",
@@ -184,7 +182,7 @@
   },
   "bm_gate:B": {
    "part": "magic_circle",
-   "color": "#a83bb8"
+   "color": "#4a7ae8"
   },
   "bm_gate:R": {
    "part": "magic_circle",
@@ -192,27 +190,15 @@
   },
   "bm_gate:F": {
    "part": "magic_circle",
-   "color": "#3ba85a"
+   "color": "#a83bb8"
   },
   "bm_gate:L": {
-   "part": "magic_circle",
-   "color": "#3b6ac2"
-  },
-  "bm_kazari": {
-   "part": "banner"
-  },
-  "bm_komono": {
-   "part": "flowers"
-  },
-  "bm_mono": {
-   "part": "crate_goods"
+   "part": "rune_glyphs",
+   "color": "#4a7ae8"
   },
   "link": {
-   "part": "gate",
+   "part": "machine",
    "color": "#9a9da2"
-  },
-  "obj01": {
-   "part": "stele"
   },
   "nabe": {
    "part": "pot"
@@ -221,19 +207,13 @@
    "part": "signboard"
   },
   "mc_sink": {
-   "part": "counter",
-   "color": "#cfd6da"
+   "part": "sink_counter"
   },
   "mc_butudan": {
-   "part": "cabinet",
-   "color": "#5a4230"
+   "part": "altar_cabinet"
   },
   "mc_tansu": {
    "part": "cabinet"
-  },
-  "bm_naisou": {
-   "part": "banner",
-   "color": "#a83b3b"
   },
   "bm_smdh": {
    "part": "gate",
@@ -286,7 +266,8 @@
    "part": "stairs_up_obj"
   },
   "kb-set04:B": {
-   "part": "book_red"
+   "part": "book_red",
+   "color": "#a83b3b"
   },
   "kb-set04:R": {
    "part": "scroll"
@@ -323,17 +304,18 @@
    "part": "ship"
   },
   "obje": {
-   "part": "spirit_statue"
+   "part": "inflate_row"
   },
   "t_gate": {
    "part": "magic_circle",
-   "color": "#7a5fd0"
+   "color": "#7a5fd0",
+   "small_part": "person"
   },
   "bm_kaidan": {
    "part": "stairs_obj"
   },
   "LANU_Table1": {
-   "part": "table_round",
+   "part": "table_long",
    "color": "#8a6a44"
   },
   "LANU_Table2": {
@@ -345,11 +327,11 @@
    "color": "#9a7a50"
   },
   "LANU_Bench": {
-   "part": "stool",
+   "part": "bench",
    "color": "#8a6a44"
   },
   "LANU_Piano": {
-   "part": "cabinet",
+   "part": "piano",
    "color": "#2a2a30"
   },
   "LANU_CounterM1": {
@@ -371,55 +353,62 @@
    "part": "barrel"
   },
   "LANU_Basket": {
-   "part": "basket"
+   "part": "person"
   },
   "LANU_BasketB": {
-   "part": "basket"
+   "part": "person"
   },
   "LANU_BasketBr": {
-   "part": "basket"
+   "part": "person"
   },
   "LANU_BasketV": {
-   "part": "basket"
+   "part": "person"
   },
   "LANU_Oakchair": {
    "part": "chair"
   },
   "LANU_Zbox": {
-   "part": "chest"
+   "part": "machine",
+   "color": "#8a8d92"
   },
   "Rg_FlagBlue": {
-   "part": "flag"
+   "part": "flag",
+   "color": "#3a5aa8"
   },
   "Rg_FlagGray": {
-   "part": "flag"
+   "part": "flag",
+   "color": "#8a8d92"
   },
   "Rg_FlagRed": {
-   "part": "flag"
+   "part": "flag",
+   "color": "#c23b3b"
   },
   "Rg_FlagWBlue": {
-   "part": "flag"
+   "part": "flag",
+   "color": "#3a5aa8"
   },
   "Rg_FlagWGray": {
-   "part": "flag"
+   "part": "flag",
+   "color": "#8a8d92"
   },
   "Rg_FlagWRed": {
-   "part": "flag"
+   "part": "flag",
+   "color": "#c23b3b"
   },
   "Rg_LampWall": {
-   "part": "lantern"
+   "part": "torch"
   },
   "Rg_LampWall2": {
    "part": "lantern"
   },
   "XmasTree1": {
-   "part": "flowers"
+   "part": "inflate"
   },
   "XmasTree2": {
-   "part": "flowers"
+   "part": "inflate"
   },
   "tree": {
-   "part": "flowers"
+   "part": "tree_obj"
   },
   "tansu": {
    "part": "cabinet"
@@ -437,10 +426,11 @@
    "part": "ship"
   },
   "hune04": {
-   "part": "ship"
+   "part": "hat",
+   "color": "#7a4a9a"
   },
   "bm_n_hune": {
-   "part": "ship"
+   "part": "barrel"
   },
   "ship": {
    "part": "ship"
@@ -467,16 +457,1272 @@
   },
   "!M1": {
    "part": "magic_circle"
+  },
+  "point:B": {
+   "part": "flag",
+   "color": "#e8c84a"
+  },
+  "point:R": {
+   "part": "arrow"
+  },
+  "point:F": {
+   "part": "glow_marker",
+   "color": "#e8c84a"
+  },
+  "point:L": {
+   "part": "arrow_down"
+  },
+  "bm_kazari:B": {
+   "part": "machine",
+   "color": "#3a3a40"
+  },
+  "bm_kazari:R": {
+   "part": "shield_sword"
+  },
+  "bm_kazari:F": {
+   "part": "sword_stand"
+  },
+  "bm_kazari:L": {
+   "part": "armor_stand"
+  },
+  "bm_komono:B": {
+   "part": "bottle",
+   "color": "#6a4a2a"
+  },
+  "bm_komono:R": {
+   "part": "pot"
+  },
+  "bm_komono:F": {
+   "part": "trophy"
+  },
+  "bm_komono:L": {
+   "part": "crate_goods"
+  },
+  "bm_mono:B": {
+   "part": "gate",
+   "color": "#8a6a44"
+  },
+  "bm_mono:R": {
+   "part": "rockpile"
+  },
+  "bm_mono:F": {
+   "part": "globe"
+  },
+  "bm_mono:L": {
+   "part": "signboard"
+  },
+  "obj01:B": {
+   "part": "lantern"
+  },
+  "obj01:R": {
+   "part": "grave_cross"
+  },
+  "obj01:F": {
+   "part": "scroll"
+  },
+  "obj01:L": {
+   "part": "mushroom",
+   "color": "#a8743a"
+  },
+  "bm_naisou:B": {
+   "part": "ship_wheel"
+  },
+  "bm_naisou:R": {
+   "part": "banner",
+   "color": "#a83b3b"
+  },
+  "bm_naisou:F": {
+   "part": "framed_map"
+  },
+  "bm_naisou:L": {
+   "part": "clock"
+  },
+  "bm_x2_th": {
+   "part": "tower"
+  },
+  "bm_saku": {
+   "part": "fence_obj"
+  },
+  "bm_hatake": {
+   "part": "field_plot"
+  },
+  "LANU_Gotisou1": {
+   "part": "banquet"
+  },
+  "LANU_Gotisou2": {
+   "part": "banquet"
+  },
+  "obj00:B": {
+   "part": "keyhole"
+  },
+  "obj00:L": {
+   "part": "sword_stand"
+  },
+  "LANU_BookR": {
+   "part": "book_red",
+   "color": "#a83b3b"
+  },
+  "basha": {
+   "part": "carriage",
+   "color": "#6a4230"
+  },
+  "zbm_takara": {
+   "part": "inflate_row"
+  },
+  "bm_d_tip": {
+   "part": "stone_wall"
+  },
+  "t_torii": {
+   "part": "gate",
+   "color": "#c23b3b"
+  },
+  "t_gomi": {
+   "part": "trash_bin",
+   "color": "#6b7278"
+  },
+  "bm_kguk:B": {
+   "part": "tree_obj"
+  },
+  "bm_kguk:R": {
+   "part": "trash_bin",
+   "color": "#d8dde2"
+  },
+  "bm_kguk:F": {
+   "part": "flowers_pot_red",
+   "color": "#e85a7a"
+  },
+  "bm_kguk:L": {
+   "part": "flowers_box",
+   "color": "#b07ae8"
+  },
+  "bm_ubbn:R": {
+   "part": "bottle",
+   "color": "#3a7a2a"
+  },
+  "bm_ubbn:F": {
+   "part": "bottle",
+   "color": "#7a2ab0"
+  },
+  "LANU_Flowers:B": {
+   "part": "flowers_box",
+   "color": "#e85a9a"
+  },
+  "LANU_Flowers:F": {
+   "part": "flowers_box",
+   "color": "#9a8ae8"
+  },
+  "LANU_Flowers:R": {
+   "part": "flowers_pot",
+   "color": "#f0a0b8"
+  },
+  "LANU_Flowers:L": {
+   "part": "flowers_pot",
+   "color": "#7a3ae8"
+  },
+  "obje:B": {
+   "part": "inflate_row"
+  },
+  "obje:R": {
+   "part": "inflate_row"
+  },
+  "obje:F": {
+   "part": "inflate_row"
+  },
+  "obje:L": {
+   "part": "inflate_row"
+  },
+  "t_gate:B": {
+   "part": "portal_bowl",
+   "color": "#e84a4a",
+   "small_part": "person"
+  },
+  "t_gate:R": {
+   "part": "portal_bowl",
+   "color": "#4a7ae8",
+   "small_part": "person"
+  },
+  "t_gate:F": {
+   "part": "portal_bowl",
+   "color": "#4ae87a",
+   "small_part": "person"
+  },
+  "t_gate:L": {
+   "part": "portal_bowl",
+   "color": "#e8e8f0",
+   "small_part": "person"
+  },
+  "bm_hako:F": {
+   "part": "mimic_chest"
+  },
+  "bm_hako:L": {
+   "part": "mimic_chest"
+  },
+  "bm_t_hako2:B": {
+   "part": "gift_box",
+   "color": "#f0e2c8"
+  },
+  "bm_t_hako2:R": {
+   "part": "gift_box",
+   "color": "#f0e2c8"
+  },
+  "bm_t_hako2:F": {
+   "part": "gift_box",
+   "color": "#7aa8e8"
+  },
+  "bm_t_hako2:L": {
+   "part": "gift_box",
+   "color": "#7aa8e8"
+  },
+  "bm_n_hune:B": {
+   "part": "bollard"
+  },
+  "bm_n_hune:R": {
+   "part": "rope_coil"
+  },
+  "bm_n_hune:F": {
+   "part": "anchor"
+  },
+  "bm_n_hune:L": {
+   "part": "barrel"
+  },
+  "bm_x2_th:F": {
+   "part": "rope_railing"
+  },
+  "bm_x2_th:L": {
+   "part": "rope_railing"
+  },
+  "zbm_takara:B": {
+   "part": "inflate_row"
+  },
+  "zbm_takara:R": {
+   "part": "inflate_row"
+  },
+  "zbm_takara:F": {
+   "part": "inflate_row"
+  },
+  "zbm_takara:L": {
+   "part": "inflate_row"
+  },
+  "bm_d_tip:B": {
+   "part": "panel",
+   "color": "#4a4d52"
+  },
+  "bm_d_tip:R": {
+   "part": "panel",
+   "color": "#7ac2e8"
+  },
+  "bm_d_tip:F": {
+   "part": "panel",
+   "color": "#8a6a44"
+  },
+  "bm_d_tip:L": {
+   "part": "panel",
+   "color": "#d8d4c8"
+  },
+  "obj00:R": {
+   "part": "gold_pile"
+  },
+  "obj00:F": {
+   "part": "flag",
+   "color": "#c23b3b"
+  },
+  "Rg_LampFloor:B": {
+   "part": "brazier"
+  },
+  "Rg_LampFloor:R": {
+   "part": "brazier"
+  },
+  "Rg_LampFloor:F": {
+   "part": "torch"
+  },
+  "Rg_LampFloor:L": {
+   "part": "brazier_unlit"
+  },
+  "LANU_Crystal:B": {
+   "part": "crystal",
+   "color": "#e84a4a"
+  },
+  "LANU_Crystal:R": {
+   "part": "crystal",
+   "color": "#4ae8c8"
+  },
+  "LANU_Crystal:F": {
+   "part": "crystal",
+   "color": "#a84ae8"
+  },
+  "LANU_Crystal:L": {
+   "part": "crystal",
+   "color": "#4a7ae8"
+  },
+  "bm_door:B": {
+   "part": "door_panel",
+   "color": "#5a3a22"
+  },
+  "bm_door:R": {
+   "part": "door_panel",
+   "color": "#b08a5a"
+  },
+  "bm_door:F": {
+   "part": "door_bars"
+  },
+  "bm_door:L": {
+   "part": "door_panel",
+   "color": "#4a6ac2"
+  },
+  "bm_doorl:B": {
+   "part": "door_panel",
+   "color": "#5a3a22"
+  },
+  "bm_doorl:R": {
+   "part": "door_panel",
+   "color": "#b08a5a"
+  },
+  "bm_doorl:F": {
+   "part": "door_bars"
+  },
+  "bm_doorl:L": {
+   "part": "door_panel",
+   "color": "#4a6ac2"
+  },
+  "Rg_Board:B": {
+   "part": "signboard",
+   "color": "#c23b3b"
+  },
+  "Rg_Board:R": {
+   "part": "signboard",
+   "color": "#8a6a44"
+  },
+  "Rg_Board:F": {
+   "part": "signboard",
+   "color": "#8a6a44"
+  },
+  "Rg_Board:L": {
+   "part": "signboard",
+   "color": "#8a6a44"
+  },
+  "bm_smdh:B": {
+   "part": "machine",
+   "color": "#8a8d92"
+  },
+  "bm_smdh:R": {
+   "part": "chest",
+   "color": "#c23b3b"
+  },
+  "bm_smdh:F": {
+   "part": "gate",
+   "color": "#8a8d92"
+  },
+  "bm_smdh:L": {
+   "part": "stone_altar"
+  },
+  "A-lwen": {
+   "part": "inflate_row"
+  },
+  "Pudding": {
+   "part": "inflate_row"
+  },
+  "TO-FU": {
+   "part": "inflate_row"
+  },
+  "LANU_Rudon": {
+   "part": "inflate_row"
+  },
+  "zbm_soba": {
+   "part": "inflate_row"
+  },
+  "s_boru": {
+   "part": "inflate_row"
+  },
+  "Mato": {
+   "part": "inflate_row"
+  },
+  "arc_obj01": {
+   "part": "inflate_row"
+  },
+  "bm_ning": {
+   "part": "inflate_row"
+  },
+  "nev-hs01": {
+   "part": "inflate_row"
+  },
+  "gyoku": {
+   "part": "inflate_row"
+  },
+  "map01": {
+   "part": "inflate_row"
+  },
+  "shiro": {
+   "part": "inflate_row"
+  },
+  "machi": {
+   "part": "inflate_row"
+  },
+  "tall": {
+   "part": "inflate_row"
+  },
+  "flying": {
+   "part": "inflate_row"
+  },
+  "Air-bus": {
+   "part": "inflate_row"
+  },
+  "LANU_Submarine": {
+   "part": "inflate_row"
+  },
+  "LANU_Nekonabe": {
+   "part": "inflate_row"
+  },
+  "qoo": {
+   "part": "inflate_row"
+  },
+  "bm_moon": {
+   "part": "inflate_row"
+  },
+  "bm_sky": {
+   "part": "inflate_row"
+  },
+  "bm_sky_m": {
+   "part": "inflate_row"
+  },
+  "bm_taki": {
+   "part": "inflate_row"
+  },
+  "bm_mizu": {
+   "part": "inflate_row"
+  },
+  "bm_gake": {
+   "part": "inflate_row"
+  },
+  "bm_gake_m": {
+   "part": "inflate_row"
+  },
+  "KM_cr": {
+   "part": "inflate_row"
+  },
+  "phi_track01": {
+   "part": "inflate_row"
+  },
+  "phi_track02": {
+   "part": "inflate_row"
+  },
+  "nev-tr01": {
+   "part": "inflate_row"
+  },
+  "phi_tr00": {
+   "part": "inflate_row"
+  },
+  "phi_tr01": {
+   "part": "inflate_row"
+  },
+  "phi_tr02": {
+   "part": "inflate_row"
+  },
+  "phi_tr03": {
+   "part": "inflate_row"
+  },
+  "phi_tr04": {
+   "part": "inflate_row"
+  },
+  "phi_tr05": {
+   "part": "inflate_row"
+  },
+  "Arron2": {
+   "part": "inflate_row"
+  },
+  "Arron3": {
+   "part": "inflate_row"
+  },
+  "Sorguddy1": {
+   "part": "inflate_row"
+  },
+  "Yamaokuserori": {
+   "part": "inflate_row"
+  },
+  "bm_akanbo": {
+   "part": "inflate_row"
+  },
+  "bm_ohuro": {
+   "part": "inflate_row"
+  },
+  "LANU_Gaisha": {
+   "part": "inflate_row"
+  },
+  "zbm_moai": {
+   "part": "inflate_row"
+  },
+  "mw_hitugi": {
+   "part": "inflate_row"
+  },
+  "rg_hansen": {
+   "part": "inflate_row"
+  },
+  "wpf_m07": {
+   "part": "inflate_row"
+  },
+  "LANU_Dhow": {
+   "part": "inflate_row"
+  },
+  "t_Pirates": {
+   "part": "inflate_row"
+  },
+  "LANU_BashaC": {
+   "part": "carriage"
+  },
+  "LANU_BashaG": {
+   "part": "carriage",
+   "color": "#3a7a4a"
+  },
+  "LANU_BashaK": {
+   "part": "carriage",
+   "color": "#2a2a30"
+  },
+  "LANU_BashaW": {
+   "part": "carriage",
+   "color": "#3a5aa8"
+  },
+  "LANU_BookB": {
+   "part": "book_red",
+   "color": "#3a5aa8"
+  },
+  "LANU_BookC": {
+   "part": "book_red",
+   "color": "#7a5230"
+  },
+  "LANU_BookG": {
+   "part": "book_red",
+   "color": "#3a7a4a"
+  },
+  "LANU_BookK": {
+   "part": "book_red",
+   "color": "#4a8a5a"
+  },
+  "LANU_BookW": {
+   "part": "book_red",
+   "color": "#e8e4da"
+  },
+  "b_hon": {
+   "part": "book_red",
+   "color": "#3a5aa8"
+  },
+  "r_hon": {
+   "part": "book_red",
+   "color": "#a83b3b"
+  },
+  "LANU_Evenstar": {
+   "part": "crystal",
+   "color": "#7ac2e8"
+  },
+  "Hachiue01": {
+   "part": "flowers_pot",
+   "color": "#e85a7a"
+  },
+  "elb_m02": {
+   "part": "flowers",
+   "color": "#e84a5a"
+  },
+  "elb_m03": {
+   "part": "flowers",
+   "color": "#4a7ae8"
+  },
+  "bm_treant": {
+   "part": "tree_obj"
+  },
+  "bm_ki": {
+   "part": "tree_obj"
+  },
+  "LANU_Yggdrasi": {
+   "part": "tree_obj"
+  },
+  "Rg_Cannon": {
+   "part": "machine",
+   "color": "#3a5aa8"
+  },
+  "Rg_Houdai": {
+   "part": "machine",
+   "color": "#4a4d52"
+  },
+  "Rg_Houdai2": {
+   "part": "machine",
+   "color": "#6a6d72"
+  },
+  "bm_kikai": {
+   "part": "machine",
+   "color": "#8a8d92"
+  },
+  "bm_konro": {
+   "part": "stove"
+  },
+  "nimotsu": {
+   "part": "crate_goods"
+  },
+  "obj02": {
+   "part": "bottle",
+   "color": "#3a7a2a"
+  },
+  "bm_saku_m": {
+   "part": "fence_obj"
+  },
+  "bm_suisya": {
+   "part": "machine",
+   "color": "#7a5a38"
+  },
+  "west_obj01": {
+   "part": "flag"
+  },
+  "west_obj04": {
+   "part": "flag"
+  },
+  "west_obj01:B": {
+   "part": "flag",
+   "color": "#c23b3b"
+  },
+  "west_obj01:R": {
+   "part": "flag",
+   "color": "#3a5aa8"
+  },
+  "west_obj01:F": {
+   "part": "flag",
+   "color": "#3a7a4a"
+  },
+  "west_obj01:L": {
+   "part": "flag",
+   "color": "#7a3aa8"
+  },
+  "west_obj04:B": {
+   "part": "flag",
+   "color": "#c23b3b"
+  },
+  "west_obj04:R": {
+   "part": "flag",
+   "color": "#3a5aa8"
+  },
+  "west_obj04:F": {
+   "part": "flag",
+   "color": "#3a7a4a"
+  },
+  "west_obj04:L": {
+   "part": "flag",
+   "color": "#7a3aa8"
+  },
+  "Arron1:B": {
+   "part": "arrow"
+  },
+  "Arron1:R": {
+   "part": "arrow"
+  },
+  "Arron1:F": {
+   "part": "arrow_down"
+  },
+  "Arron1:L": {
+   "part": "arrow"
+  },
+  "bm_y_yuka:B": {
+   "part": "panel",
+   "color": "#8a8d92"
+  },
+  "bm_y_yuka:R": {
+   "part": "panel",
+   "color": "#8a8d92"
+  },
+  "bm_y_yuka:F": {
+   "part": "panel",
+   "color": "#8a8d92"
+  },
+  "bm_y_yuka:L": {
+   "part": "panel",
+   "color": "#8a8d92"
+  },
+  "LANU_Dango:B": {
+   "part": "pot"
+  },
+  "LANU_Dango:R": {
+   "part": "brazier"
+  },
+  "LANU_Dango:F": {
+   "part": "pot"
+  },
+  "LANU_Dango:L": {
+   "part": "pot"
+  },
+  "LANU_Forest:B": {
+   "part": "inflate_row"
+  },
+  "LANU_Forest:R": {
+   "part": "inflate_row"
+  },
+  "LANU_Forest:F": {
+   "part": "inflate_row"
+  },
+  "LANU_Forest:L": {
+   "part": "inflate_row"
+  },
+  "LANU_Mahogany:B": {
+   "part": "clock"
+  },
+  "LANU_Mahogany:R": {
+   "part": "cabinet"
+  },
+  "LANU_Mahogany:F": {
+   "part": "lantern"
+  },
+  "LANU_Mahogany:L": {
+   "part": "cabinet"
+  },
+  "arc_obj06:B": {
+   "part": "shield_sword"
+  },
+  "arc_obj06:R": {
+   "part": "armor_stand"
+  },
+  "arc_obj06:F": {
+   "part": "sword_stand"
+  },
+  "arc_obj06:L": {
+   "part": "globe"
+  },
+  "bm_ajfe:B": {
+   "part": "gold_pile"
+  },
+  "bm_ajfe:R": {
+   "part": "crystal",
+   "color": "#3a5aa8"
+  },
+  "bm_ajfe:F": {
+   "part": "crystal",
+   "color": "#3ae87a"
+  },
+  "bm_ajfe:L": {
+   "part": "gold_pile"
+  },
+  "bm_esag:B": {
+   "part": "panel"
+  },
+  "bm_esag:R": {
+   "part": "sword_stand"
+  },
+  "bm_esag:F": {
+   "part": "crystal",
+   "color": "#3a5aa8"
+  },
+  "bm_esag:L": {
+   "part": "gold_pile"
+  },
+  "bm_esag2:B": {
+   "part": "panel"
+  },
+  "bm_esag2:R": {
+   "part": "sword_stand"
+  },
+  "bm_esag2:F": {
+   "part": "crystal",
+   "color": "#3a5aa8"
+  },
+  "bm_esag2:L": {
+   "part": "gold_pile"
+  },
+  "bm_hasi1:B": {
+   "part": "panel"
+  },
+  "bm_hasi1:R": {
+   "part": "panel"
+  },
+  "bm_hasi1:F": {
+   "part": "panel"
+  },
+  "bm_hasi1:L": {
+   "part": "panel"
+  },
+  "bm_hasi2:B": {
+   "part": "panel"
+  },
+  "bm_hasi2:R": {
+   "part": "panel"
+  },
+  "bm_hasi2:F": {
+   "part": "panel"
+  },
+  "bm_hasi2:L": {
+   "part": "panel"
+  },
+  "bm_kkzt:B": {
+   "part": "rockpile"
+  },
+  "bm_kkzt:R": {
+   "part": "rockpile"
+  },
+  "bm_kkzt:F": {
+   "part": "rockpile"
+  },
+  "bm_kkzt:L": {
+   "part": "tower"
+  },
+  "bm_nobori:B": {
+   "part": "notice_board"
+  },
+  "bm_nobori:R": {
+   "part": "banner"
+  },
+  "bm_nobori:F": {
+   "part": "banner"
+  },
+  "bm_nobori:L": {
+   "part": "banner"
+  },
+  "bm_s_butu:B": {
+   "part": "flowers_pot"
+  },
+  "bm_s_butu:R": {
+   "part": "flowers_pot"
+  },
+  "bm_s_butu:F": {
+   "part": "flowers_pot"
+  },
+  "bm_s_butu:L": {
+   "part": "flowers_pot"
+  },
+  "bm_sao:B": {
+   "part": "staff"
+  },
+  "bm_sao:R": {
+   "part": "staff"
+  },
+  "bm_sao:F": {
+   "part": "staff"
+  },
+  "bm_sao:L": {
+   "part": "staff"
+  },
+  "bm_sao_a:B": {
+   "part": "staff"
+  },
+  "bm_sao_a:R": {
+   "part": "staff"
+  },
+  "bm_sao_a:F": {
+   "part": "staff"
+  },
+  "bm_sao_a:L": {
+   "part": "staff"
+  },
+  "bm_tika:B": {
+   "part": "inflate_row"
+  },
+  "bm_tika:R": {
+   "part": "inflate_row"
+  },
+  "bm_tika:F": {
+   "part": "inflate_row"
+  },
+  "bm_tika:L": {
+   "part": "inflate_row"
+  },
+  "kb_set06:B": {
+   "part": "sign_weapon"
+  },
+  "kb_set06:R": {
+   "part": "sign_potion"
+  },
+  "kb_set06:F": {
+   "part": "sign_shield"
+  },
+  "kb_set06:L": {
+   "part": "sign_inn"
+  },
+  "obj_r01:B": {
+   "part": "pot"
+  },
+  "obj_r01:R": {
+   "part": "brazier"
+  },
+  "obj_r01:F": {
+   "part": "bench"
+  },
+  "obj_r01:L": {
+   "part": "fountain"
+  },
+  "obj_wp01:B": {
+   "part": "sword_stand"
+  },
+  "obj_wp01:R": {
+   "part": "sword_stand"
+  },
+  "obj_wp01:F": {
+   "part": "sword_stand"
+  },
+  "obj_wp01:L": {
+   "part": "staff"
+  },
+  "obj_wp02:B": {
+   "part": "sword_stand"
+  },
+  "obj_wp02:R": {
+   "part": "sword_stand"
+  },
+  "obj_wp02:F": {
+   "part": "sword_stand"
+  },
+  "obj_wp02:L": {
+   "part": "sword_stand"
+  },
+  "zbm_komono2:B": {
+   "part": "table_long"
+  },
+  "zbm_komono2:R": {
+   "part": "shield_sword"
+  },
+  "zbm_komono2:F": {
+   "part": "sword_stand"
+  },
+  "zbm_komono2:L": {
+   "part": "sword_stand"
+  },
+  "zbm_komono3:B": {
+   "part": "framed_map"
+  },
+  "zbm_komono3:R": {
+   "part": "bed",
+   "color": "#e8a8c8"
+  },
+  "zbm_komono3:F": {
+   "part": "table_long",
+   "color": "#e8a8c8"
+  },
+  "zbm_komono3:L": {
+   "part": "chair",
+   "color": "#e8a8c8"
+  },
+  "zbm_natu:B": {
+   "part": "banner"
+  },
+  "zbm_natu:R": {
+   "part": "tower"
+  },
+  "zbm_natu:F": {
+   "part": "pumpkin"
+  },
+  "zbm_natu:L": {
+   "part": "rockpile"
+  },
+  "zbm_okimono:B": {
+   "part": "inflate_row"
+  },
+  "zbm_okimono:R": {
+   "part": "inflate_row"
+  },
+  "zbm_okimono:F": {
+   "part": "inflate_row"
+  },
+  "zbm_okimono:L": {
+   "part": "inflate_row"
+  },
+  "zbm_ryoutei:B": {
+   "part": "counter"
+  },
+  "zbm_ryoutei:R": {
+   "part": "banner"
+  },
+  "zbm_ryoutei:F": {
+   "part": "signboard"
+  },
+  "zbm_ryoutei:L": {
+   "part": "framed_map"
+  },
+  "zbm_ryoutei2:B": {
+   "part": "signboard"
+  },
+  "zbm_ryoutei2:R": {
+   "part": "inflate_row"
+  },
+  "zbm_ryoutei2:F": {
+   "part": "inflate_row"
+  },
+  "zbm_ryoutei2:L": {
+   "part": "chair"
+  },
+  "zbm_ssh2:B": {
+   "part": "inflate_row"
+  },
+  "zbm_ssh2:R": {
+   "part": "inflate_row"
+  },
+  "zbm_ssh2:F": {
+   "part": "inflate_row"
+  },
+  "zbm_ssh2:L": {
+   "part": "inflate_row"
+  },
+  "zbm_sshi:B": {
+   "part": "inflate_row"
+  },
+  "zbm_sshi:R": {
+   "part": "inflate_row"
+  },
+  "zbm_sshi:F": {
+   "part": "inflate_row"
+  },
+  "zbm_sshi:L": {
+   "part": "inflate_row"
+  },
+  "zbm_xmas:B": {
+   "part": "tree_obj"
+  },
+  "zbm_xmas:R": {
+   "part": "inflate_row"
+  },
+  "zbm_xmas:F": {
+   "part": "inflate_row"
+  },
+  "zbm_xmas:L": {
+   "part": "inflate_row"
+  },
+  "KM_ld1:B": {
+   "part": "rope_railing"
+  },
+  "KM_ld1:R": {
+   "part": "rope_railing"
+  },
+  "KM_ld1:F": {
+   "part": "rope_railing"
+  },
+  "KM_ld1:L": {
+   "part": "rope_railing"
+  },
+  "KM_ld2:B": {
+   "part": "rope_railing"
+  },
+  "KM_ld2:R": {
+   "part": "fence_obj"
+  },
+  "KM_ld2:F": {
+   "part": "rope_railing"
+  },
+  "KM_ld2:L": {
+   "part": "fence_obj"
+  },
+  "KM_rp:B": {
+   "part": "rope_coil"
+  },
+  "KM_rp:R": {
+   "part": "rope_coil"
+  },
+  "KM_rp:F": {
+   "part": "rope_coil"
+  },
+  "KM_rp:L": {
+   "part": "rope_coil"
+  },
+  "t_Mtree1": {
+   "part": "inflate_row"
+  },
+  "t_Mtree2": {
+   "part": "inflate_row"
+  },
+  "t_Mtree3": {
+   "part": "inflate_row"
+  },
+  "t_Mtree4": {
+   "part": "inflate_row"
+  },
+  "t_Mtree5": {
+   "part": "inflate_row"
+  },
+  "t_Mtree6": {
+   "part": "inflate_row"
+  },
+  "t_Mtree7": {
+   "part": "inflate_row"
+  },
+  "t_Mtree8": {
+   "part": "inflate_row"
+  },
+  "t_Mtree9": {
+   "part": "inflate_row"
+  },
+  "t_goddess": {
+   "part": "goddess_statue"
+  },
+  "t_goddessb": {
+   "part": "goddess_statue"
+  },
+  "t_koma": {
+   "part": "inflate_row"
+  },
+  "t_komaa": {
+   "part": "inflate_row"
+  },
+  "t_komaun": {
+   "part": "inflate_row"
+  },
+  "t_dwo": {
+   "part": "inflate_row"
+  },
+  "t_rockuc": {
+   "part": "crystal",
+   "color": "#e8e8f0"
+  },
+  "t_castle:B": {
+   "part": "tower"
+  },
+  "t_castle:R": {
+   "part": "magic_circle"
+  },
+  "t_castle:F": {
+   "part": "stone_wall"
+  },
+  "t_castle:L": {
+   "part": "tower"
+  },
+  "t_eobject:B": {
+   "part": "flag",
+   "color": "#3a5aa8"
+  },
+  "t_eobject:R": {
+   "part": "barrel"
+  },
+  "t_eobject:F": {
+   "part": "table_long"
+  },
+  "t_eobject:L": {
+   "part": "table_long"
+  },
+  "t_mimic:B": {
+   "part": "chest"
+  },
+  "t_mimic:R": {
+   "part": "mimic_chest"
+  },
+  "t_mimic:F": {
+   "part": "mimic_chest"
+  },
+  "t_mimic:L": {
+   "part": "chest"
+  },
+  "t_slot": {
+   "part": "machine",
+   "color": "#8a8d92"
+  },
+  "t_slotG": {
+   "part": "machine",
+   "color": "#c8a83a"
+  },
+  "t_slotS": {
+   "part": "machine",
+   "color": "#b8bcc2"
+  },
+  "t_slotST": {
+   "part": "machine",
+   "color": "#6a6d72"
+  },
+  "t_slotX": {
+   "part": "machine",
+   "color": "#3a3d42"
+  },
+  "t_slotc": {
+   "part": "machine",
+   "color": "#a83b3b"
+  },
+  "t_slotcx": {
+   "part": "machine",
+   "color": "#a83b3b"
+  },
+  "t_town1:B": {
+   "part": "tower"
+  },
+  "t_town1:R": {
+   "part": "tower"
+  },
+  "t_town1:F": {
+   "part": "tree_obj"
+  },
+  "t_town1:L": {
+   "part": "carriage"
+  },
+  "bm_ubbn:B": {
+   "part": "lantern"
+  },
+  "bm_ubbn:L": {
+   "part": "inflate_row"
+  },
+  "bm_tori": {
+   "part": "inflate_row"
+  },
+  "bm_kame": {
+   "part": "inflate_row"
+  },
+  "fish": {
+   "part": "inflate_row"
+  },
+  "bm_sakana": {
+   "part": "inflate_row"
+  },
+  "elb_ob03": {
+   "part": "inflate_row"
+  },
+  "bm_sekihi": {
+   "part": "inflate_row"
+  },
+  "LANU_Forest": {
+   "part": "inflate_row"
+  },
+  "bm_tika": {
+   "part": "inflate_row"
+  },
+  "zbm_okimono": {
+   "part": "inflate_row"
+  },
+  "t_koma:B": {
+   "part": "inflate_row"
+  },
+  "t_koma:R": {
+   "part": "inflate_row"
+  },
+  "t_koma:F": {
+   "part": "inflate_row"
+  },
+  "t_koma:L": {
+   "part": "inflate_row"
+  },
+  "t_komaa:B": {
+   "part": "inflate_row"
+  },
+  "t_komaa:R": {
+   "part": "inflate_row"
+  },
+  "t_komaa:F": {
+   "part": "inflate_row"
+  },
+  "t_komaa:L": {
+   "part": "inflate_row"
+  },
+  "t_komaun:B": {
+   "part": "inflate_row"
+  },
+  "t_komaun:R": {
+   "part": "inflate_row"
+  },
+  "t_komaun:F": {
+   "part": "inflate_row"
+  },
+  "t_komaun:L": {
+   "part": "inflate_row"
+  },
+  "t_dwo:B": {
+   "part": "inflate_row"
+  },
+  "t_dwo:R": {
+   "part": "inflate_row"
+  },
+  "t_dwo:F": {
+   "part": "inflate_row"
+  },
+  "t_dwo:L": {
+   "part": "inflate_row"
   }
  },
  "patterns": [
   {
    "match": "*dummy*",
    "part": "statue"
-  },
-  {
-   "match": "*sink*",
-   "part": "counter"
   },
   {
    "match": "*board*",
@@ -489,14 +1735,6 @@
   {
    "match": "*sign*",
    "part": "signboard"
-  },
-  {
-   "match": "*well*",
-   "part": "well"
-  },
-  {
-   "match": "*ido*",
-   "part": "well"
   },
   {
    "match": "*fountain*",
@@ -538,6 +1776,56 @@
   {
    "match": "mc_staff_*",
    "part": "person"
+  },
+  {
+   "match": "*gomibako*",
+   "part": "trash_bin",
+   "color": "#6b7278"
+  },
+  {
+   "match": "*gomi*",
+   "part": "trash_bin",
+   "color": "#6b7278"
+  },
+  {
+   "match": "*trash*",
+   "part": "trash_bin",
+   "color": "#6b7278"
+  },
+  {
+   "match": "*dustbox*",
+   "part": "trash_bin",
+   "color": "#6b7278"
+  },
+  {
+   "match": "*dust_box*",
+   "part": "trash_bin",
+   "color": "#6b7278"
+  },
+  {
+   "match": "*flowerbed*",
+   "part": "flowers_box",
+   "color": "#e84a5a"
+  },
+  {
+   "match": "*hanadan*",
+   "part": "flowers_box",
+   "color": "#e84a5a"
+  },
+  {
+   "match": "*kadan*",
+   "part": "flowers_box",
+   "color": "#e84a5a"
+  },
+  {
+   "match": "*planter*",
+   "part": "flowers_box",
+   "color": "#e84a5a"
+  },
+  {
+   "match": "*rosebed*",
+   "part": "flowers_box",
+   "color": "#e84a5a"
   },
   {
    "match": "t_*",
@@ -606,6 +1894,14 @@
   {
    "match": "*hako*",
    "part": "chest"
+  },
+  {
+   "match": "mc_actor_*",
+   "part": "person"
+  },
+  {
+   "match": "mc_act_*",
+   "part": "person"
   }
  ]
 }

@@ -59,6 +59,8 @@ var polyphony_count:float = 1.0
 
 ## 現在のADSRボリューム
 var current_volume_db:float = 0.0
+## PHIA: envelope lead for slow-attack instruments (see note_play)
+var envelope_lead_second:float = 0.0
 ## 自動リリースモード？
 var auto_release_mode:bool = false
 
@@ -134,6 +136,16 @@ func note_play( from_position:float = 0.0, start_delay:float = 0.0 ) -> void:
 	else:
 		self.linked.bus = self.bus
 
+	# PHIA: slow-attack instruments start at -144dB, so even
+	# without a volume gate a main-thread stall spanning the
+	# onset would leave the voice silent until the next tick.
+	# Run the attack/decay envelope a little ahead (half the
+	# attack, at most 50ms) and carry that volume from
+	# dispatch; the head silence keeps it inaudible until the
+	# musical onset, and the curve is continuous from there.
+	self.envelope_lead_second = 0.0
+	if self.ads_state.size( ) > 1 and self.ads_state[0].volume_db < -20.0:
+		self.envelope_lead_second = minf( self.ads_state[1].time * 0.5, 0.05 )
 	self.current_volume_db = self.ads_state[0].volume_db
 	self._update_volume( )
 
@@ -186,18 +198,31 @@ func _update_adsr( delta:float ) -> void:
 	if self.releasing:
 		use_state = self.release_state
 
+	# PHIA: a scheduled note starts inside the sample's head
+	# silence with a negative timer.  Evaluate the envelope at
+	# time 0 there, never extrapolate it backwards: the old
+	# extrapolation (plus an explicit -80dB gate while
+	# timer < 0) muted the voice until a main-thread tick
+	# opened it, so a heavy 3D frame spanning the onset ate
+	# the attack and the note sounded cut / late (2026-12-23
+	# live report).  The head silence itself is silent, so the
+	# voice can carry its onset volume from dispatch and the
+	# audio thread sounds it on time even while the main
+	# thread is stalled fast-moving.
+	var env_timer:float = maxf( self.timer, 0.0 ) \
+			+ ( 0.0 if self.releasing else self.envelope_lead_second )
 	var all_states:int = use_state.size( )
 	var last_state:int = all_states - 1
-	if use_state[last_state].time <= self.timer:
+	if use_state[last_state].time <= env_timer:
 		self.current_volume_db = use_state[last_state].volume_db
 		if self.releasing: self.note_stop( )
-		if self.auto_release_mode: self.request_release = true
+		if self.auto_release_mode and self.timer >= 0.0: self.request_release = true
 	else:
 		for state_number in range( 1, all_states ):
 			var state:Bank.VolumeState = use_state[state_number]
-			if self.timer < state.time:
+			if env_timer < state.time:
 				var pre_state:Bank.VolumeState = use_state[state_number-1]
-				var t:float = 1.0 - ( state.time - self.timer ) / ( state.time - pre_state.time )
+				var t:float = 1.0 - ( state.time - env_timer ) / ( state.time - pre_state.time )
 				if not self.releasing and all_states > 2 and ( state_number == 1 or state_number == 2 ):
 					self.current_volume_db = linear_to_db( lerpf( db_to_linear( pre_state.volume_db ), db_to_linear( state.volume_db ), t ) )
 				else:
@@ -226,12 +251,10 @@ func _update_adsr( delta:float ) -> void:
 
 ## 音量を更新
 func _update_volume( ) -> void:
-	if self.timer < 0.0:
-		# Still inside the scheduled head silence.
-		self.volume_db = -80.0
-		if self.linked != null:
-			self.linked.volume_db = -80.0
-		return
+	# PHIA: no volume gate while timer < 0 (scheduled head
+	# silence).  The samples there are silent; gating the
+	# volume on a main-thread tick muted attacks whenever a
+	# heavy frame spanned the onset.
 	var v:float = self.current_volume_db + linear_to_db( float( self.velocity ) / 127.0 )# + self.instrument.volume_db
 
 	if self.is_check_using_linked:

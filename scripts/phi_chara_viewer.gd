@@ -250,7 +250,7 @@ func _build() -> void:
 			for pair_v in _frame_pairs:
 				var pair: Array = pair_v
 				for i in pair.size():
-					var mi: MeshInstance3D = pair[i]
+					var mi: Node3D = pair[i]
 					if mi != null and is_instance_valid(mi):
 						mi.visible = i == _frame)
 	add_child(timer)

@@ -2,20 +2,38 @@ import zipfile, os, shutil, re
 from pathlib import Path
 base=Path.home()/'workspace'
 dist=base/'phi3d-client/dist'
-readme=(base/'phi3d-client/README.md').read_bytes()
+# Public README for the zip; the dev log stays in README.md.
+readme=(base/'phi3d-client/README_public.md').read_bytes()
 # Pre-recorded BGM: substitute Ogg for every bundled .mid and
 # drop the MIDI files themselves (no realtime MIDI in PHIA).
 bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.1\.\d+','v0.1.74',text)
+    text=re.sub(r'v0\.1\.\d+','v0.1.115',text)
+    text=text.replace('俯角40度','俯角45度')
     text=text.replace('左上にオートマッピング、右上にCommand Pallet','右上にオートマッピング、その下にCommand Pallet')
     if 'Operation not permitted' not in text:
         text=text.replace('xattr -cr PHIA.app','xattr -cr PHIA.app\n（全ファイル Operation not permitted になる場合は、展開先がダウンロード／デスクトップ等の保護フォルダや読み取り専用ボリュームの可能性があります。PHIAフォルダごとホームフォルダ直下など書き込みできる場所へ移してから実行するか、システム設定の「プライバシーとセキュリティ」から開いてください）')
     if enc=='cp932':
         return text.replace('\r\n','\n').replace('\n','\r\n').encode('cp932')
     return text.encode('utf-8')
+
+# Guard: Godot macOS export can rarely produce a truncated fat binary
+# (arm64 slice cut off) which macOS refuses to open. Abort packaging then.
+import struct as _struct
+_mac_bin=dist/'PHIA.app/Contents/MacOS/PHIA'
+if _mac_bin.exists():
+    _data=_mac_bin.read_bytes()
+    _magic,_n=_struct.unpack('>II',_data[:8])
+    assert _magic==0xcafebabe, 'mac binary is not fat'
+    _off=8
+    for _i in range(_n):
+        _cpu,_sub,_offset,_size,_align=_struct.unpack('>IIIII',_data[_off:_off+20]); _off+=20
+        if _offset+_size>len(_data):
+            raise SystemExit(f'TRUNCATED mac fat binary: slice {_cpu:#x} end {_offset+_size} > file {len(_data)}; re-export macOS')
+    print('mac fat check OK', len(_data))
+
 jobs={
  'PHIA-Windows.zip': ('cp932', {'PHIA.exe': dist/'PHIA.exe','PHIA.pck': dist/'PHIA.pck'}),
  'PHIA-Linux.zip': ('utf-8', {'PHIA': dist/'PHIA'}),

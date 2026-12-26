@@ -723,6 +723,8 @@ func _tick( delta:float ) -> void:
 			self._process_track( )
 
 	for asp in self.audio_stream_players:
+		if not asp.playing and not ( asp.linked != null and asp.linked.playing ):
+			continue
 		# PHIA: エンベロープ／リリースも音楽時間と同じ壁時計で
 		# 進める。フレーム delta とずれると発音・消音がずれる。
 		asp._update_adsr( wall_delta )
@@ -890,7 +892,15 @@ func _execute_pending_events( ) -> int:
 	while i < self._pending_events.size( ):
 		var item:Dictionary = self._pending_events[i]
 		var tick:float = float( item["tick"] )
-		if self._seconds_until_tick( tick ) > float( item["lead"] ):
+		var until:float = self._seconds_until_tick( tick )
+		if until > float( item["lead"] ):
+			# PHIA: pending events are in tick order and no
+			# lead exceeds the schedule-ahead window, so once
+			# an event is beyond that window every later one
+			# is too.  Scanning the whole queue at 120Hz was
+			# main-thread load competing with fast movement.
+			if until > self.schedule_ahead_second:
+				break
 			i += 1
 			continue
 		# PHIA: a note-off has the full schedule-ahead lead while
@@ -907,7 +917,9 @@ func _execute_pending_events( ) -> int:
 		var blocked:bool = false
 		if ev0.type == SMF.MIDIEventType.note_off or ev0.type == SMF.MIDIEventType.control_change or ev0.type == SMF.MIDIEventType.system_event:
 			for other in self._pending_events:
-				if other == item or float( other["tick"] ) >= tick:
+				if float( other["tick"] ) >= tick:
+					break
+				if other == item:
 					continue
 				var oev:SMF.MIDIEvent = other["event"]
 				if oev.type != SMF.MIDIEventType.note_on:
