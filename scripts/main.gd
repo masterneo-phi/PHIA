@@ -698,7 +698,10 @@ var _hd2d_enabled := true
 # low-spec pass).  Auto adjusts the 3D render scale from
 # the frame-time EMA; the rest follows the preset table.
 var _quality := "auto"
-var _auto_scale := 1.0
+var _auto_scale := 0.85
+var _last_activity_msec := 0
+var _mapset_style_cache: Dictionary = {}
+var _surf_arrays_cache: Dictionary = {}
 var _frame_ema := 0.0
 var _quality_adjust_msec := 0
 var _connecting := false
@@ -1104,8 +1107,20 @@ func _process(delta: float) -> void:
 	# 15fps on the idle title; background tabs poll only.
 	var quality_fps: int = int({"high": 120, "auto": 120,
 		"mid": 60, "low": 30}.get(_quality, 120))
-	var want_fps := quality_fps if (_menu_popup_open or _online \
-			or _connecting or not _held_moves.is_empty()) else 15
+	# Idle cap (speed pass #3): standing still online drops
+	# to 30fps; movement, camera motion, menus and pending
+	# boards count as activity and restore the preset rate.
+	if _menu_popup_open or _connecting \
+			or not _held_moves.is_empty() \
+			or not _pending_map.is_empty() \
+			or absf(_yaw - _yaw_target) > 0.05 \
+			or absf(_dist - _dist_target) > 0.05:
+		_last_activity_msec = Time.get_ticks_msec()
+	var idle := _online and Time.get_ticks_msec() \
+		- _last_activity_msec > 2000
+	var want_fps := mini(quality_fps, 30) if idle else \
+		(quality_fps if (_menu_popup_open or _online \
+			or _connecting or not _held_moves.is_empty()) else 15)
 	if Engine.max_fps != want_fps:
 		Engine.max_fps = want_fps
 	_refresh_mouse_cursor()
@@ -1393,8 +1408,8 @@ func _build_environment(style: String = "") -> void:
 	# brightness identical to ON.
 	sun.shadow_enabled = true
 	_sun = sun
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 60.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 40.0
 	add_child(sun)
 	_apply_shadow()
 	# Soft fill aimed at the faces the camera sees.  Yaw +38
@@ -2325,10 +2340,21 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 		var cy := int(entry.get("y", -1))
 		if cx >= 0 and cy >= 0 and cx < _map_w and cy < _map_h:
 			_circle_items[cy * _map_w + cx] = items[0]
+	_part_grid.resize(cells.size())
+	_chip_opts_grid.resize(cells.size())
+	_chip_id_grid.resize(cells.size())
+	_cell_palette_grid.resize(cells.size())
+	_cell_profile_grid.resize(cells.size())
+	_cell_space_part_grid.resize(cells.size())
+	_cell_sheet_grid.resize(cells.size())
+	_stairs_dir_grid.resize(cells.size())
+	_ground_h.resize(cells.size())
+	var base_sheet := String(sample.get("chip_sheet", "")).to_lower()
+	var space_part_cache := {}
 	for i in cells.size():
 		var cell_table := table
 		var cell_palette: Dictionary = _palette
-		var cell_sheet := String(sample.get("chip_sheet", "")).to_lower()
+		var cell_sheet := base_sheet
 		if i < cell_mapsets.size() and String(cell_mapsets[i]) != "":
 			cell_table = tables.get(String(cell_mapsets[i]), table)
 		if i < cell_palettes.size() and cell_palettes[i] is Dictionary \
@@ -2342,142 +2368,152 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 		var part_cached := String(_part_cache.get(part_key, ""))
 		if part_cached != "":
 			part = part_cached
-		# A mapset whose water chip is painted as lava (hot red /
-		# orange representative colour) is lava in 3D too.  Plain
-		# and deep water share the same sampled palette here, so
-		# the two stay indistinguishable from each other.
-		if part in ["bars", "fence"]:
-			# Some sheets paint the bars chip as sky (e.g.
-			# Stairs_Heaven idx9 is bright blue cloud): the
-			# impassable cell is open sky beside the platform,
-			# not iron bars (2026-12-23 live report).  Judge by
-			# the visual chip colour in this cell's own sheet.
-			var bentry: Dictionary = cell_palette.get("10", {})
-			var bbase: Array = bentry.get("base", [])
-			# Tightened 2026-12-23: pale-blue fence/glass chips
-			# on ordinary sheets were all turning into sky.
-			# Sky chips are saturated blue, fill the whole cell,
-			# and belong to sky-named sheets.
-			var sky_sheet := "sky" in cell_sheet or "heaven" in cell_sheet \
-				or "universe" in cell_sheet or "astral" in cell_sheet
-			if sky_sheet and bbase.size() >= 3 and float(bbase[2]) > 0.62 \
-					and float(bbase[2]) - float(bbase[0]) > 0.25 \
-					and float(bbase[1]) > float(bbase[0]) \
-					and float(bentry.get("cover", 0.0)) > 0.80:
-				part = "sky_void"
-		# Per-chip replacement: this sheet's own chip may be a
-		# different thing from the base terrain (bed, shelves,
-		# hedge, sky...).  Viewed table first, then feature
-		# detectors for sheets not in the table.  Indistinguishable
-		# terrains (secret/deep/barrier/storehouse) never enter
-		# here: their categories are not in the table.
-		var cid := int(cells[i])
-		if cid == 0 and part in ["grass", "flower_grass", "cobble", "floor_stone"]:
-			# Chip 0 is ordinary (space) ground, never grass:
-			# a cell whose visual terrain is ordinary ground
-			# over a functional barrier (intelligent beings
-			# may enter, grass does not grow there) arrives
-			# as space and must stay light-brown ordinary
-			# ground, with no grass colour or tufts
-			# (2026-12-23 live report).  Grass is chip 17.
-			var sentry: Dictionary = cell_palette.get("0", {})
-			var sbase: Array = sentry.get("base", [])
-			# 2syoku is default in black and white: its chip 0
-			# is white because the sheet has no colour, not
-			# because the ground is snow -- it is ordinary dirt
-			# ground (2026-12-23 live report).
-			var mono_sheet := bool((cell_palette.get("_sheet", {}) as Dictionary).get("mono", false))
-			if not mono_sheet and sbase.size() >= 3 and float(sbase[0]) > 0.78 \
-					and float(sbase[1]) > 0.78 and float(sbase[2]) > 0.78:
-				part = "snow"
-			elif sbase.size() >= 3 and ((float(sbase[0]) > 0.62 \
-					and float(sbase[1]) > 0.52 and float(sbase[2]) < 0.42) \
-					or _is_pale_sand(Color(float(sbase[0]),
-						float(sbase[1]), float(sbase[2])))):
-				# Base chip 0 (214,211,158) is almost sand in
-				# the BMP, not green ground (2026-12-23 report).
-				part = "sand"
-			else:
-				part = "dirt"
-		if cid in [2, 3] and part in ["rock_wall", "cliff"]:
-			# Visual terrain wins over the style table: a
-			# dungeon-classified sheet (Castle) whose wall
-			# chips are built stone walls must not become
-			# rock wall / cliff just because the mapset is
-			# RealDungeon (2026-12-23 live report: walls
-			# were wrong too, review everything).  Only a
-			# wall chip actually designed as masonry /
-			# plank / panel becomes a wall; foliage or
-			# plain rock chips stay cliff.
-			var wdesigns: Array = (cell_palette.get("_sheet", {}) as Dictionary).get("designs", [])
-			var widx := 7 if cid == 2 else 8
-			if widx < wdesigns.size() and String(wdesigns[widx]) in \
-					["brick", "block", "tile", "plank", "panel",
-					"shelf", "stripes", "foliage"]:
-				part = "wall" if cid == 2 else "metal_wall"
-		# 2syoku is default in black and white, so it takes
-		# default's part shapes wholesale and only the colours
-		# are monochromed (2026-12-23 user instruction).
-		# Darkness is Base in dark blue (2026-12-23 user
-		# instruction, same form as 2syoku = default in
-		# black and white): Base shapes, Darkness colours.
-		var variant_sheet := "default" if cell_sheet == "2syoku" \
-			else ("base" if cell_sheet == "darkness" else cell_sheet)
-		var vtab: Dictionary = CHIP_VARIANTS.get(variant_sheet, {})
-		var vtab2: Dictionary = CHIP_VARIANTS2.get(variant_sheet, {})
-		if vtab2.has(cid):
-			part = String(vtab2[cid])
-		elif vtab.has(cid):
-			part = String(vtab[cid])
-		if cid in [19, 20] and part in ["machine", "device", "console",
-				"wall_monitor", "sofa", "book", "statue", "cobble_block",
-				"fence_wood", "wall_seal"] and not (cell_sheet in [
-				"cyber", "invadership01", "invadership02", "spaceship01",
-				"spaceship02", "spaceship03", "kaitei"]):
-			# Circle chips are treasure chests (user decision
-			# 2026-12-22); several sheets had them assigned to
-			# TV/machine/sofa/book parts and read as televisions
-			# (2026-12-23 live report).  Only the user-confirmed
-			# cube-lamp / wall-monitor / tank sheets keep theirs.
-			part = "circle" if cid == 19 else "circle_locked"
-		elif part in ["bars", "fence"]:
-			var gentry: Dictionary = cell_palette.get("10", {})
-			var gbase: Array = gentry.get("base", [])
-			if gbase.size() >= 3 and float(gbase[1]) > float(gbase[0]) + 0.12 \
-					and float(gbase[1]) > float(gbase[2]) + 0.08:
-				part = "hedge"
-		elif part == "tree":
-			var tentry: Dictionary = cell_palette.get("13", {})
-			var tbase: Array = tentry.get("base", [])
-			if tbase.size() >= 3:
-				var tr := float(tbase[0]); var tg := float(tbase[1])
-				var tb := float(tbase[2])
-				if tb > tg + 0.10 and tb > tr + 0.10:
-					part = "coral"
-				elif tr > tg + 0.10 and tb > tg and tr > 0.35:
-					part = "coral"
-				elif float(tentry.get("cover", 1.0)) < 0.30 \
-						and int(tentry.get("bw", 32)) <= 18:
-					part = "potted"
-		if part in ["water", "deep_water"]:
-			var wentry: Dictionary = cell_palette.get("15", {})
-			var wbase: Array = wentry.get("base", [])
-			if wbase.size() >= 3 and float(wbase[0]) > 0.55 \
-					and float(wbase[1]) < 0.38 and float(wbase[2]) < 0.28:
-				part = "lava"
+		# Cache hit skips every detector below: the cached
+		# part already won over them (speed pass #5).
+		if part_cached == "":
+			# A mapset whose water chip is painted as lava (hot red /
+			# orange representative colour) is lava in 3D too.  Plain
+			# and deep water share the same sampled palette here, so
+			# the two stay indistinguishable from each other.
+			if part in ["bars", "fence"]:
+				# Some sheets paint the bars chip as sky (e.g.
+				# Stairs_Heaven idx9 is bright blue cloud): the
+				# impassable cell is open sky beside the platform,
+				# not iron bars (2026-12-23 live report).  Judge by
+				# the visual chip colour in this cell's own sheet.
+				var bentry: Dictionary = cell_palette.get("10", {})
+				var bbase: Array = bentry.get("base", [])
+				# Tightened 2026-12-23: pale-blue fence/glass chips
+				# on ordinary sheets were all turning into sky.
+				# Sky chips are saturated blue, fill the whole cell,
+				# and belong to sky-named sheets.
+				var sky_sheet := "sky" in cell_sheet or "heaven" in cell_sheet \
+					or "universe" in cell_sheet or "astral" in cell_sheet
+				if sky_sheet and bbase.size() >= 3 and float(bbase[2]) > 0.62 \
+						and float(bbase[2]) - float(bbase[0]) > 0.25 \
+						and float(bbase[1]) > float(bbase[0]) \
+						and float(bentry.get("cover", 0.0)) > 0.80:
+					part = "sky_void"
+			# Per-chip replacement: this sheet's own chip may be a
+			# different thing from the base terrain (bed, shelves,
+			# hedge, sky...).  Viewed table first, then feature
+			# detectors for sheets not in the table.  Indistinguishable
+			# terrains (secret/deep/barrier/storehouse) never enter
+			# here: their categories are not in the table.
+			var cid := int(cells[i])
+			if cid == 0 and part in ["grass", "flower_grass", "cobble", "floor_stone"]:
+				# Chip 0 is ordinary (space) ground, never grass:
+				# a cell whose visual terrain is ordinary ground
+				# over a functional barrier (intelligent beings
+				# may enter, grass does not grow there) arrives
+				# as space and must stay light-brown ordinary
+				# ground, with no grass colour or tufts
+				# (2026-12-23 live report).  Grass is chip 17.
+				var sentry: Dictionary = cell_palette.get("0", {})
+				var sbase: Array = sentry.get("base", [])
+				# 2syoku is default in black and white: its chip 0
+				# is white because the sheet has no colour, not
+				# because the ground is snow -- it is ordinary dirt
+				# ground (2026-12-23 live report).
+				var mono_sheet := bool((cell_palette.get("_sheet", {}) as Dictionary).get("mono", false))
+				if not mono_sheet and sbase.size() >= 3 and float(sbase[0]) > 0.78 \
+						and float(sbase[1]) > 0.78 and float(sbase[2]) > 0.78:
+					part = "snow"
+				elif sbase.size() >= 3 and ((float(sbase[0]) > 0.62 \
+						and float(sbase[1]) > 0.52 and float(sbase[2]) < 0.42) \
+						or _is_pale_sand(Color(float(sbase[0]),
+							float(sbase[1]), float(sbase[2])))):
+					# Base chip 0 (214,211,158) is almost sand in
+					# the BMP, not green ground (2026-12-23 report).
+					part = "sand"
+				else:
+					part = "dirt"
+			if cid in [2, 3] and part in ["rock_wall", "cliff"]:
+				# Visual terrain wins over the style table: a
+				# dungeon-classified sheet (Castle) whose wall
+				# chips are built stone walls must not become
+				# rock wall / cliff just because the mapset is
+				# RealDungeon (2026-12-23 live report: walls
+				# were wrong too, review everything).  Only a
+				# wall chip actually designed as masonry /
+				# plank / panel becomes a wall; foliage or
+				# plain rock chips stay cliff.
+				var wdesigns: Array = (cell_palette.get("_sheet", {}) as Dictionary).get("designs", [])
+				var widx := 7 if cid == 2 else 8
+				if widx < wdesigns.size() and String(wdesigns[widx]) in \
+						["brick", "block", "tile", "plank", "panel",
+						"shelf", "stripes", "foliage"]:
+					part = "wall" if cid == 2 else "metal_wall"
+			# 2syoku is default in black and white, so it takes
+			# default's part shapes wholesale and only the colours
+			# are monochromed (2026-12-23 user instruction).
+			# Darkness is Base in dark blue (2026-12-23 user
+			# instruction, same form as 2syoku = default in
+			# black and white): Base shapes, Darkness colours.
+			var variant_sheet := "default" if cell_sheet == "2syoku" \
+				else ("base" if cell_sheet == "darkness" else cell_sheet)
+			var vtab: Dictionary = CHIP_VARIANTS.get(variant_sheet, {})
+			var vtab2: Dictionary = CHIP_VARIANTS2.get(variant_sheet, {})
+			if vtab2.has(cid):
+				part = String(vtab2[cid])
+			elif vtab.has(cid):
+				part = String(vtab[cid])
+			if cid in [19, 20] and part in ["machine", "device", "console",
+					"wall_monitor", "sofa", "book", "statue", "cobble_block",
+					"fence_wood", "wall_seal"] and not (cell_sheet in [
+					"cyber", "invadership01", "invadership02", "spaceship01",
+					"spaceship02", "spaceship03", "kaitei"]):
+				# Circle chips are treasure chests (user decision
+				# 2026-12-22); several sheets had them assigned to
+				# TV/machine/sofa/book parts and read as televisions
+				# (2026-12-23 live report).  Only the user-confirmed
+				# cube-lamp / wall-monitor / tank sheets keep theirs.
+				part = "circle" if cid == 19 else "circle_locked"
+			elif part in ["bars", "fence"]:
+				var gentry: Dictionary = cell_palette.get("10", {})
+				var gbase: Array = gentry.get("base", [])
+				if gbase.size() >= 3 and float(gbase[1]) > float(gbase[0]) + 0.12 \
+						and float(gbase[1]) > float(gbase[2]) + 0.08:
+					part = "hedge"
+			elif part == "tree":
+				var tentry: Dictionary = cell_palette.get("13", {})
+				var tbase: Array = tentry.get("base", [])
+				if tbase.size() >= 3:
+					var tr := float(tbase[0]); var tg := float(tbase[1])
+					var tb := float(tbase[2])
+					if tb > tg + 0.10 and tb > tr + 0.10:
+						part = "coral"
+					elif tr > tg + 0.10 and tb > tg and tr > 0.35:
+						part = "coral"
+					elif float(tentry.get("cover", 1.0)) < 0.30 \
+							and int(tentry.get("bw", 32)) <= 18:
+						part = "potted"
+			if part in ["water", "deep_water"]:
+				var wentry: Dictionary = cell_palette.get("15", {})
+				var wbase: Array = wentry.get("base", [])
+				if wbase.size() >= 3 and float(wbase[0]) > 0.55 \
+						and float(wbase[1]) < 0.38 and float(wbase[2]) < 0.28:
+					part = "lava"
 		if part_cached != "":
 			part = part_cached
 		else:
 			_part_cache[part_key] = part
-		_part_grid.append(part)
-		_chip_opts_grid.append(entry)
-		_chip_id_grid.append(int(cells[i]))
-		_cell_palette_grid.append(cell_palette)
-		_cell_profile_grid.append(_profile_of(cell_palette))
-		_cell_space_part_grid.append(String((cell_table.get("0", {}) as Dictionary).get("part", "cobble")))
-		_cell_sheet_grid.append(cell_sheet)
-		_stairs_dir_grid.append(String(stairs_dirs[i]) if i < stairs_dirs.size() else "")
-		_ground_h.append(0.0)
+		_part_grid[i] = part
+		_chip_opts_grid[i] = entry
+		_chip_id_grid[i] = int(cells[i])
+		_cell_palette_grid[i] = cell_palette
+		_cell_profile_grid[i] = _profile_of(cell_palette)
+		var tbl_id := String(cell_mapsets[i]) \
+			if i < cell_mapsets.size() else mapset
+		if not space_part_cache.has(tbl_id):
+			space_part_cache[tbl_id] = String(
+				(cell_table.get("0", {}) as Dictionary).get(
+					"part", "cobble"))
+		_cell_space_part_grid[i] = space_part_cache[tbl_id]
+		_cell_sheet_grid[i] = cell_sheet
+		_stairs_dir_grid[i] = String(stairs_dirs[i]) \
+			if i < stairs_dirs.size() else ""
+		_ground_h[i] = 0.0
 	_compute_terrain_heights()
 	var heights: Array = sample.get("heights", [])
 	for i in mini(heights.size(), _terrain_h.size()):
@@ -2527,6 +2563,12 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 		for wn_v in ((b_v as Dictionary)["wall_nodes"] \
 				as Dictionary).values():
 			town_exclude.append(wn_v)
+			# Wall holders batch internally: brick courses are
+			# ~150 boxes a cell, the single biggest node count;
+			# ghost fading still works on the merged node via
+			# per-instance transparency (speed pass #1).
+			if is_instance_valid(wn_v):
+				_batch_static(wn_v)
 	for lava_v in _lava_nodes:
 		town_exclude.append((lava_v as Dictionary).get("node"))
 	_batch_static(town_holder, town_exclude)
@@ -3611,6 +3653,12 @@ func _set_alpha(node_v: Variant, alpha: float, force := false) -> void:
 			# children skipped, alpha_q already latched).
 			# Per-instance transparency fades shader parts
 			# without touching the shared material.
+			mi.material_override = orig
+			mi.transparency = clampf(1.0 - alpha, 0.0, 1.0)
+		elif orig is StandardMaterial3D and orig.has_meta("phia_vcolor"):
+			# Vertex-colour merged parts: albedo is white, so
+			# the alpha-duplicate trick cannot fade them;
+			# per-instance transparency can.
 			mi.material_override = orig
 			mi.transparency = clampf(1.0 - alpha, 0.0, 1.0)
 		elif orig is StandardMaterial3D:
@@ -12702,6 +12750,120 @@ func _apply_surface_texture(m: StandardMaterial3D, normal_scale: float) -> void:
 	m.roughness_texture = set_tex["rough"]
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
+func _surface_tier() -> int:
+	# 0 full triplanar+normal, 1 plain UV no normal,
+	# 2 no surface textures (2026-12-27 speed pass #4).
+	if _quality == "low":
+		return 2
+	if _quality == "mid":
+		return 1
+	if _quality == "auto":
+		var t := _auto_tier()
+		return 2 if t >= 3 else (1 if t >= 2 else 0)
+	return 0
+
+
+func _apply_surface_tier_to(m: StandardMaterial3D) -> void:
+	if not m.has_meta("phia_kind"):
+		return
+	var tier := _surface_tier()
+	if tier == 0:
+		_apply_surface_texture(m,
+			float(m.get_meta("phia_normal_scale", 1.15)))
+		m.uv1_triplanar = true
+	elif tier == 1:
+		var set_tex := _grain_textures()
+		m.albedo_texture = set_tex["albedo"]
+		m.roughness_texture = set_tex["rough"]
+		m.normal_texture = null
+		m.uv1_triplanar = false
+	else:
+		m.albedo_texture = null
+		m.normal_texture = null
+		m.roughness_texture = null
+		m.uv1_triplanar = false
+
+
+func _apply_surface_tier_all() -> void:
+	# Quality change retunes every shared part material in
+	# place, so the board already built gets cheaper too.
+	for v in _mats.values():
+		if v is StandardMaterial3D:
+			_apply_surface_tier_to(v)
+
+
+func _kind_vcolor_mat(kind: String, transp: bool = false) -> StandardMaterial3D:
+	# One material per texture kind for vertex-coloured
+	# merged parts (speed pass #1): colour lives in the
+	# vertices, so a cell merges to a handful of nodes
+	# instead of one per (colour x kind).
+	var key := "__vcolor|" + kind + ("|t" if transp else "")
+	if _mats.has(key):
+		return _mats[key]
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color.WHITE
+	m.vertex_color_use_as_albedo = true
+	var normal_scale := 1.15
+	var uv_scale := Vector3(1.28, 1.28, 1.28)
+	m.roughness = 1.0
+	match kind:
+		"foliage":
+			normal_scale = 1.65
+			uv_scale = Vector3(3.1, 3.1, 3.1)
+		"wood":
+			normal_scale = 1.05
+			uv_scale = Vector3(0.85, 2.6, 0.85)
+			m.roughness = 0.92
+		"metal":
+			normal_scale = 0.35
+			uv_scale = Vector3(0.6, 0.6, 0.6)
+			m.roughness = 0.62
+			m.metallic = 0.42
+			m.metallic_specular = 0.72
+		"stone":
+			normal_scale = 1.45
+			uv_scale = Vector3(1.35, 1.35, 1.35)
+		"cloth":
+			normal_scale = 0.55
+			uv_scale = Vector3(2.2, 2.2, 2.2)
+	m.set_meta("phia_kind", kind)
+	m.set_meta("phia_emission", 0.0)
+	m.set_meta("phia_normal_scale", normal_scale)
+	m.set_meta("phia_vcolor", true)
+	if transp:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_apply_surface_texture(m, normal_scale)
+	m.uv1_triplanar = true
+	m.uv1_scale = uv_scale
+	_apply_surface_tier_to(m)
+	_mats[key] = m
+	return m
+
+
+func _cast_for(pos: Vector3, size: Vector3) -> int:
+	# Shadow caster selection (speed pass #2): ground slabs,
+	# floor plates and small decor cast nothing; walls, trees,
+	# furniture and anything standing tall still cast, so
+	# contact shadows stay where they read.
+	var top := pos.y + size.y * 0.5
+	if top < 0.14:
+		return GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if size.x >= 0.9 and size.z >= 0.9 and size.y <= 0.55:
+		return GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if maxf(size.x, maxf(size.y, size.z)) < 0.13:
+		return GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+
+
+func _seg_tier() -> int:
+	# Primitive segment tier by quality (speed pass #4).
+	if _quality == "low" or (_quality == "auto" and _auto_tier() >= 3):
+		return 2
+	if _quality == "mid" or (_quality == "auto" and _auto_tier() >= 2):
+		return 1
+	return 0
+
+
 func _mat(color_in: Color, emission: float = 0.0,
 		kind: String = "") -> StandardMaterial3D:
 	# kind (v0.1.87): per-material-class grain scale / normal /
@@ -12718,10 +12880,16 @@ func _mat(color_in: Color, emission: float = 0.0,
 		roundf(color.g * 128.0) / 128.0,
 		roundf(color.b * 128.0) / 128.0,
 		roundf(color.a * 128.0) / 128.0)
-	var key := "%d|%d|%s" % [
-		(int(color.r * 255.0) << 24) | (int(color.g * 255.0) << 16)
-		| (int(color.b * 255.0) << 8) | int(color.a * 255.0),
-		int(emission * 100.0), kind]
+	# Integer key on the hot path (every box/cylinder part);
+	# string key only for emission variants.
+	var color_int := (int(color.r * 255.0) << 24) \
+		| (int(color.g * 255.0) << 16) \
+		| (int(color.b * 255.0) << 8) | int(color.a * 255.0)
+	var kind_idx: int = {"": 0, "foliage": 1, "wood": 2,
+		"metal": 3, "stone": 4, "cloth": 5}.get(kind, 6)
+	var key: Variant = (color_int << 4) | kind_idx \
+		if emission == 0.0 and kind_idx < 6 else \
+		"%d|%d|%s" % [color_int, int(emission * 100.0), kind]
 	if _mats.has(key):
 		return _mats[key]
 	var m := StandardMaterial3D.new()
@@ -12749,9 +12917,13 @@ func _mat(color_in: Color, emission: float = 0.0,
 		"cloth":
 			normal_scale = 0.55
 			uv_scale = Vector3(2.2, 2.2, 2.2)
+	m.set_meta("phia_kind", kind)
+	m.set_meta("phia_emission", emission)
+	m.set_meta("phia_normal_scale", normal_scale)
 	_apply_surface_texture(m, normal_scale)
 	m.uv1_triplanar = true
 	m.uv1_scale = uv_scale
+	_apply_surface_tier_to(m)
 	if color.a < 1.0:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	if emission > 0.0:
@@ -12782,7 +12954,7 @@ func _box(parent: Node, pos: Vector3, size_in: Vector3, color: Color,
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
 	mi.material_override = _mat(color, emission, kind)
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	mi.cast_shadow = _cast_for(pos, size)
 	parent.add_child(mi)
 	return mi
 
@@ -12793,7 +12965,7 @@ func _cylinder(parent: Node, pos: Vector3, radius_in: float, height_in: float,
 	var mi := MeshInstance3D.new()
 	var radius := roundf(radius_in * 500.0) / 500.0
 	var height := roundf(height_in * 200.0) / 200.0
-	var mkey := Vector4(radius, height, 0.0, 2.0)
+	var mkey := Vector4(radius, height, float(_seg_tier()), 2.0)
 	if _mesh_cache.size() > 8000:
 		_mesh_cache.clear()
 	if not _mesh_cache.has(mkey):
@@ -12801,12 +12973,13 @@ func _cylinder(parent: Node, pos: Vector3, radius_in: float, height_in: float,
 		mesh.top_radius = radius
 		mesh.bottom_radius = radius
 		mesh.height = height
-		mesh.radial_segments = 14
+		mesh.radial_segments = [14, 10, 8][_seg_tier()]
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
 	mi.material_override = _mat(color, emission, kind)
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	mi.cast_shadow = _cast_for(pos,
+		Vector3(radius * 2.0, height, radius * 2.0))
 	parent.add_child(mi)
 	return mi
 
@@ -12817,7 +12990,7 @@ func _cone(parent: Node, pos: Vector3, radius_in: float, height_in: float,
 	var mi := MeshInstance3D.new()
 	var radius := roundf(radius_in * 500.0) / 500.0
 	var height := roundf(height_in * 200.0) / 200.0
-	var mkey := Vector4(radius, height, 0.0, 3.0)
+	var mkey := Vector4(radius, height, float(_seg_tier()), 3.0)
 	if _mesh_cache.size() > 8000:
 		_mesh_cache.clear()
 	if not _mesh_cache.has(mkey):
@@ -12825,12 +12998,13 @@ func _cone(parent: Node, pos: Vector3, radius_in: float, height_in: float,
 		mesh.top_radius = 0.0
 		mesh.bottom_radius = radius
 		mesh.height = height
-		mesh.radial_segments = 10
+		mesh.radial_segments = [10, 8, 6][_seg_tier()]
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
 	mi.material_override = _mat(color, emission, kind)
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	mi.cast_shadow = _cast_for(pos,
+		Vector3(radius * 2.0, height, radius * 2.0))
 	parent.add_child(mi)
 	return mi
 
@@ -12850,7 +13024,7 @@ func _branch(parent: Node, from_p: Vector3, to_p: Vector3,
 	# cache grows for every tree ever walked past.
 	var qradius := roundf(radius * 500.0) / 500.0
 	var qlength := roundf(length * 100.0) / 100.0
-	var mkey := Vector4(qradius, qlength, 0.0, 4.0)
+	var mkey := Vector4(qradius, qlength, float(_seg_tier()), 4.0)
 	if _mesh_cache.size() > 8000:
 		_mesh_cache.clear()
 	if not _mesh_cache.has(mkey):
@@ -12858,13 +13032,14 @@ func _branch(parent: Node, from_p: Vector3, to_p: Vector3,
 		mesh.top_radius = qradius * 0.55
 		mesh.bottom_radius = qradius
 		mesh.height = qlength
-		mesh.radial_segments = 7
+		mesh.radial_segments = [7, 6, 5][_seg_tier()]
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = (from_p + to_p) * 0.5
 	mi.quaternion = Quaternion(Vector3.UP, dir.normalized())
 	mi.material_override = _mat(color, 0.0, "wood")
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
+		if qradius >= 0.035 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	return mi
 
@@ -12873,7 +13048,8 @@ func _sphere(parent: Node, pos: Vector3, radius_in: float, color: Color,
 		faceted: bool = false, kind: String = "") -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var radius := roundf(radius_in * 500.0) / 500.0
-	var mkey := Vector4(radius, 1.0 if faceted else 0.0, 0.0, 5.0)
+	var mkey := Vector4(radius, 1.0 if faceted else 0.0,
+		float(_seg_tier()), 5.0)
 	if _mesh_cache.size() > 8000:
 		_mesh_cache.clear()
 	if not _mesh_cache.has(mkey):
@@ -12883,8 +13059,8 @@ func _sphere(parent: Node, pos: Vector3, radius_in: float, color: Color,
 		# Faceted variant for natural masses (tree canopy): coarse
 		# segments so the surface breaks into leaf-cluster planes
 		# instead of one smooth ball.
-		mesh.radial_segments = 8 if faceted else 14
-		mesh.rings = 5 if faceted else 8
+		mesh.radial_segments = (8 if faceted else [14, 10, 8][_seg_tier()])
+		mesh.rings = 5 if faceted else [8, 6, 5][_seg_tier()]
 		_mesh_cache[mkey] = mesh
 	mi.mesh = _mesh_cache[mkey]
 	mi.position = pos
@@ -12892,7 +13068,8 @@ func _sphere(parent: Node, pos: Vector3, radius_in: float, color: Color,
 	# Faceted spheres are canopy / natural masses: leafy tooth.
 	mi.material_override = _mat(color, emission,
 		kind if kind != "" else ("foliage" if faceted else ""))
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	mi.cast_shadow = _cast_for(pos, Vector3(radius, radius, radius)
+		* 2.0 * scale_v)
 	parent.add_child(mi)
 	return mi
 
@@ -13407,6 +13584,16 @@ func _on_net_event(event: Dictionary) -> void:
 
 
 func _mapset_style(sheet: String) -> Dictionary:
+	# Called per cell in setup/heights; the pinned table
+	# build dominated (speed pass #5).
+	if _mapset_style_cache.has(sheet):
+		return _mapset_style_cache[sheet]
+	var out := _mapset_style_uncached(sheet)
+	_mapset_style_cache[sheet] = out
+	return out
+
+
+func _mapset_style_uncached(sheet: String) -> Dictionary:
 	# Mapset sheet name -> board style + chip_parts mapset key.
 	# The sheet design is followed per mapset (2026-12-22 rule):
 	# palette sampling and per-sheet variants key off the sheet.
@@ -14053,10 +14240,109 @@ func _capture_into(holder: Node3D, before_count: int) -> void:
 
 
 
+
+func _merge_parts_vcolor(parts: Array) -> ArrayMesh:
+	# Bake each part's material colour into vertex colours
+	# and concatenate the surface arrays (indexed).  The
+	# axis-aligned primitive majority goes through C++
+	# append_array; only vertex offsets and index offsets
+	# loop in GDScript.  SurfaceTool.set_color does not
+	# survive append_from (measured black), hence manual.
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var colors := PackedColorArray()
+	var tangents := PackedFloat32Array()
+	var indices := PackedInt32Array()
+	for part_v in parts:
+		var part: Array = part_v
+		var mi := part[0] as MeshInstance3D
+		var xform: Transform3D = part[1]
+		var col := (mi.material_override as StandardMaterial3D).albedo_color
+		var basis := xform.basis
+		var origin := xform.origin
+		var ident := basis == Basis.IDENTITY
+		var nbasis := basis.inverse().transposed()
+		for surf in mi.mesh.get_surface_count():
+			# Shared primitive meshes: cache their surface
+			# arrays instead of copying them per part.
+			var akey := mi.mesh.get_instance_id() * 8 + surf
+			var arr: Array = _surf_arrays_cache.get(akey, [])
+			if arr.is_empty():
+				arr = mi.mesh.surface_get_arrays(surf)
+				if _surf_arrays_cache.size() > 4096:
+					_surf_arrays_cache.clear()
+				_surf_arrays_cache[akey] = arr
+			var pv: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			if pv == null or pv.is_empty():
+				continue
+			var pn = arr[Mesh.ARRAY_NORMAL]
+			var pu = arr[Mesh.ARRAY_TEX_UV]
+			var pc = arr[Mesh.ARRAY_COLOR]
+			var pt = arr[Mesh.ARRAY_TANGENT]
+			var pi = arr[Mesh.ARRAY_INDEX]
+			var base := verts.size()
+			if ident and pc == null and pn != null and pu != null \
+					and pt != null:
+				if origin == Vector3.ZERO:
+					verts.append_array(pv)
+				else:
+					for i in pv.size():
+						verts.append(pv[i] + origin)
+				normals.append_array(pn)
+				uvs.append_array(pu)
+				tangents.append_array(pt)
+				var fill := PackedColorArray()
+				fill.resize(pv.size())
+				fill.fill(col)
+				colors.append_array(fill)
+			else:
+				for i in pv.size():
+					verts.append(pv[i] + origin if ident
+						else basis * pv[i] + origin)
+					normals.append((pn[i] if ident
+						else (nbasis * pn[i]).normalized())
+						if pn != null and i < pn.size()
+						else Vector3.UP)
+					uvs.append(pu[i] if pu != null and i < pu.size()
+						else Vector2.ZERO)
+					colors.append(col * pc[i]
+						if pc != null and i < pc.size() else col)
+					if pt != null and i * 4 + 3 < pt.size():
+						var tv := Vector3(pt[i * 4], pt[i * 4 + 1],
+							pt[i * 4 + 2])
+						if not ident:
+							tv = (basis * tv).normalized()
+						tangents.append_array(PackedFloat32Array(
+							[tv.x, tv.y, tv.z, pt[i * 4 + 3]]))
+					else:
+						tangents.append_array(PackedFloat32Array(
+							[1.0, 0.0, 0.0, 1.0]))
+			if pi != null and not pi.is_empty():
+				for idx in pi:
+					indices.append(base + idx)
+			else:
+				for i in pv.size():
+					indices.append(base + i)
+	if verts.is_empty():
+		return null
+	var out: Array = []
+	out.resize(Mesh.ARRAY_MAX)
+	out[Mesh.ARRAY_VERTEX] = verts
+	out[Mesh.ARRAY_NORMAL] = normals
+	out[Mesh.ARRAY_TEX_UV] = uvs
+	out[Mesh.ARRAY_COLOR] = colors
+	out[Mesh.ARRAY_TANGENT] = tangents
+	out[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out)
+	return mesh
+
 func _batch_static(holder: Node3D, exclude: Array = []) -> void:
 	# Static terrain batching (2026-12-27 low-spec pass): merge
 	# a cell holder's plain opaque MeshInstance3D parts into
-	# one ArrayMesh per (material, cast_shadow, no_fade), so a
+	# one ArrayMesh per (kind, cast_shadow, no_fade) with
+	# colour in vertices, so a
 	# 21x15 board stops paying ~15k draw calls for boxes.
 	# Excluded and left as individual nodes: ShaderMaterial
 	# parts (water / sky / magic), transparent materials,
@@ -14088,12 +14374,31 @@ func _batch_static(holder: Node3D, exclude: Array = []) -> void:
 				and mi.material_override is StandardMaterial3D:
 			var mat := mi.material_override as StandardMaterial3D
 			if mat.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED \
-					and mat.albedo_color.a >= 0.999:
-				var key := "%d|%d|%d" % [mat.get_instance_id(),
-					mi.cast_shadow,
-					1 if mi.has_meta("no_fade") else 0]
+					or mat.has_meta("phia_kind"):
+				# Plain part materials merge by texture kind
+				# with the colour baked into vertices (speed
+				# pass #1); emission parts and one-off custom
+				# materials keep merging by material identity.
+				var transp := mat.transparency \
+					!= BaseMaterial3D.TRANSPARENCY_DISABLED \
+					or mat.albedo_color.a < 0.999
+				var vcolor := mat.has_meta("phia_kind") \
+					and float(mat.get_meta("phia_emission", 0.0)) <= 0.0
+				var key := ""
+				var group_mat: Material = mat
+				if vcolor:
+					var kind := String(mat.get_meta("phia_kind"))
+					key = "vc|%s|%d|%d|%d" % [kind, mi.cast_shadow,
+						1 if mi.has_meta("no_fade") else 0,
+						1 if transp else 0]
+					group_mat = _kind_vcolor_mat(kind, transp)
+				else:
+					key = "%d|%d|%d" % [mat.get_instance_id(),
+						mi.cast_shadow,
+						1 if mi.has_meta("no_fade") else 0]
 				if not groups.has(key):
-					groups[key] = {"mat": mat,
+					groups[key] = {"mat": group_mat,
+						"vcolor": vcolor, "transp": transp,
 						"cast": mi.cast_shadow,
 						"no_fade": mi.has_meta("no_fade"),
 						"parts": []}
@@ -14101,20 +14406,55 @@ func _batch_static(holder: Node3D, exclude: Array = []) -> void:
 				continue
 		for child in node.get_children():
 			stack.append([child, xform])
+	# Singleton rescue: a lone part of some kind would stay
+	# an individual node; fold it into the largest vertex-
+	# colour group with the same cast/no_fade/transparency
+	# (its colour is baked either way, only the grain kind
+	# of that one part follows the majority).
+	var big_groups: Array = []
+	for key in groups.keys():
+		var g0: Dictionary = groups[key]
+		if bool(g0.get("vcolor", false)) \
+				and (g0["parts"] as Array).size() >= 2:
+			big_groups.append(g0)
+	for key in groups.keys():
+		var g1: Dictionary = groups[key]
+		if not bool(g1.get("vcolor", false)) \
+				or (g1["parts"] as Array).size() != 1:
+			continue
+		var best: Dictionary = {}
+		for bg_v in big_groups:
+			var bg: Dictionary = bg_v
+			if bg["cast"] == g1["cast"] \
+					and bg["no_fade"] == g1["no_fade"] \
+					and bool(bg.get("transp", false)) \
+						== bool(g1.get("transp", false)) \
+					and (best.is_empty() or (bg["parts"] as Array).size()
+						> (best["parts"] as Array).size()):
+				best = bg
+		if not best.is_empty():
+			(best["parts"] as Array).append(
+				(g1["parts"] as Array)[0])
+			(g1["parts"] as Array).clear()
 	for key in groups.keys():
 		var g: Dictionary = groups[key]
 		var parts: Array = g["parts"]
 		if parts.size() < 2:
 			continue
-		var st := SurfaceTool.new()
-		st.begin(Mesh.PRIMITIVE_TRIANGLES)
-		for part_v in parts:
-			var part: Array = part_v
-			var mi2 := part[0] as MeshInstance3D
-			for surf in mi2.mesh.get_surface_count():
-				st.append_from(mi2.mesh, surf, part[1])
 		var merged := MeshInstance3D.new()
-		merged.mesh = st.commit()
+		if bool(g.get("vcolor", false)):
+			merged.mesh = _merge_parts_vcolor(parts)
+			if merged.mesh == null:
+				continue
+		else:
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			for part_v in parts:
+				var part: Array = part_v
+				var mi2 := part[0] as MeshInstance3D
+				for surf in mi2.mesh.get_surface_count():
+					st.append_from(mi2.mesh, surf, part[1])
+			merged.mesh = st.commit()
 		merged.material_override = g["mat"]
 		merged.cast_shadow = g["cast"]
 		if bool(g["no_fade"]):
@@ -14153,6 +14493,7 @@ func _in_trailing_ring(abs_pos: Vector2i, w: int, h: int,
 
 func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		objects: Array) -> void:
+	_last_activity_msec = Time.get_ticks_msec()
 	# Diff build: cells/objects are keyed by absolute coordinates
 	# and reused while their signature (own chip + neighbours, for
 	# walls/fences/grooves) is unchanged. One step east therefore
@@ -14401,7 +14742,10 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		for x in w:
 			var abs_key := "%d,%d" % [_origin.x + x, _origin.y + y]
 			seen_cells[abs_key] = true
+			var _st0 := Time.get_ticks_usec()
 			var sig := _cell_sig(chip_ids, w, h, x, y, heights, sheet)
+			_prof["sig"] = float(_prof.get("sig", 0.0)) \
+				+ float(Time.get_ticks_usec() - _st0) / 1000.0
 			if _gate_cells.has(y * w + x):
 				sig += "|gate"
 			var entry: Dictionary = _cell_holders.get(abs_key, {})
@@ -14438,8 +14782,12 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			var before := get_child_count()
 			var water_before := _water_nodes.size()
 			_prof["built_cells"] = float(_prof.get("built_cells", 0.0)) + 1.0
+			var _bt0 := Time.get_ticks_usec()
 			_build_cell(x, y, _chip_opts_grid[y * w + x])
 			_capture_into(holder, before)
+			_prof["build"] = float(_prof.get("build", 0.0)) \
+				+ float(Time.get_ticks_usec() - _bt0) / 1000.0
+			var _mt0 := Time.get_ticks_usec()
 			var batch_exclude: Array = _water_nodes.slice(water_before)
 			var bid_pre: int = _cell_building[y * w + x]
 			if bid_pre >= 0:
@@ -14447,9 +14795,13 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 					as Dictionary).get(y * w + x)
 				if wn_pre != null:
 					batch_exclude.append(wn_pre)
+					if is_instance_valid(wn_pre):
+						_batch_static(wn_pre)
 			for lava_v in _lava_nodes:
 				batch_exclude.append((lava_v as Dictionary).get("node"))
 			_batch_static(holder, batch_exclude)
+			_prof["merge"] = float(_prof.get("merge", 0.0)) \
+				+ float(Time.get_ticks_usec() - _mt0) / 1000.0
 			var wall_node: Variant = null
 			var bid2: int = _cell_building[y * w + x]
 			if bid2 >= 0:
@@ -17766,15 +18118,17 @@ func _apply_shadow() -> void:
 		_sun.shadow_opacity = 1.0 if on else 0.0
 		_sun.shadow_blur = (1.5 if _hd2d_effective() else 1.6) \
 			if on else 0.0
-		# Mid quality: one orthogonal cascade instead of four
-		# splits (the shadow pass is a full extra draw of the
-		# board; low turns it off above).
+		# Shadow pass is a full extra draw of the board
+		# (speed pass #2): two splits at high/auto, one
+		# orthogonal cascade at mid / auto tier 2+, off at low.
+		var ortho := _quality == "mid" \
+			or (_quality == "auto" and _auto_tier() >= 2)
 		_sun.directional_shadow_mode = \
 			DirectionalLight3D.SHADOW_ORTHOGONAL \
-			if (not on or _quality == "mid") \
-			else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			if (not on or ortho) \
+			else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		_sun.directional_shadow_max_distance = \
-			(34.0 if _quality == "mid" else 60.0) if on else 0.01
+			(34.0 if ortho else 40.0) if on else 0.01
 		_sun.shadow_caster_mask = 0xFFFFFFFF if on else 0
 
 
@@ -23162,9 +23516,100 @@ func _run_bench_board() -> void:
 	for t in times:
 		sum += float(t)
 	var prof_str := ""
-	for key in ["setup", "cells", "roofs", "objects", "edges", "built_cells", "reused_cells"]:
+	for key in ["setup", "cells", "roofs", "objects", "edges", "built_cells", "reused_cells", "sig", "build", "merge"]:
 		prof_str += " %s=%.2f" % [key,
 			float(_prof.get(key, 0.0)) / float(maxi(_perf_rebuilds, 1))]
+	var mesh_nodes := 0
+	var cast_nodes := 0
+	var vcolor_nodes := 0
+	var shader_nodes := 0
+	var stack: Array = [self]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		var mi := n as MeshInstance3D
+		if mi != null and mi.visible:
+			mesh_nodes += 1
+			if mi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+				cast_nodes += 1
+			if mi.material_override is ShaderMaterial:
+				shader_nodes += 1
+			elif mi.material_override != null \
+					and mi.material_override.has_meta("phia_vcolor"):
+				vcolor_nodes += 1
+		for c in n.get_children():
+			stack.append(c)
+	var kind_nodes := 0
+	var plain_nodes := 0
+	var transp_nodes := 0
+	var no_mat_nodes := 0
+	stack = [self]
+	while not stack.is_empty():
+		var n2: Node = stack.pop_back()
+		var mi2 := n2 as MeshInstance3D
+		if mi2 != null and mi2.visible:
+			var m2: Material = mi2.material_override
+			if m2 == null:
+				no_mat_nodes += 1
+			elif m2 is StandardMaterial3D:
+				if (m2 as StandardMaterial3D).transparency \
+						!= BaseMaterial3D.TRANSPARENCY_DISABLED:
+					transp_nodes += 1
+				elif m2.has_meta("phia_kind"):
+					kind_nodes += 1
+				else:
+					plain_nodes += 1
+		for c2 in n2.get_children():
+			stack.append(c2)
+	var by_root := {}
+	for top in get_children():
+		var cnt := 0
+		var st2: Array = [top]
+		while not st2.is_empty():
+			var nn: Node = st2.pop_back()
+			if nn is MeshInstance3D and (nn as MeshInstance3D).visible:
+				cnt += 1
+			for cc in nn.get_children():
+				st2.append(cc)
+		if cnt > 0:
+			var rk := top.get_class() + ":" + String(top.name)
+			by_root[rk] = int(by_root.get(rk, 0)) + cnt
+	var root_keys: Array = by_root.keys()
+	root_keys.sort_custom(func(a, b): return int(by_root[a]) > int(by_root[b]))
+	var root_str := ""
+	for rk2 in root_keys.slice(0, 12):
+		root_str += " %s=%d" % [rk2, int(by_root[rk2])]
+	var by_sig := {}
+	var holder_counts: Array = []
+	for hk in _cell_holders.keys():
+		var he: Dictionary = _cell_holders[hk]
+		var hh = he.get("holder")
+		if hh == null or not is_instance_valid(hh):
+			continue
+		var cnt2 := 0
+		var st3: Array = [hh]
+		while not st3.is_empty():
+			var nn3: Node = st3.pop_back()
+			if nn3 is MeshInstance3D and (nn3 as MeshInstance3D).visible:
+				cnt2 += 1
+			for cc3 in nn3.get_children():
+				st3.append(cc3)
+		holder_counts.append(cnt2)
+		var sg := String(he.get("sig", "?")).split("|")
+		var sk := sg[1] if sg.size() > 1 else "?"
+		var agg: Array = by_sig.get(sk, [0, 0])
+		agg[0] += 1
+		agg[1] += cnt2
+		by_sig[sk] = agg
+	holder_counts.sort()
+	print("PHIA bench holders: n=%d median=%d max=%d by_chip=%s" % [
+		holder_counts.size(),
+		int(holder_counts[holder_counts.size() / 2]) if not holder_counts.is_empty() else 0,
+		int(holder_counts[-1]) if not holder_counts.is_empty() else 0,
+		str(by_sig)])
+	print("PHIA bench roots:" + root_str)
+	print("PHIA bench nodes: mesh=%d cast=%d vcolor=%d shader=%d kind=%d plain=%d transp=%d nomat=%d" % [
+		mesh_nodes, cast_nodes, vcolor_nodes, shader_nodes,
+		kind_nodes, plain_nodes, transp_nodes, no_mat_nodes])
 	print("PHIA bench: board=%dx%d steps=%d apply_avg=%.2fms apply_p50=%.2fms apply_max=%.2fms nodes=%d draw_calls=%d sections_ms_per_rebuild:%s" % [
 		w, h, times.size(), sum / float(maxi(times.size(), 1)),
 		float(times[times.size() / 2]) if not times.is_empty() else 0.0,
@@ -23286,7 +23731,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.0")
+	check.call("version", VERSION == "0.2.1")
 	check.call("cloud shader fade uniform",
 		_cloud_mat(Color(0.3, 0.6, 1.0)).shader.code.contains(
 			"uniform float fade_alpha"))
@@ -23983,6 +24428,50 @@ func _run_test_v012() -> void:
 		and (batch_holder.get_child(0) as MeshInstance3D)
 			.has_meta("no_fade"))
 	batch_holder.free()
+	# Speed pass 1-5 (2026-12-27): vertex-colour kind merge
+	# folds different colours of one kind into one node and
+	# bakes the colours; ground/small parts cast no shadow;
+	# auto tier drives HD-2D/shadow/texture steps.
+	var vc_holder := Node3D.new()
+	add_child(vc_holder)
+	_box(vc_holder, Vector3(0, 0.5, 0), Vector3.ONE, Color(1, 0, 0))
+	_box(vc_holder, Vector3(1, 0.5, 0), Vector3.ONE, Color(0, 0, 1))
+	_box(vc_holder, Vector3(2, 0.5, 0), Vector3.ONE, Color(0, 1, 0))
+	_batch_static(vc_holder)
+	var vc_ok := vc_holder.get_child_count() == 1
+	if vc_ok:
+		var vc_mesh := (vc_holder.get_child(0) as MeshInstance3D).mesh
+		var vc_cols: PackedColorArray = vc_mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]
+		var seen_cols := {}
+		for c in vc_cols:
+			seen_cols[c] = true
+		vc_ok = seen_cols.size() >= 3
+	check.call("vcolor kind merge bakes colours", vc_ok)
+	vc_holder.free()
+	check.call("shadow caster selection",
+		_cast_for(Vector3(0, 0.02, 0), Vector3(1, 0.04, 1))
+			== GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		and _cast_for(Vector3(0, 0.75, 0), Vector3(1, 1.5, 1))
+			== GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
+	var saved_scale := _auto_scale
+	_quality = "auto"
+	_auto_scale = 0.55
+	_apply_quality()
+	check.call("auto tier3 hd2d off + surface tier2",
+		_auto_tier() == 3 and not _hd2d_effective()
+		and _surface_tier() == 2
+		and _sun.directional_shadow_mode
+			== DirectionalLight3D.SHADOW_ORTHOGONAL)
+	_auto_scale = 1.0
+	_apply_quality()
+	check.call("auto tier0 hd2d on + surface tier0",
+		_auto_tier() == 0 and _hd2d_effective()
+		and _surface_tier() == 0
+		and _sun.directional_shadow_mode
+			== DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS)
+	_auto_scale = saved_scale
+	_quality = saved_quality
+	_apply_quality()
 	# Character texture pass: face class untouched marker.
 	check.call("chara texture face protected",
 		_voxel_material_enhanced().shader.code.contains(
@@ -25612,8 +26101,19 @@ func _choose_config_folder() -> void:
 ## quality mid drops the fullscreen blur pass and halves the
 ## particles.  The CLI sample below still shoots the levels.
 
+func _auto_tier() -> int:
+	# 0 full, 1 no blur/glow, 2 orthogonal shadow + plain
+	# UV, 3 HD-2D/fog/textures off (speed pass #3).
+	if _quality != "auto":
+		return 0
+	var steps := [1.0, 0.85, 0.7, 0.55]
+	var idx := steps.find(_auto_scale)
+	return idx if idx >= 0 else 0
+
+
 func _hd2d_effective() -> bool:
-	return _hd2d_enabled and not _fast_mode and _quality != "low"
+	return _hd2d_enabled and not _fast_mode and _quality != "low" \
+		and not (_quality == "auto" and _auto_tier() >= 3)
 
 
 func _toggle_hd2d() -> void:
@@ -25627,7 +26127,7 @@ func _toggle_hd2d() -> void:
 func _cycle_quality() -> void:
 	_quality = {"auto": "high", "high": "mid", "mid": "low",
 		"low": "auto"}.get(_quality, "auto")
-	_auto_scale = 1.0
+	_auto_scale = 0.85
 	_log("画質: " + {"auto": "自動", "high": "高", "mid": "中",
 		"low": "低"}[_quality])
 	_apply_quality()
@@ -25648,20 +26148,24 @@ func _apply_quality() -> void:
 	# display still cuts scale/glow/fog/shadow/HD-2D while
 	# moving, on top of the preset.
 	Engine.physics_ticks_per_second = 60 if _quality == "low" else 120
-	RenderingServer.directional_shadow_atlas_set_size(
-		2048 if _quality == "mid" else 4096, false)
+	RenderingServer.directional_shadow_atlas_set_size(2048, false)
 	get_viewport().scaling_3d_scale = _quality_scale()
+	var tier := _auto_tier()
 	var hd2d_on := _hd2d_effective()
 	if hd2d_on and _hd2d_holder == null:
 		_build_hd2d()
-	_apply_hd2d(1.0 if hd2d_on else 0.0, _quality != "mid",
-		0.5 if _quality == "mid" else 1.0)
+	_apply_hd2d(1.0 if hd2d_on else 0.0,
+		_quality != "mid" and tier < 1,
+		0.25 if tier >= 2 else (0.5 if _quality == "mid"
+			or tier >= 1 else 1.0))
 	if _env_node != null and is_instance_valid(_env_node):
 		var env := _env_node.environment
 		env.glow_enabled = not _fast_mode and _quality != "low" \
-			and _quality != "mid"
-		env.fog_enabled = not _fast_mode and _quality != "low"
+			and _quality != "mid" and tier < 1
+		env.fog_enabled = not _fast_mode and _quality != "low" \
+			and tier < 3
 	_apply_shadow()
+	_apply_surface_tier_all()
 
 
 func _update_auto_quality(delta: float) -> void:
@@ -25687,7 +26191,9 @@ func _update_auto_quality(delta: float) -> void:
 		return
 	_quality_adjust_msec = now
 	_auto_scale = steps[idx]
-	get_viewport().scaling_3d_scale = _quality_scale()
+	# Tier change retunes shadow/glow/HD-2D/textures too,
+	# not just the render scale.
+	_apply_quality()
 
 
 func _build_hd2d() -> void:
