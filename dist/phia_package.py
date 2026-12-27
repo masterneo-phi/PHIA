@@ -10,9 +10,11 @@ bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.1\.\d+','v0.1.115',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.2.0',text)
     text=text.replace('俯角40度','俯角45度')
     text=text.replace('左上にオートマッピング、右上にCommand Pallet','右上にオートマッピング、その下にCommand Pallet')
+    if 'HD-2D表示' not in text:
+        text=text.replace('俯角45度','俯角45度。HD-2D表示（空気感を足す表示）が既定ONで、表示メニューでON/OFFできます。低スペックPCでは表示メニューの画質設定（自動・高・中・低）を中・低にしてください',1)
     if 'Operation not permitted' not in text:
         text=text.replace('xattr -cr PHIA.app','xattr -cr PHIA.app\n（全ファイル Operation not permitted になる場合は、展開先がダウンロード／デスクトップ等の保護フォルダや読み取り専用ボリュームの可能性があります。PHIAフォルダごとホームフォルダ直下など書き込みできる場所へ移してから実行するか、システム設定の「プライバシーとセキュリティ」から開いてください）')
     if enc=='cp932':

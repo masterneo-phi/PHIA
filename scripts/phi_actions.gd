@@ -144,6 +144,8 @@ const ACTIONS := {
 	"VoidHatchTrans": {"caption": "視界外: 網掛け半透明", "hint": "視界外セルを黒と灰色の網掛け半透明にする。チェックを外すと透過黒になる", "kind": "void-toggle"},
 	"Shadow": {"caption": "影", "hint": "影のON/OFF", "kind": "shadow-toggle"},
 	"Fast": {"caption": "高速表示", "hint": "高速表示を自動・常時・切で切り替える", "kind": "fast-cycle"},
+	"HD2D": {"caption": "HD-2D表示", "hint": "チルトシフト風ぼかし・光の筋・塵で空気感を足すHD-2D表示のON/OFF（画質「低」と高速表示中は自動で切）", "kind": "hd2d-toggle"},
+	"Quality": {"caption": "画質（自動・高・中・低）", "hint": "画質を自動・高・中・低で切り替える。低スペックでは中・低、自動はフレーム時間で解像度を調整", "kind": "quality-cycle"},
 	"OpenConfigFolder": {"caption": "設定フォルダを開く", "hint": "設定フォルダを開く", "kind": "open-config-folder"},
 	"CheckUpdate": {"caption": "更新を確認", "hint": "GitHub の最新リリースを確認する", "kind": "update-check"},
 	"VersionInfo": {"caption": "PHIA " + PhiVersion.VERSION, "hint": "バージョン情報を表示する", "kind": "about"},
@@ -155,7 +157,7 @@ const MENUS := [
 	{"name": "操作", "items": ["NewPrivWindow", "Loud", "TalkAdd", "SayAllTabs", "-", "SetCG", "ActionSay", "FakeAction", "-", "SendMail", "ReadMail", "DelMail", "-", "ChatMode", "Address", "ServerVersion"]},
 	{"name": "行動", "items": ["Equip", "Unequip", "-", "Talk", "Read", "Write", "Erase", "Board", "-", "Get", "Put", "Use", "Sort", "FloorItem", "-", "Spells", "Pay", "Hit", "Check", "Level", "Skills"]},
 	{"name": "魔法", "items": ["WizardEye", "PartyEye", "EagleEye", "Identify", "Search", "WizardLock", "Unlock", "Detect", "Create", "Analyze", "Forget", "Call", "Return", "-", "WizardLight", "EagleEyeText", "List", "WizList", "WizEye", "Destroy", "ChargeSpell", "Appear", "Disappear", "-", "Cast", "Cast1", "Cast2", "Cast3", "Cast4", "Cast5", "Cast6", "Cast7"]},
-	{"name": "表示", "items": ["M21x15", "M11x11", "MapSizeSetting", "DisplaySizeSetting", "CameraReset", "CameraFix", "Roof", "Shadow", "Fast", "VoidHatchTrans", "-", "LayoutToAllTabs", "-", "SSMap", "LogScrollStop", "AutoMap", "AutoMapSize", "AutoMapList", "DispMagic", "LogImage", "PlayBGM", "PlaySE", "MasterMagicAlways", "-", "LogAutoSave", "LogSave", "LogSaveDir", "LogSaveHtml", "LogDeleteFilter", "ImageWindow"]},
+	{"name": "表示", "items": ["M21x15", "M11x11", "MapSizeSetting", "DisplaySizeSetting", "CameraReset", "CameraFix", "Roof", "Shadow", "Fast", "HD2D", "Quality", "VoidHatchTrans", "-", "LayoutToAllTabs", "-", "SSMap", "LogScrollStop", "AutoMap", "AutoMapSize", "AutoMapList", "DispMagic", "LogImage", "PlayBGM", "PlaySE", "MasterMagicAlways", "-", "LogAutoSave", "LogSave", "LogSaveDir", "LogSaveHtml", "LogDeleteFilter", "ImageWindow"]},
 	{"name": "ツール", "items": ["UnewPanel", "SoundTest", "ChipViewer", "CharaViewer", "DetectList", "AnalyzeList", "ShortcutConfig", "OpenConfigFolder", "CheckUpdate", "VersionInfo"]},
 ]
 

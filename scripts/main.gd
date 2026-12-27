@@ -545,6 +545,15 @@ var _front_sample := false
 var _front_pitch := 10.0
 var _front_movie_dir := ""
 var _front_holder: Node3D = null
+var _morph_sample_path := ""
+var _morph_movie_dir := ""
+var _hd2d_sample_dir := ""
+var _hd2d_movie_dir := ""
+var _hd2d_holder: Node3D = null
+var _hd2d_overlay: ColorRect = null
+var _hd2d_rim: DirectionalLight3D = null
+var _morph_holder: Node3D = null
+var _morph_entries: Array = []
 var _show_sizes := false
 var _log_panel: PanelContainer
 var _chat_panel: PanelContainer
@@ -681,6 +690,17 @@ var _font_target_log := true
 
 
 var _shadow_enabled := true
+# HD-2D look (direction A standard, mainline 2026-12-27):
+# tilt-shift blur + bloom + shafts + dust + rim light.
+# Menu toggle, saved; quality low / fast display turn it off.
+var _hd2d_enabled := true
+# Quality preset: auto / high / mid / low (2026-12-27
+# low-spec pass).  Auto adjusts the 3D render scale from
+# the frame-time EMA; the rest follows the preset table.
+var _quality := "auto"
+var _auto_scale := 1.0
+var _frame_ema := 0.0
+var _quality_adjust_msec := 0
 var _connecting := false
 var _chrome_visible := false
 var _menu_bar_panel: PanelContainer
@@ -840,6 +860,14 @@ func _ready() -> void:
 		elif arg.begins_with("--front-sample="):
 			_chara_sample_path = arg.trim_prefix("--front-sample=")
 			_front_sample = true
+		elif arg.begins_with("--morph-sample="):
+			_morph_sample_path = arg.trim_prefix("--morph-sample=")
+		elif arg.begins_with("--morph-movie="):
+			_morph_movie_dir = arg.trim_prefix("--morph-movie=")
+		elif arg.begins_with("--hd2d-sample="):
+			_hd2d_sample_dir = arg.trim_prefix("--hd2d-sample=")
+		elif arg.begins_with("--hd2d-movie="):
+			_hd2d_movie_dir = arg.trim_prefix("--hd2d-movie=")
 		elif arg == "--show-sizes":
 			_show_sizes = true
 		elif arg == "--show-eagle":
@@ -867,6 +895,7 @@ func _ready() -> void:
 	_build_camera()
 	_build_ui()
 	_apply_config_to_ui()
+	_apply_quality()
 	_v012_init()
 	_refresh_connection_chrome()
 	if _test_features:
@@ -931,6 +960,33 @@ func _ready() -> void:
 			_run_test_tabs()
 	if _audit_graphics_path != "":
 		_run_audit_graphics(_audit_graphics_path)
+		get_tree().quit()
+	elif _hd2d_sample_dir != "" or _hd2d_movie_dir != "":
+		await _run_hd2d_sample()
+		get_tree().quit()
+		return
+	elif _morph_sample_path != "" or _morph_movie_dir != "":
+		_build_morph_sample(_morph_movie_dir != "")
+		if _morph_movie_dir != "":
+			DirAccess.make_dir_recursive_absolute(_morph_movie_dir)
+			for fi in 96:
+				_morph_movie_frame(fi)
+				await get_tree().process_frame
+				await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				var mimg := get_viewport().get_texture().get_image()
+				mimg.save_png(_morph_movie_dir.path_join(
+					"frame_%03d.png" % fi))
+			print("PHIA morph movie frames saved: ", _morph_movie_dir)
+			get_tree().quit()
+			return
+		await get_tree().process_frame
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var msimg := get_viewport().get_texture().get_image()
+		msimg.save_png(_morph_sample_path)
+		print("PHIA morph sample saved: ", _morph_sample_path, " ",
+			msimg.get_size())
 		get_tree().quit()
 	elif _chara_sample_path != "":
 		if _front_sample:
@@ -1046,8 +1102,10 @@ func _process(delta: float) -> void:
 	# report) goes up past 60 (2026-12-24 user request);
 	# vsync still caps the displayed rate at the panel.
 	# 15fps on the idle title; background tabs poll only.
-	var want_fps := 120 if (_menu_popup_open or _online or _connecting \
-			or not _held_moves.is_empty()) else 15
+	var quality_fps: int = int({"high": 120, "auto": 120,
+		"mid": 60, "low": 30}.get(_quality, 120))
+	var want_fps := quality_fps if (_menu_popup_open or _online \
+			or _connecting or not _held_moves.is_empty()) else 15
 	if Engine.max_fps != want_fps:
 		Engine.max_fps = want_fps
 	_refresh_mouse_cursor()
@@ -1074,6 +1132,7 @@ func _process(delta: float) -> void:
 	_check_bigmap_watchdog()
 	if _online:
 		_update_fast_mode()
+		_update_auto_quality(delta)
 	if _automap_image_pending and _automap_enabled \
 			and Time.get_ticks_msec() - _automap_image_msec >= (700 if _fast_mode else 200):
 		_automap_image_pending = false
@@ -2456,9 +2515,21 @@ func _build_town(sample: Dictionary, mapping: Dictionary) -> void:
 	# Slab tops below the lowered water surface (WATER_Y),
 	# so the diorama base never covers water cells.
 	_box(self, Vector3(0, -0.33, 0), Vector3(_map_w + 1.2, 0.14, _map_h + 1.2), rim_col)
+	var town_holder := Node3D.new()
+	add_child(town_holder)
+	var town_before := get_child_count()
 	for y in _map_h:
 		for x in _map_w:
 			_build_cell(x, y, _chip_opts_grid[y * _map_w + x])
+	_capture_into(town_holder, town_before)
+	var town_exclude: Array = _water_nodes.duplicate()
+	for b_v in _buildings:
+		for wn_v in ((b_v as Dictionary)["wall_nodes"] \
+				as Dictionary).values():
+			town_exclude.append(wn_v)
+	for lava_v in _lava_nodes:
+		town_exclude.append((lava_v as Dictionary).get("node"))
+	_batch_static(town_holder, town_exclude)
 	_build_roofs()
 	_build_overlays(_sample_overlays)
 	_build_objects(sample)
@@ -7487,8 +7558,13 @@ var _object_table: Dictionary = {}
 func _build_objects(sample: Dictionary) -> void:
 	if _object_table.is_empty():
 		_object_table = _load_json("res://data/object_parts.json")
+	var holder := Node3D.new()
+	add_child(holder)
+	var before := get_child_count()
 	for obj_v in sample.get("objects", []):
 		_build_object(obj_v)
+	_capture_into(holder, before)
+	_batch_static(holder)
 
 
 func _object_entry(graphic: String, dir_letter: String,
@@ -9934,6 +10010,10 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 	# graphic (_DEFAULT_GRA_BY_CODE, skin Chara/Index.txt).
 	var graphic := String(actor.get("graphic", "")).strip_edges()
 	var path := _find_graphic(graphic)
+	if actor.has("img_override"):
+		# Sample-only synthetic sheet (morph interpolation):
+		# graphic carries a unique cache-key name.
+		path = "img_override"
 	if graphic == "human" and path == "" \
 			and int(actor.get("default_code", 0)) != 0x40:
 		# The server sends graphic "human" with type code 0
@@ -9984,7 +10064,8 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 	if path == "":
 		return _build_unknown_question(root)
 	root.set_meta("graphic_used", graphic)
-	var img := Image.load_from_file(path)
+	var img: Image = actor["img_override"] if actor.has("img_override") \
+		else Image.load_from_file(path)
 	if img == null or img.get_width() < 96 or img.get_height() < 128:
 		push_warning("PHIA: graphic unreadable, unknown ? fallback: " + path)
 		return _build_unknown_question(root)
@@ -10026,7 +10107,7 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 			_grid_max_width(_sprite_grid(img, 3, true, 0), 32))
 		if fw >= 25 and sw >= 25:
 			dual = false
-	for frame in (1 if row >= 0 else 2):
+	for frame in (1 if row >= 0 or bool(actor.get("single_frame", false)) else 2):
 		var holder := Node3D.new()
 		holder.visible = frame == 0
 		root.add_child(holder)
@@ -10162,6 +10243,35 @@ void fragment() {
 		float g = sin(wp.x * 21.0 + wp.y * 13.0) * sin(wp.z * 17.0 - wp.y * 9.0);
 		col *= 1.0 + g * 0.004;
 	}
+	// v0.1.116 texture pass: smoothness and sheen live on the
+	// silhouette and the large surfaces only; the face class
+	// (code < 0.20) is untouched so eyes/mouth stay sharp.
+	float fres2 = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	if (code >= 0.20 && code < 0.39) {
+		// Skin: warm subsurface-style rim, no grain.
+		col = mix(col, col * vec3(1.06, 0.94, 0.90), fres2 * 0.55);
+	} else if (code >= 0.39 && code < 0.57) {
+		// Hair: anisotropic-style sheen band travelling with
+		// height plus fine strand streaks along Y.
+		float band = pow(clamp(1.0 - abs(NORMAL.y), 0.0, 1.0), 2.0);
+		float strand = sin(wp.x * 90.0 + wp.z * 70.0) * 0.5 + 0.5;
+		col *= 1.0 + band * 0.10 + (strand - 0.5) * 0.05;
+	} else if (code >= 0.57 && code < 0.74) {
+		// Cloth: faint weave on the large surfaces.
+		float weave = sin(wp.x * 140.0) * sin(wp.y * 140.0)
+			+ sin(wp.z * 140.0) * sin(wp.y * 140.0);
+		col *= 1.0 + weave * 0.012;
+	} else if (code >= 0.74 && code < 0.90) {
+		// Leather: pore grain, slightly deeper tone in creases
+		// (low areas of the world-space noise).
+		float pore = hash(floor(wp * 60.0));
+		col *= 0.97 + pore * 0.06;
+	} else if (code >= 0.90) {
+		// Metal: fake environment gradient by normal height so
+		// blades/armour read polished instead of flat grey.
+		float env_g = clamp(NORMAL.y * 0.5 + 0.5, 0.0, 1.0);
+		col = mix(col * 0.82, col * 1.18 + vec3(0.04), env_g);
+	}
 	ALBEDO = col;
 	ALPHA = 1.0;
 	ROUGHNESS = rough;
@@ -10170,8 +10280,9 @@ void fragment() {
 	CLEARCOAT = coat;
 	CLEARCOAT_ROUGHNESS = 0.42;
 	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
-	if (code > 0.39 && code < 0.57) EMISSION = col * fres * 0.08;
-	if (code >= 0.90) EMISSION = col * fres * 0.10;
+	if (code > 0.39 && code < 0.57) EMISSION = col * fres * 0.10;
+	if (code >= 0.90) EMISSION = col * fres * 0.12;
+	if (code >= 0.20 && code < 0.39) EMISSION = col * fres * 0.03;
 }
 """
 	if fade:
@@ -13941,6 +14052,77 @@ func _capture_into(holder: Node3D, before_count: int) -> void:
 		holder.add_child(child)
 
 
+
+func _batch_static(holder: Node3D, exclude: Array = []) -> void:
+	# Static terrain batching (2026-12-27 low-spec pass): merge
+	# a cell holder's plain opaque MeshInstance3D parts into
+	# one ArrayMesh per (material, cast_shadow, no_fade), so a
+	# 21x15 board stops paying ~15k draw calls for boxes.
+	# Excluded and left as individual nodes: ShaderMaterial
+	# parts (water / sky / magic), transparent materials,
+	# invisible parts, and anything the caller still animates
+	# or fades on its own (water nodes, lava, the wall-ghost
+	# holder).  no_fade is part of the key so ground slabs
+	# keep their fade exemption and wall parts keep fading.
+	# The merged node carries the same material, so the
+	# out-of-view alpha crossfade (_set_alpha material swap)
+	# works on it unchanged.
+	var excluded := {}
+	for n_v in exclude:
+		if is_instance_valid(n_v):
+			excluded[(n_v as Node).get_instance_id()] = true
+	var groups := {}
+	var stack: Array = []
+	for child in holder.get_children():
+		stack.append([child, Transform3D.IDENTITY])
+	while not stack.is_empty():
+		var entry: Array = stack.pop_back()
+		var node := entry[0] as Node
+		var xform: Transform3D = entry[1]
+		if excluded.has(node.get_instance_id()):
+			continue
+		if node is Node3D:
+			xform = xform * (node as Node3D).transform
+		var mi := node as MeshInstance3D
+		if mi != null and mi.visible and mi.mesh != null \
+				and mi.material_override is StandardMaterial3D:
+			var mat := mi.material_override as StandardMaterial3D
+			if mat.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED \
+					and mat.albedo_color.a >= 0.999:
+				var key := "%d|%d|%d" % [mat.get_instance_id(),
+					mi.cast_shadow,
+					1 if mi.has_meta("no_fade") else 0]
+				if not groups.has(key):
+					groups[key] = {"mat": mat,
+						"cast": mi.cast_shadow,
+						"no_fade": mi.has_meta("no_fade"),
+						"parts": []}
+				(groups[key]["parts"] as Array).append([mi, xform])
+				continue
+		for child in node.get_children():
+			stack.append([child, xform])
+	for key in groups.keys():
+		var g: Dictionary = groups[key]
+		var parts: Array = g["parts"]
+		if parts.size() < 2:
+			continue
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for part_v in parts:
+			var part: Array = part_v
+			var mi2 := part[0] as MeshInstance3D
+			for surf in mi2.mesh.get_surface_count():
+				st.append_from(mi2.mesh, surf, part[1])
+		var merged := MeshInstance3D.new()
+		merged.mesh = st.commit()
+		merged.material_override = g["mat"]
+		merged.cast_shadow = g["cast"]
+		if bool(g["no_fade"]):
+			merged.set_meta("no_fade", true)
+		holder.add_child(merged)
+		for part_v in parts:
+			((part_v as Array)[0] as Node).free()
+
 func _prof_add(key: String, t0: int) -> int:
 	var now := Time.get_ticks_usec()
 	_prof[key] = float(_prof.get(key, 0.0)) + float(now - t0) / 1000.0
@@ -14258,6 +14440,16 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			_prof["built_cells"] = float(_prof.get("built_cells", 0.0)) + 1.0
 			_build_cell(x, y, _chip_opts_grid[y * w + x])
 			_capture_into(holder, before)
+			var batch_exclude: Array = _water_nodes.slice(water_before)
+			var bid_pre: int = _cell_building[y * w + x]
+			if bid_pre >= 0:
+				var wn_pre: Variant = (_buildings[bid_pre]["wall_nodes"] \
+					as Dictionary).get(y * w + x)
+				if wn_pre != null:
+					batch_exclude.append(wn_pre)
+			for lava_v in _lava_nodes:
+				batch_exclude.append((lava_v as Dictionary).get("node"))
+			_batch_static(holder, batch_exclude)
 			var wall_node: Variant = null
 			var bid2: int = _cell_building[y * w + x]
 			if bid2 >= 0:
@@ -14408,6 +14600,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			"magnify": o.get("magnify"),
 			"name": String(o.get("name", ""))})
 		_capture_into(holder, before)
+		_batch_static(holder)
 		var anchor := Node3D.new()
 		anchor.position = _cell_pos(ox, oy)
 		holder.add_child(anchor)
@@ -14775,10 +14968,13 @@ func _apply_tod(delta: float) -> void:
 	if _tod_fade_ms > 0:
 		rate = clampf(3000.0 / float(_tod_fade_ms), 0.05, 3.0)
 	var k := minf(1.0, delta * rate)
-	_sun.light_energy = lerpf(_sun.light_energy, float(target[0]), k)
+	var hd2d_k := 1.275 if _hd2d_effective() else 1.0
+	_sun.light_energy = lerpf(_sun.light_energy,
+		float(target[0]) * hd2d_k, k)
 	_sun.light_color = _sun.light_color.lerp(target[2], k)
 	_env_node.environment.ambient_light_energy = lerpf(
-		_env_node.environment.ambient_light_energy, float(target[1]), k)
+		_env_node.environment.ambient_light_energy,
+		float(target[1]) * (0.9167 if _hd2d_effective() else 1.0), k)
 
 
 func _run_test_walk() -> void:
@@ -14954,11 +15150,7 @@ func _set_fast(on: bool) -> void:
 	# resolution and effects, so the texture quality the user
 	# asked for is what is seen whenever it can be inspected.
 	_fast_mode = on
-	_apply_shadow()
-	get_viewport().scaling_3d_scale = 0.5 if on else 1.0
-	if _env_node != null and is_instance_valid(_env_node):
-		_env_node.environment.fog_enabled = not on
-		_env_node.environment.glow_enabled = not on
+	_apply_quality()
 	print("PHIA fast mode: ", "on" if on else "off")
 
 
@@ -15142,6 +15334,7 @@ func _build_eagle_preview(event: Dictionary) -> Dictionary:
 		var node: Node = node_v
 		remove_child(node)
 		holder.add_child(node)
+	_batch_static(holder, _water_nodes.duplicate())
 	# Persons: default graphic, front, walking 2-frame.
 	var pairs: Array = []
 	for p_v in persons:
@@ -15965,6 +16158,10 @@ func _load_config(path: String = "") -> bool:
 		var pwh := int(cfg.get_value("phia", "window_h", 1024))
 		_window_height = pwh if pwh >= 240 else 1024
 	_shadow_enabled = bool(cfg.get_value("phia", "shadow", true))
+	_hd2d_enabled = bool(cfg.get_value("phia", "hd2d", true))
+	_quality = String(cfg.get_value("phia", "quality", "auto"))
+	if not (_quality in ["auto", "high", "mid", "low"]):
+		_quality = "auto"
 	_log_delete_tag = bool(cfg.get_value("phia", "log_delete_tag", false))
 	_log_save_time = bool(cfg.get_value("phia", "log_save_time", true))
 	if cfg.has_section_key("phia", "talk_x"):
@@ -16078,6 +16275,8 @@ func _save_config() -> void:
 	cfg.set_value("phia", "window_w", _window_width)
 	cfg.set_value("phia", "window_h", _window_height)
 	cfg.set_value("phia", "shadow", _shadow_enabled)
+	cfg.set_value("phia", "hd2d", _hd2d_enabled)
+	cfg.set_value("phia", "quality", _quality)
 	cfg.set_value("phia", "log_delete_tag", _log_delete_tag)
 	cfg.set_value("phia", "log_save_time", _log_save_time)
 	if _talk_button != null:
@@ -17561,14 +17760,21 @@ func _apply_shadow() -> void:
 	# shadow pass has essentially no casters to draw and the
 	# OFF / fast-display performance benefit is kept.
 	if _sun != null and is_instance_valid(_sun):
-		var on := _shadow_enabled and not _fast_mode
+		var on := _shadow_enabled and not _fast_mode \
+			and _quality != "low"
 		_sun.shadow_enabled = true
 		_sun.shadow_opacity = 1.0 if on else 0.0
-		_sun.shadow_blur = 1.6 if on else 0.0
+		_sun.shadow_blur = (1.5 if _hd2d_effective() else 1.6) \
+			if on else 0.0
+		# Mid quality: one orthogonal cascade instead of four
+		# splits (the shadow pass is a full extra draw of the
+		# board; low turns it off above).
 		_sun.directional_shadow_mode = \
-			DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if on \
-			else DirectionalLight3D.SHADOW_ORTHOGONAL
-		_sun.directional_shadow_max_distance = 60.0 if on else 0.01
+			DirectionalLight3D.SHADOW_ORTHOGONAL \
+			if (not on or _quality == "mid") \
+			else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+		_sun.directional_shadow_max_distance = \
+			(34.0 if _quality == "mid" else 60.0) if on else 0.01
 		_sun.shadow_caster_mask = 0xFFFFFFFF if on else 0
 
 
@@ -18685,6 +18891,8 @@ func _menu_check_state(action: String) -> int:
 		"Roof": return 1 if _roof_mode != "eaves" else 0
 		"VoidHatchTrans": return 1 if _void_style == "hatchtrans" else 0
 		"Shadow": return 1 if _shadow_enabled else 0
+		"HD2D": return 1 if _hd2d_enabled else 0
+		"Quality": return 1 if _quality == "auto" else 0
 		"Fast": return 1 if _fast_forced != 0 else 0
 		"SmoothScroll": return 1 if _smooth_scroll else 0
 		"MapAlignCenter": return 1 if _map_align == 0 else 0
@@ -19607,6 +19815,10 @@ func _do_action(action: String) -> void:
 			_toggle_shadow()
 		"fast-cycle":
 			_cycle_fast()
+		"hd2d-toggle":
+			_toggle_hd2d()
+		"quality-cycle":
+			_cycle_quality()
 		"smooth-scroll-toggle":
 			_smooth_scroll = not _smooth_scroll
 			_save_config()
@@ -22300,6 +22512,295 @@ func _build_front_sample() -> void:
 	_update_camera()
 
 
+# ------------------------------------------- morph animation sample
+## Sample only (2026-12-27 user request): interpolate the two
+## BMP walk frames so the animation moves smoothly instead of
+## toggling.  Method: per sprite row/size, signed-distance
+## fields of the two silhouettes are lerped and thresholded
+## (shape morph, not an alpha crossfade, so no ghost), colours
+## lerp where both frames are opaque and otherwise come from
+## the owning / nearest opaque pixel.  The intermediate sheet
+## (both frame slots = the intermediate) goes through the
+## ordinary voxel builder, so front/side solids, caps and
+## colours are exactly the live construction.  Production
+## would prebuild K intermediates per graphic and cycle them.
+
+func _chamfer_dist(dist: Array, w: int, h: int) -> Array:
+	var d := dist.duplicate()
+	var diag := 1.41421
+	for y in h:
+		for x in w:
+			var i := y * w + x
+			var v := float(d[i])
+			if x > 0:
+				v = minf(v, float(d[i - 1]) + 1.0)
+			if y > 0:
+				v = minf(v, float(d[i - w]) + 1.0)
+				if x > 0:
+					v = minf(v, float(d[i - w - 1]) + diag)
+				if x + 1 < w:
+					v = minf(v, float(d[i - w + 1]) + diag)
+			d[i] = v
+	for y in range(h - 1, -1, -1):
+		for x in range(w - 1, -1, -1):
+			var i := y * w + x
+			var v := float(d[i])
+			if x + 1 < w:
+				v = minf(v, float(d[i + 1]) + 1.0)
+			if y + 1 < h:
+				v = minf(v, float(d[i + w]) + 1.0)
+				if x + 1 < w:
+					v = minf(v, float(d[i + w + 1]) + diag)
+				if x > 0:
+					v = minf(v, float(d[i + w - 1]) + diag)
+			d[i] = v
+	return d
+
+
+func _grid_sdf(grid: Array, w: int, h: int) -> Array:
+	var to_trans: Array = []
+	var to_opaque: Array = []
+	to_trans.resize(w * h)
+	to_opaque.resize(w * h)
+	for i in w * h:
+		var opaque: bool = grid[i] != null
+		to_trans[i] = 999.0 if opaque else 0.0
+		to_opaque[i] = 0.0 if opaque else 999.0
+	to_trans = _chamfer_dist(to_trans, w, h)
+	to_opaque = _chamfer_dist(to_opaque, w, h)
+	var sdf: Array = []
+	sdf.resize(w * h)
+	for i in w * h:
+		sdf[i] = float(to_trans[i]) - float(to_opaque[i])
+	return sdf
+
+
+func _nearest_opaque_colour(grid: Array, w: int, h: int,
+		x: int, y: int) -> Array:
+	var best := Color(0.5, 0.5, 0.5)
+	var best_d := 1e9
+	for yy in h:
+		for xx in w:
+			var c: Variant = grid[yy * w + xx]
+			if c == null:
+				continue
+			var dd := float((xx - x) * (xx - x) + (yy - y) * (yy - y))
+			if dd < best_d:
+				best_d = dd
+				best = c
+	return [best, sqrt(best_d)]
+
+
+func _morph_sprite_image(img: Image, t: float,
+		only_debu: int = -1) -> Image:
+	var out := img.duplicate() as Image
+	for row in 4:
+		for debu in ([false, true] if only_debu < 0
+				else [only_debu == 1]):
+			var w := 32 if debu else 16
+			var h := 32
+			var ox := 32 if debu else 0
+			var ga := _sprite_grid(img, row, debu, 0)
+			var gb := _sprite_grid(img, row, debu, 1)
+			var sa := _grid_sdf(ga, w, h)
+			var sb := _grid_sdf(gb, w, h)
+			for y in h:
+				for x in w:
+					var i := y * w + x
+					var s := lerpf(float(sa[i]), float(sb[i]), t)
+					var col := KEY_COLOR
+					if s > 0.0:
+						var ca: Variant = ga[i]
+						var cb: Variant = gb[i]
+						if ca != null and cb != null:
+							col = (ca as Color).lerp(cb as Color, t)
+						elif ca != null:
+							col = ca
+						elif cb != null:
+							col = cb
+						else:
+							var na := _nearest_opaque_colour(ga, w, h, x, y)
+							var nb := _nearest_opaque_colour(gb, w, h, x, y)
+							col = (na[0] as Color) if float(na[1]) <= float(nb[1]) \
+								else (nb[0] as Color)
+						col.a = 1.0
+					out.set_pixel(ox + x, row * 32 + y, col)
+					out.set_pixel(ox + w + x, row * 32 + y, col)
+	return out
+
+
+func _morph_graphics() -> Array:
+	var graphics := ["LANU_Oyaji", "LANU_Oyaji:small", "elb_cat",
+		"konbu_cockatiel", "LANU_WolfK"]
+	var env_g := OS.get_environment("PHI_MORPH_GRAPHICS")
+	if env_g != "":
+		graphics = env_g.split(",", false)
+	return graphics
+
+
+func _build_morph_actor(parent: Node3D, graphic: String, debu: bool,
+		img: Image, t: float, pos: Vector3, rot_y: float) -> Node3D:
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation_degrees.y = rot_y
+	root.set_meta("view_fixed_yaw", 0.0)
+	root.scale = Vector3.ONE * 1.25
+	parent.add_child(root)
+	var before := _walk_actors.size()
+	if t < 0.0:
+		# Current live form: the two BMP frames toggled.
+		_build_voxel_actor(root, {"graphic": graphic,
+			"name": graphic, "dir": "S", "debu": debu}, true)
+	else:
+		var t0 := Time.get_ticks_msec()
+		var mimg := _morph_sprite_image(img, t, 1 if debu else 0)
+		_build_voxel_actor(root, {
+			"graphic": graphic + "#morph%.3f" % t,
+			"name": graphic, "dir": "S", "debu": debu,
+			"img_override": mimg, "single_frame": true,
+			"static": true}, true)
+		print("PHIA morph build ", graphic, " debu=", debu,
+			" t=", t, " ms=", Time.get_ticks_msec() - t0)
+	if _walk_actors.size() > before:
+		var entry: Dictionary = _walk_actors[_walk_actors.size() - 1]
+		_walk_actors.remove_at(_walk_actors.size() - 1)
+		root.set_meta("walk_frames", entry.get("frames", []))
+	return root
+
+
+func _build_morph_sample(movie: bool) -> void:
+	if _ui_layer != null:
+		_ui_layer.visible = false
+	var base_y := 9.0
+	var holder := Node3D.new()
+	_morph_holder = holder
+	add_child(holder)
+	var graphics := _morph_graphics()
+	var view_env := OS.get_environment("PHI_MORPH_VIEW")
+	var views := [0, 1]
+	if view_env == "front":
+		views = [0]
+	elif view_env == "side":
+		views = [1]
+	var cols := 2 if movie else views.size() * 5
+	_box(holder, Vector3(0, base_y - 0.26, 0),
+		Vector3(float(cols) * 2.3 + 2.0, 0.5, 2.0),
+		Color(0.42, 0.38, 0.33))
+	var backdrop := MeshInstance3D.new()
+	var bplane := PlaneMesh.new()
+	bplane.size = Vector2(float(cols) * 2.3 + 4.0,
+		float(graphics.size()) * 2.3 + 3.0)
+	backdrop.mesh = bplane
+	backdrop.position = Vector3(0,
+		base_y + float(graphics.size()) * 1.15, -3.8)
+	backdrop.rotation_degrees.x = 90.0
+	var bmat := StandardMaterial3D.new()
+	bmat.albedo_color = Color(0.16, 0.19, 0.26)
+	bmat.roughness = 1.0
+	backdrop.material_override = bmat
+	holder.add_child(backdrop)
+	for gi in graphics.size():
+		var spec := String(graphics[gi]).split(":")
+		var graphic := spec[0]
+		var debu := not (spec.size() > 1 and spec[1] == "small")
+		var path := _find_graphic(graphic)
+		var img := Image.load_from_file(path) if path != "" else null
+		var gy := base_y + float(graphics.size() - 1 - gi) * 2.3
+		var lab := _preview_label(
+			graphic + ("" if debu else " small"),
+			Vector3(-float(cols) * 1.15 - 0.6, gy + 0.8, 0.3), 40)
+		holder.add_child(lab)
+		if img == null:
+			continue
+		if movie:
+			var cur := _build_morph_actor(holder, graphic, debu,
+				img, -1.0, Vector3(-1.7, gy, 0.0), 0.0)
+			var morph_root := Node3D.new()
+			morph_root.position = Vector3(1.7, gy, 0.0)
+			holder.add_child(morph_root)
+			var steps: Array = []
+			for k in 9:
+				var step := _build_morph_actor(morph_root, graphic,
+					debu, img, float(k) / 8.0, Vector3.ZERO, 0.0)
+				step.visible = k == 0
+				steps.append(step)
+			_morph_entries.append({"cur": cur, "steps": steps})
+		else:
+			var ts := [0.0, 0.25, 0.5, 0.75, 1.0]
+			for vi in views.size():
+				var view: int = views[vi]
+				for ti in ts.size():
+					var cx := (float(vi * 5 + ti)
+						- float(cols - 1) / 2.0) * 2.3
+					_build_morph_actor(holder, graphic, debu, img,
+						float(ts[ti]), Vector3(cx, gy, 0.0),
+						0.0 if view == 0 else 90.0)
+	if movie:
+		for ci in 2:
+			var clab := _preview_label(
+				"current 2frame" if ci == 0 else "morph SDF",
+				Vector3(-1.7 if ci == 0 else 1.7,
+					base_y + float(graphics.size()) * 2.3 + 0.4, 0.3), 48)
+			holder.add_child(clab)
+	else:
+		var ts2 := [0.0, 0.25, 0.5, 0.75, 1.0]
+		for vi2 in views.size():
+			var view: int = views[vi2]
+			for ti in ts2.size():
+				var cx2 := (float(vi2 * 5 + ti)
+					- float(cols - 1) / 2.0) * 2.3
+				var tlab := _preview_label(
+					("F t=" if view == 0 else "R t=")
+					+ str(ts2[ti]),
+					Vector3(cx2,
+						base_y + float(graphics.size()) * 2.3 + 0.4, 0.3),
+					44)
+				holder.add_child(tlab)
+	_focus = Vector3(0, base_y + float(graphics.size()) * 1.15, -0.2)
+	_focus_target = _focus
+	_yaw = 0.0
+	_yaw_target = 0.0
+	_pitch = 10.0
+	_dist = 11.0 + float(graphics.size()) * 1.6 \
+		+ (2.0 if not movie else 0.0)
+	_dist_target = _dist
+	_update_camera()
+	for vent_v in _view_actors:
+		_apply_view_blend(vent_v, 1.0)
+
+
+func _morph_movie_frame(fi: int) -> void:
+	# 96 frames at 24fps: one full rotation, walk cycle period
+	# 0.6s (the live 0.30s toggle x2), morph t triangle wave
+	# quantised to the 9 prebuilt steps, bob/tilt following t.
+	var angle := float(fi) * 360.0 / 96.0
+	var phase := float(fi) / 24.0 / 0.6
+	var frac := phase - floorf(phase)
+	var t := frac * 2.0 if frac < 0.5 else 2.0 - frac * 2.0
+	var step_i := clampi(int(round(t * 8.0)), 0, 8)
+	var on := int(phase * 2.0) % 2 == 0
+	for entry_v in _morph_entries:
+		var entry: Dictionary = entry_v
+		var cur := entry["cur"] as Node3D
+		cur.rotation_degrees.y = angle
+		var frames: Array = cur.get_meta("walk_frames", [])
+		if frames.size() >= 2:
+			(frames[0] as Node3D).visible = on
+			(frames[1] as Node3D).visible = not on
+			(frames[1] as Node3D).position.y = 0.0 if on else 0.045
+			(frames[1] as Node3D).rotation_degrees.x = \
+				0.0 if on else -3.0
+		var steps: Array = entry["steps"]
+		for k in steps.size():
+			var step := steps[k] as Node3D
+			step.visible = k == step_i
+			step.rotation_degrees.y = angle
+			step.position.y = 0.045 * t
+			step.rotation_degrees.x = -3.0 * t
+	for vent_v in _view_actors:
+		_apply_view_blend(vent_v, 1.0)
+
+
 func _build_chara_preview(graphic: String) -> Dictionary:
 	var holder := Node3D.new()
 	var pairs: Array = []
@@ -22785,7 +23286,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.1.115")
+	check.call("version", VERSION == "0.2.0")
 	check.call("cloud shader fade uniform",
 		_cloud_mat(Color(0.3, 0.6, 1.0)).shader.code.contains(
 			"uniform float fade_alpha"))
@@ -23211,9 +23712,9 @@ func _run_test_v012() -> void:
 		and PhiVersion.about_text().contains("Godot "))
 	check.call("update check tag fallback",
 		PhiaFeatures.parse_latest_tag(
-			'[{"name":"v0.1.9"},{"name":"v0.2.0"},{"name":"test"}]')
-			== "v0.2.0"
-		and PhiaFeatures.version_is_newer("v0.2.0", VERSION)
+			'[{"name":"v0.1.9"},{"name":"v0.3.0"},{"name":"test"}]')
+			== "v0.3.0"
+		and PhiaFeatures.version_is_newer("v0.3.0", VERSION)
 		and not PhiaFeatures.version_is_newer("v" + VERSION, VERSION))
 	check.call("shortcut dialog NeoPHI contents",
 		sc_joined.contains("Alt+G") and sc_joined.contains("リスト")
@@ -23427,6 +23928,66 @@ func _run_test_v012() -> void:
 	_apply_shadow()
 	check.call("shadow on", _sun == null or _fast_mode \
 		or (_sun.shadow_enabled and _sun.shadow_opacity == 1.0))
+	# HD-2D mainline + quality presets (2026-12-27): standard
+	# on by default, menu toggle, low/fast suppress it, mid
+	# drops the blur overlay, scale follows the preset table.
+	var saved_quality := _quality
+	var saved_hd2d := _hd2d_enabled
+	_hd2d_enabled = true
+	_quality = "high"
+	_apply_quality()
+	check.call("hd2d standard on", _hd2d_effective()
+		and _hd2d_overlay != null and _hd2d_overlay.visible
+		and _hd2d_holder != null and _hd2d_holder.visible
+		and absf(get_viewport().scaling_3d_scale - 1.0) < 0.01)
+	_quality = "mid"
+	_apply_quality()
+	check.call("hd2d mid no blur overlay", _hd2d_effective()
+		and not _hd2d_overlay.visible
+		and absf(get_viewport().scaling_3d_scale - 0.75) < 0.01
+		and _sun.directional_shadow_mode
+			== DirectionalLight3D.SHADOW_ORTHOGONAL)
+	_quality = "low"
+	_apply_quality()
+	check.call("hd2d low off + scale + shadow off",
+		not _hd2d_effective() and not _hd2d_overlay.visible
+		and absf(get_viewport().scaling_3d_scale - 0.5) < 0.01
+		and _sun.shadow_opacity == 0.0
+		and Engine.physics_ticks_per_second == 60)
+	_quality = "high"
+	_set_fast(true)
+	check.call("hd2d fast display suppresses",
+		not _hd2d_effective() and not _hd2d_overlay.visible
+		and absf(get_viewport().scaling_3d_scale - 0.5) < 0.01)
+	_set_fast(false)
+	_hd2d_enabled = false
+	_apply_quality()
+	check.call("hd2d menu off", not _hd2d_effective()
+		and not _hd2d_overlay.visible
+		and _menu_check_state("HD2D") == 0)
+	_hd2d_enabled = saved_hd2d
+	_quality = saved_quality
+	_apply_quality()
+	check.call("quality menu state", _menu_check_state("Quality")
+		== (1 if _quality == "auto" else 0))
+	# Static batching: merged holder keeps material/no_fade
+	# and drops the individual parts.
+	var batch_holder := Node3D.new()
+	add_child(batch_holder)
+	for i in 6:
+		_no_fade(_box(batch_holder, Vector3(float(i), 0, 0),
+			Vector3.ONE, Color(0.5, 0.4, 0.3)))
+	_batch_static(batch_holder)
+	check.call("static batch merges parts",
+		batch_holder.get_child_count() == 1
+		and (batch_holder.get_child(0) as MeshInstance3D)
+			.has_meta("no_fade"))
+	batch_holder.free()
+	# Character texture pass: face class untouched marker.
+	check.call("chara texture face protected",
+		_voxel_material_enhanced().shader.code.contains(
+			"face class") or _voxel_material_enhanced()
+			.shader.code.contains("code < 0.20"))
 	# Eagle Eye: separate top-down window, main board untouched.
 	var eagle_cells: Array = []
 	for i in 11 * 7:
@@ -25038,3 +25599,317 @@ func _choose_graphics_dir() -> void:
 func _choose_config_folder() -> void:
 	OS.shell_open(_global_path(_config_file_path).get_base_dir())
 	_log("設定フォルダ: " + _global_path(_config_file_path).get_base_dir())
+
+
+# ------------------------------------------------------- HD-2D look
+## Direction A standard (sampled 2026-12-27, mainline the same
+## day by user decision): the solid characters/terrain stay as
+## they are; on top go a tilt-shift style top/bottom blur
+## (screen shader, the Compatibility renderer has no real
+## depth of field), stronger bloom, drifting dust particles,
+## fake light shafts and a warm rim light.  Display-menu
+## toggle (saved); quality low and fast display switch it off,
+## quality mid drops the fullscreen blur pass and halves the
+## particles.  The CLI sample below still shoots the levels.
+
+func _hd2d_effective() -> bool:
+	return _hd2d_enabled and not _fast_mode and _quality != "low"
+
+
+func _toggle_hd2d() -> void:
+	_hd2d_enabled = not _hd2d_enabled
+	_log("HD-2D表示: " + ("ON" if _hd2d_enabled else "OFF"))
+	_apply_quality()
+	_save_config()
+	_refresh_menu_checks()
+
+
+func _cycle_quality() -> void:
+	_quality = {"auto": "high", "high": "mid", "mid": "low",
+		"low": "auto"}.get(_quality, "auto")
+	_auto_scale = 1.0
+	_log("画質: " + {"auto": "自動", "high": "高", "mid": "中",
+		"low": "低"}[_quality])
+	_apply_quality()
+	_save_config()
+	_refresh_menu_checks()
+
+
+func _quality_scale() -> float:
+	var base: float = {"high": 1.0, "mid": 0.75, "low": 0.5}.get(
+		_quality, _auto_scale)
+	return minf(base, 0.5) if _fast_mode else base
+
+
+func _apply_quality() -> void:
+	# One place for the preset table (2026-12-27 low-spec
+	# pass): render scale, glow/fog, shadow tier (in
+	# _apply_shadow), HD-2D strength, physics rate.  Fast
+	# display still cuts scale/glow/fog/shadow/HD-2D while
+	# moving, on top of the preset.
+	Engine.physics_ticks_per_second = 60 if _quality == "low" else 120
+	RenderingServer.directional_shadow_atlas_set_size(
+		2048 if _quality == "mid" else 4096, false)
+	get_viewport().scaling_3d_scale = _quality_scale()
+	var hd2d_on := _hd2d_effective()
+	if hd2d_on and _hd2d_holder == null:
+		_build_hd2d()
+	_apply_hd2d(1.0 if hd2d_on else 0.0, _quality != "mid",
+		0.5 if _quality == "mid" else 1.0)
+	if _env_node != null and is_instance_valid(_env_node):
+		var env := _env_node.environment
+		env.glow_enabled = not _fast_mode and _quality != "low" \
+			and _quality != "mid"
+		env.fog_enabled = not _fast_mode and _quality != "low"
+	_apply_shadow()
+
+
+func _update_auto_quality(delta: float) -> void:
+	# Auto preset: step the 3D render scale from the frame
+	# time EMA (target ~60fps, hysteresis by 1s dwell and
+	# separate up/down thresholds so it does not hunt).
+	if _quality != "auto" or delta <= 0.0:
+		return
+	_frame_ema = delta if _frame_ema <= 0.0 \
+		else lerpf(_frame_ema, delta, 0.05)
+	var now := Time.get_ticks_msec()
+	if now - _quality_adjust_msec < 1000:
+		return
+	var steps := [1.0, 0.85, 0.7, 0.55]
+	var idx := steps.find(_auto_scale)
+	if idx < 0:
+		idx = 0
+	if _frame_ema > 0.019 and idx < steps.size() - 1:
+		idx += 1
+	elif _frame_ema < 0.011 and idx > 0:
+		idx -= 1
+	else:
+		return
+	_quality_adjust_msec = now
+	_auto_scale = steps[idx]
+	get_viewport().scaling_3d_scale = _quality_scale()
+
+
+func _build_hd2d() -> void:
+	if _hd2d_holder != null:
+		return
+	_hd2d_holder = Node3D.new()
+	add_child(_hd2d_holder)
+	# Warm rim/back light from the north so roofs and heads get
+	# an edge highlight against the dark surround (HD-2D air).
+	_hd2d_rim = DirectionalLight3D.new()
+	_hd2d_rim.rotation_degrees = Vector3(-24.0, 165.0, 0.0)
+	_hd2d_rim.light_color = Color(1.0, 0.86, 0.62)
+	_hd2d_rim.light_energy = 0.0
+	_hd2d_rim.shadow_enabled = false
+	add_child(_hd2d_rim)
+	# Fake light shafts: slanted additive gradient quads.
+	var shaft_sh := Shader.new()
+	shaft_sh.code = """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, fog_disabled;
+uniform float strength = 0.0;
+void fragment() {
+	float across = sin(UV.x * 3.14159);
+	float along = smoothstep(0.0, 0.35, UV.y) * (1.0 - smoothstep(0.55, 1.0, UV.y));
+	float a = across * across * along * 0.10 * strength;
+	ALBEDO = vec3(1.0, 0.88, 0.64);
+	ALPHA = a;
+}
+"""
+	for i in 6:
+		var mi := MeshInstance3D.new()
+		var quad := QuadMesh.new()
+		quad.size = Vector2(1.1 + float(i % 3) * 0.7, 15.0)
+		mi.mesh = quad
+		var sm := ShaderMaterial.new()
+		sm.shader = shaft_sh
+		mi.material_override = sm
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.position = Vector3(-7.5 + float(i) * 3.0, 4.6,
+			-3.5 + float(i % 2) * 3.4)
+		mi.rotation_degrees = Vector3(-18.0, 0.0, 24.0)
+		_hd2d_holder.add_child(mi)
+	# Drifting particles: fine dust in the light plus a few
+	# larger warm motes/leaves.  Two draw calls total.
+	_hd2d_particles(240, 0.035, Color(1.0, 0.94, 0.78, 0.55),
+		Vector3(0.16, -0.05, 0.05), 7.0)
+	_hd2d_particles(70, 0.075, Color(0.85, 0.95, 0.55, 0.5),
+		Vector3(0.30, -0.14, 0.10), 9.0)
+	# Tilt-shift overlay: blur grows toward the top/bottom of
+	# the frame (focus band stays on the board centre), plus a
+	# soft vignette and a warm grade.  One fullscreen pass.
+	_hd2d_overlay = ColorRect.new()
+	_hd2d_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hd2d_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var osh := Shader.new()
+	osh.code = """
+shader_type canvas_item;
+uniform sampler2D screen : hint_screen_texture, repeat_disable, filter_linear_mipmap;
+uniform float strength = 0.0;
+void fragment() {
+	float d = abs(UV.y - 0.47) * 2.0;
+	float band = smoothstep(0.42, 1.05, d);
+	float lod = band * band * strength * 3.2;
+	vec3 c = textureLod(screen, UV, lod).rgb;
+	float vig = 1.0 - 0.34 * strength * pow(length((UV - vec2(0.5, 0.47)) * vec2(1.15, 1.35)), 2.2);
+	c *= clamp(vig, 0.55, 1.0);
+	c = mix(c, c * vec3(1.05, 1.0, 0.92), 0.45 * strength);
+	COLOR = vec4(c, 1.0);
+}
+"""
+	var omat := ShaderMaterial.new()
+	omat.shader = osh
+	_hd2d_overlay.material = omat
+	_hd2d_overlay.visible = false
+	# Own canvas layer under the UI layer (1): the blur pass
+	# covers the 3D board only, menus/log/name plates stay
+	# sharp.
+	var overlay_layer := CanvasLayer.new()
+	overlay_layer.layer = 0
+	add_child(overlay_layer)
+	overlay_layer.add_child(_hd2d_overlay)
+
+
+func _hd2d_particles(amount: int, size: float, col: Color,
+		drift: Vector3, lifetime: float) -> void:
+	var p := GPUParticles3D.new()
+	p.amount = amount
+	p.lifetime = lifetime
+	p.preprocess = lifetime
+	p.randomness = 0.85
+	p.fixed_fps = 30
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = Vector3(10.5, 2.6, 7.5)
+	pm.direction = drift.normalized()
+	pm.spread = 38.0
+	pm.initial_velocity_min = drift.length() * 0.5
+	pm.initial_velocity_max = drift.length() * 1.5
+	pm.gravity = Vector3(0.0, -0.015, 0.0)
+	pm.damping_min = 0.0
+	pm.damping_max = 0.02
+	p.process_material = pm
+	var quad := QuadMesh.new()
+	quad.size = Vector2(size, size)
+	var qm := StandardMaterial3D.new()
+	qm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	qm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	qm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	qm.albedo_color = col
+	qm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	qm.no_depth_test = false
+	quad.material = qm
+	p.draw_pass_1 = quad
+	p.position = Vector3(0.0, 2.4, 0.0)
+	p.visibility_aabb = AABB(Vector3(-13, -3, -10), Vector3(26, 9, 20))
+	_hd2d_holder.add_child(p)
+
+
+func _apply_hd2d(s: float, overlay_on: bool = true,
+		particle_ratio: float = 1.0, sample: bool = false) -> void:
+	# s: 0 = current look, 0.5 weak, 1.0 standard, 1.5 strong.
+	# Mainline runs s=1 (standard) or 0; mid quality passes
+	# overlay_on=false and half particles.  Sun/ambient are
+	# set absolutely only for the sample: in the mainline the
+	# time-of-day lerp owns them and scales its target by
+	# _hd2d_effective() instead.
+	var env := _env_node.environment
+	env.glow_intensity = lerpf(0.35, 0.95, s)
+	env.glow_strength = lerpf(0.8, 1.35, s)
+	env.glow_bloom = lerpf(0.04, 0.13, s)
+	env.adjustment_saturation = lerpf(0.96, 1.09, s)
+	env.adjustment_contrast = lerpf(1.045, 1.09, s)
+	env.tonemap_exposure = lerpf(1.12, 1.17, s)
+	env.fog_density = lerpf(0.004, 0.0075, s)
+	if sample:
+		env.ambient_light_energy = lerpf(0.96, 0.88, s)
+	if _sun != null:
+		if sample:
+			_sun.light_energy = lerpf(0.80, 1.02, s)
+		_sun.shadow_blur = lerpf(1.6, 1.5, s)
+	if _fill != null:
+		_fill.light_energy = lerpf(0.85, 0.68, s)
+	if _hd2d_rim != null:
+		_hd2d_rim.light_energy = 0.42 * s
+	if _hd2d_holder != null:
+		_hd2d_holder.visible = s > 0.01
+		for child in _hd2d_holder.get_children():
+			var gp := child as GPUParticles3D
+			if gp != null:
+				gp.amount_ratio = particle_ratio
+			var mi := child as MeshInstance3D
+			if mi != null and mi.material_override is ShaderMaterial:
+				(mi.material_override as ShaderMaterial).set_shader_parameter(
+					"strength", s)
+	if _hd2d_overlay != null:
+		_hd2d_overlay.visible = s > 0.01 and overlay_on
+		(_hd2d_overlay.material as ShaderMaterial).set_shader_parameter(
+			"strength", s)
+
+
+func _hd2d_capture(path: String) -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	img.save_png(path)
+	print("PHIA hd2d saved: ", path, " ", img.get_size())
+
+
+func _hd2d_bench(label: String) -> void:
+	# Relative frame cost on this VM (software GL): 40 frames,
+	# report mean ms and draw calls.  Absolute numbers do not
+	# transfer to a real GPU; the delta and draw-call count do.
+	var t0 := Time.get_ticks_msec()
+	for i in 40:
+		await RenderingServer.frame_post_draw
+	var ms := float(Time.get_ticks_msec() - t0) / 40.0
+	var dc := RenderingServer.get_rendering_info(
+		RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+	var prim := RenderingServer.get_rendering_info(
+		RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
+	print("PHIA hd2d bench ", label, " ms/frame=", snappedf(ms, 0.1),
+		" draw_calls=", dc, " primitives=", prim)
+
+
+func _run_hd2d_sample() -> void:
+	if _ui_layer != null:
+		_ui_layer.visible = false
+	_build_hd2d()
+	_yaw = 0.0
+	_yaw_target = 0.0
+	_pitch = 43.0
+	_dist = 22.0
+	_dist_target = 22.0
+	_focus = Vector3(0.0, 0.4, 0.4)
+	_focus_target = _focus
+	_update_camera()
+	if _hd2d_sample_dir != "":
+		DirAccess.make_dir_recursive_absolute(_hd2d_sample_dir)
+		var levels := [["current", 0.0], ["weak", 0.5],
+			["standard", 1.0], ["strong", 1.5]]
+		for lv in levels:
+			_apply_hd2d(float(lv[1]), true, 1.0, true)
+			await _hd2d_capture(_hd2d_sample_dir.path_join(
+				"hd2d_" + String(lv[0]) + ".png"))
+			await _hd2d_bench(String(lv[0]))
+	if _hd2d_movie_dir != "":
+		# Same slow camera sway twice (current / standard) so
+		# the two passes can be laid side by side afterwards.
+		for pass_name in ["current", "standard"]:
+			var dir := _hd2d_movie_dir.path_join(pass_name)
+			DirAccess.make_dir_recursive_absolute(dir)
+			_apply_hd2d(0.0 if pass_name == "current" else 1.0,
+				true, 1.0, true)
+			for fi in 72:
+				var ph := float(fi) / 72.0
+				_yaw = sin(ph * TAU) * 9.0
+				_yaw_target = _yaw
+				_pitch = 43.0 + sin(ph * TAU * 2.0) * 2.5
+				_update_camera()
+				await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				var img := get_viewport().get_texture().get_image()
+				img.save_png(dir.path_join("frame_%03d.png" % fi))
+			print("PHIA hd2d movie pass saved: ", dir)

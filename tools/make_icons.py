@@ -58,6 +58,7 @@ ICONS = {
     "CameraReset": ("北", "#2e6b46"), "CameraFix": ("固", "#2e6b46"),
     "Roof": ("屋", "#6b4a2e"), "Shadow": ("影", "#555555"),
     "Fast": ("速", "#6b5a1e"), "Tod": ("時", "#6b5a1e"),
+    "HD2D": ("景", "#2e6b46"), "Quality": ("質", "#6b5a1e"),
     "SSMap": ("撮", "#3a4a6b"), "LogScrollStop": ("止", "#3a4a6b"),
     "AutoMap": ("図", "#2e6b46"), "AutoMapSize": ("拡", "#2e6b46"),
     "AutoMapList": ("地", "#2e6b46"), "DispMagic": ("軌", "#4a2e6b"),
@@ -97,7 +98,12 @@ for i in range(1, 8):
 def main():
     os.makedirs(OUT, exist_ok=True)
     font = ImageFont.truetype(FONT, 34)
+    # Hand-drawn icons: the generator must not overwrite them
+    # (2026-12-27: regeneration clobbered these five).
+    hand_drawn = {"CameraFix", "CameraReset", "Fast", "Roof", "Shadow"}
     for action, (glyph, colour) in sorted(ICONS.items()):
+        if action in hand_drawn:
+            continue
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
         d.rounded_rectangle([2, 2, 61, 61], radius=10, fill=colour,
