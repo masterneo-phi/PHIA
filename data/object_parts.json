@@ -56,7 +56,7 @@
    "part": "well"
   },
   "elb_ob02:B": {
-   "part": "crate_goods"
+   "part": "safe"
   },
   "elb_ob02:R": {
    "part": "piano",
@@ -86,13 +86,14 @@
    "part": "bookshelf"
   },
   "hondana": {
-   "part": "bookshelf"
+   "part": "bookshelf",
+   "small_part": "person"
   },
   "barrel": {
    "part": "barrel"
   },
   "mizuoke_phi": {
-   "part": "water_tub"
+   "part": "sink_counter"
   },
   "bm_sekihi:B": {
    "part": "inflate_row"
@@ -146,7 +147,8 @@
    "part": "cabbage"
   },
   "LANU_Carrot": {
-   "part": "pumpkin"
+   "part": "pumpkin",
+   "color": "#7a9e3f"
   },
   "bm_t_hako:B": {
    "part": "chest"
@@ -331,26 +333,27 @@
    "color": "#8a6a44"
   },
   "LANU_Piano": {
-   "part": "piano",
+   "part": "piano_grand",
    "color": "#2a2a30"
   },
   "LANU_CounterM1": {
-   "part": "counter"
+   "part": "sofa_obj"
   },
   "LANU_CounterM2": {
-   "part": "counter"
+   "part": "sofa_obj"
   },
   "LANU_CounterW1": {
-   "part": "counter"
+   "part": "sofa_obj"
   },
   "LANU_CounterW2": {
-   "part": "counter"
+   "part": "sofa_obj"
   },
   "LANU_ShelfT": {
    "part": "bookshelf"
   },
   "LANU_BarrelM": {
-   "part": "barrel"
+   "part": "barrel",
+   "small_part": "person"
   },
   "LANU_Basket": {
    "part": "person"
@@ -372,16 +375,13 @@
    "color": "#8a8d92"
   },
   "Rg_FlagBlue": {
-   "part": "flag",
-   "color": "#3a5aa8"
+   "part": "banner"
   },
   "Rg_FlagGray": {
-   "part": "flag",
-   "color": "#8a8d92"
+   "part": "banner"
   },
   "Rg_FlagRed": {
-   "part": "flag",
-   "color": "#c23b3b"
+   "part": "banner"
   },
   "Rg_FlagWBlue": {
    "part": "flag",
@@ -411,7 +411,8 @@
    "part": "tree_obj"
   },
   "tansu": {
-   "part": "cabinet"
+   "part": "cabinet",
+   "small_part": "person"
   },
   "bm_hako": {
    "part": "chest"
@@ -463,7 +464,7 @@
    "color": "#e8c84a"
   },
   "point:R": {
-   "part": "arrow"
+   "part": "arrow_east"
   },
   "point:F": {
    "part": "glow_marker",
@@ -480,7 +481,7 @@
    "part": "shield_sword"
   },
   "bm_kazari:F": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "bm_kazari:L": {
    "part": "armor_stand"
@@ -503,7 +504,7 @@
    "color": "#8a6a44"
   },
   "bm_mono:R": {
-   "part": "rockpile"
+   "part": "inflate_row"
   },
   "bm_mono:F": {
    "part": "globe"
@@ -544,7 +545,8 @@
    "part": "fence_obj"
   },
   "bm_hatake": {
-   "part": "field_plot"
+   "part": "field_plot",
+   "small_part": "person"
   },
   "LANU_Gotisou1": {
    "part": "banquet"
@@ -581,7 +583,7 @@
    "color": "#6b7278"
   },
   "bm_kguk:B": {
-   "part": "tree_obj"
+   "part": "tree_round"
   },
   "bm_kguk:R": {
    "part": "trash_bin",
@@ -674,7 +676,7 @@
    "color": "#7aa8e8"
   },
   "bm_n_hune:B": {
-   "part": "bollard"
+   "part": "inflate_row"
   },
   "bm_n_hune:R": {
    "part": "rope_coil"
@@ -704,20 +706,16 @@
    "part": "inflate_row"
   },
   "bm_d_tip:B": {
-   "part": "panel",
-   "color": "#4a4d52"
+   "part": "floor_plate"
   },
   "bm_d_tip:R": {
-   "part": "panel",
-   "color": "#7ac2e8"
+   "part": "floor_plate"
   },
   "bm_d_tip:F": {
-   "part": "panel",
-   "color": "#8a6a44"
+   "part": "floor_plate"
   },
   "bm_d_tip:L": {
-   "part": "panel",
-   "color": "#d8d4c8"
+   "part": "floor_plate"
   },
   "obj00:R": {
    "part": "gold_pile"
@@ -739,8 +737,7 @@
    "part": "brazier_unlit"
   },
   "LANU_Crystal:B": {
-   "part": "crystal",
-   "color": "#e84a4a"
+   "part": "brazier"
   },
   "LANU_Crystal:R": {
    "part": "crystal",
@@ -801,12 +798,12 @@
    "color": "#8a6a44"
   },
   "bm_smdh:B": {
-   "part": "machine",
-   "color": "#8a8d92"
+   "part": "gate",
+   "color": "#c23b3b"
   },
   "bm_smdh:R": {
-   "part": "chest",
-   "color": "#c23b3b"
+   "part": "gate",
+   "color": "#8a8d92"
   },
   "bm_smdh:F": {
    "part": "gate",
@@ -966,19 +963,23 @@
    "part": "inflate_row"
   },
   "LANU_BashaC": {
-   "part": "carriage"
+   "part": "carriage",
+   "small_part": "person"
   },
   "LANU_BashaG": {
    "part": "carriage",
-   "color": "#3a7a4a"
+   "color": "#3a7a4a",
+   "small_part": "person"
   },
   "LANU_BashaK": {
    "part": "carriage",
-   "color": "#2a2a30"
+   "color": "#2a2a30",
+   "small_part": "person"
   },
   "LANU_BashaW": {
    "part": "carriage",
-   "color": "#3a5aa8"
+   "color": "#3a5aa8",
+   "small_part": "person"
   },
   "LANU_BookB": {
    "part": "book_red",
@@ -1013,8 +1014,7 @@
    "color": "#7ac2e8"
   },
   "Hachiue01": {
-   "part": "flowers_pot",
-   "color": "#e85a7a"
+   "part": "inflate_row"
   },
   "elb_m02": {
    "part": "flowers",
@@ -1025,25 +1025,22 @@
    "color": "#4a7ae8"
   },
   "bm_treant": {
-   "part": "tree_obj"
+   "part": "tree_round"
   },
   "bm_ki": {
    "part": "tree_obj"
   },
   "LANU_Yggdrasi": {
-   "part": "tree_obj"
+   "part": "tree_round"
   },
   "Rg_Cannon": {
-   "part": "machine",
-   "color": "#3a5aa8"
+   "part": "inflate_row"
   },
   "Rg_Houdai": {
-   "part": "machine",
-   "color": "#4a4d52"
+   "part": "inflate_row"
   },
   "Rg_Houdai2": {
-   "part": "machine",
-   "color": "#6a6d72"
+   "part": "inflate_row"
   },
   "bm_kikai": {
    "part": "machine",
@@ -1063,74 +1060,61 @@
    "part": "fence_obj"
   },
   "bm_suisya": {
-   "part": "machine",
-   "color": "#7a5a38"
+   "part": "inflate_row"
   },
   "west_obj01": {
-   "part": "flag"
+   "part": "banner"
   },
   "west_obj04": {
-   "part": "flag"
+   "part": "banner"
   },
   "west_obj01:B": {
-   "part": "flag",
-   "color": "#c23b3b"
+   "part": "banner"
   },
   "west_obj01:R": {
-   "part": "flag",
-   "color": "#3a5aa8"
+   "part": "banner"
   },
   "west_obj01:F": {
-   "part": "flag",
-   "color": "#3a7a4a"
+   "part": "banner"
   },
   "west_obj01:L": {
-   "part": "flag",
-   "color": "#7a3aa8"
+   "part": "banner"
   },
   "west_obj04:B": {
-   "part": "flag",
-   "color": "#c23b3b"
+   "part": "banner"
   },
   "west_obj04:R": {
-   "part": "flag",
-   "color": "#3a5aa8"
+   "part": "banner"
   },
   "west_obj04:F": {
-   "part": "flag",
-   "color": "#3a7a4a"
+   "part": "banner"
   },
   "west_obj04:L": {
-   "part": "flag",
-   "color": "#7a3aa8"
+   "part": "banner"
   },
   "Arron1:B": {
    "part": "arrow"
   },
   "Arron1:R": {
-   "part": "arrow"
+   "part": "arrow_east"
   },
   "Arron1:F": {
    "part": "arrow_down"
   },
   "Arron1:L": {
-   "part": "arrow"
+   "part": "arrow_west"
   },
   "bm_y_yuka:B": {
-   "part": "panel",
-   "color": "#8a8d92"
+   "part": "floor_plate"
   },
   "bm_y_yuka:R": {
-   "part": "panel",
-   "color": "#8a8d92"
+   "part": "floor_plate"
   },
   "bm_y_yuka:F": {
-   "part": "panel",
-   "color": "#8a8d92"
+   "part": "floor_plate"
   },
   "bm_y_yuka:L": {
-   "part": "panel",
-   "color": "#8a8d92"
+   "part": "floor_plate"
   },
   "LANU_Dango:B": {
    "part": "pot"
@@ -1163,16 +1147,16 @@
    "part": "cabinet"
   },
   "LANU_Mahogany:F": {
-   "part": "lantern"
+   "part": "table_round"
   },
   "LANU_Mahogany:L": {
-   "part": "cabinet"
+   "part": "bed"
   },
   "arc_obj06:B": {
-   "part": "shield_sword"
+   "part": "armor_stand"
   },
   "arc_obj06:R": {
-   "part": "armor_stand"
+   "part": "cabinet"
   },
   "arc_obj06:F": {
    "part": "sword_stand"
@@ -1181,7 +1165,7 @@
    "part": "globe"
   },
   "bm_ajfe:B": {
-   "part": "gold_pile"
+   "part": "inflate_row"
   },
   "bm_ajfe:R": {
    "part": "crystal",
@@ -1192,13 +1176,13 @@
    "color": "#3ae87a"
   },
   "bm_ajfe:L": {
-   "part": "gold_pile"
+   "part": "inflate_row"
   },
   "bm_esag:B": {
-   "part": "panel"
+   "part": "invisible"
   },
   "bm_esag:R": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "bm_esag:F": {
    "part": "crystal",
@@ -1208,10 +1192,10 @@
    "part": "gold_pile"
   },
   "bm_esag2:B": {
-   "part": "panel"
+   "part": "invisible"
   },
   "bm_esag2:R": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "bm_esag2:F": {
    "part": "crystal",
@@ -1221,40 +1205,40 @@
    "part": "gold_pile"
   },
   "bm_hasi1:B": {
-   "part": "panel"
+   "part": "bridge_deck"
   },
   "bm_hasi1:R": {
-   "part": "panel"
+   "part": "bridge_deck"
   },
   "bm_hasi1:F": {
-   "part": "panel"
+   "part": "bridge_deck"
   },
   "bm_hasi1:L": {
-   "part": "panel"
+   "part": "bridge_deck"
   },
   "bm_hasi2:B": {
-   "part": "panel"
+   "part": "bridge_deck"
   },
   "bm_hasi2:R": {
-   "part": "panel"
+   "part": "bridge_deck"
   },
   "bm_hasi2:F": {
-   "part": "panel"
+   "part": "bridge_deck"
   },
   "bm_hasi2:L": {
-   "part": "panel"
+   "part": "bridge_deck"
   },
   "bm_kkzt:B": {
-   "part": "rockpile"
+   "part": "inflate_row"
   },
   "bm_kkzt:R": {
-   "part": "rockpile"
+   "part": "inflate_row"
   },
   "bm_kkzt:F": {
    "part": "rockpile"
   },
   "bm_kkzt:L": {
-   "part": "tower"
+   "part": "inflate_row"
   },
   "bm_nobori:B": {
    "part": "notice_board"
@@ -1269,40 +1253,40 @@
    "part": "banner"
   },
   "bm_s_butu:B": {
-   "part": "flowers_pot"
+   "part": "inflate_row"
   },
   "bm_s_butu:R": {
-   "part": "flowers_pot"
+   "part": "inflate_row"
   },
   "bm_s_butu:F": {
-   "part": "flowers_pot"
+   "part": "inflate_row"
   },
   "bm_s_butu:L": {
-   "part": "flowers_pot"
+   "part": "inflate_row"
   },
   "bm_sao:B": {
-   "part": "staff"
+   "part": "inflate_row"
   },
   "bm_sao:R": {
-   "part": "staff"
+   "part": "inflate_row"
   },
   "bm_sao:F": {
-   "part": "staff"
+   "part": "inflate_row"
   },
   "bm_sao:L": {
-   "part": "staff"
+   "part": "inflate_row"
   },
   "bm_sao_a:B": {
-   "part": "staff"
+   "part": "inflate_row"
   },
   "bm_sao_a:R": {
-   "part": "staff"
+   "part": "inflate_row"
   },
   "bm_sao_a:F": {
-   "part": "staff"
+   "part": "inflate_row"
   },
   "bm_sao_a:L": {
-   "part": "staff"
+   "part": "inflate_row"
   },
   "bm_tika:B": {
    "part": "inflate_row"
@@ -1341,28 +1325,28 @@
    "part": "fountain"
   },
   "obj_wp01:B": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "obj_wp01:R": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "obj_wp01:F": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "obj_wp01:L": {
-   "part": "staff"
+   "part": "inflate_row"
   },
   "obj_wp02:B": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "obj_wp02:R": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "obj_wp02:F": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "obj_wp02:L": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "zbm_komono2:B": {
    "part": "table_long"
@@ -1371,10 +1355,10 @@
    "part": "shield_sword"
   },
   "zbm_komono2:F": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "zbm_komono2:L": {
-   "part": "sword_stand"
+   "part": "inflate_row"
   },
   "zbm_komono3:B": {
    "part": "framed_map"
@@ -1392,13 +1376,14 @@
    "color": "#e8a8c8"
   },
   "zbm_natu:B": {
-   "part": "banner"
+   "part": "inflate_row"
   },
   "zbm_natu:R": {
-   "part": "tower"
+   "part": "inflate_row"
   },
   "zbm_natu:F": {
-   "part": "pumpkin"
+   "part": "pumpkin",
+   "color": "#3f9e4d"
   },
   "zbm_natu:L": {
    "part": "rockpile"
@@ -1428,7 +1413,7 @@
    "part": "framed_map"
   },
   "zbm_ryoutei2:B": {
-   "part": "signboard"
+   "part": "bookshelf"
   },
   "zbm_ryoutei2:R": {
    "part": "inflate_row"
@@ -1464,7 +1449,7 @@
    "part": "inflate_row"
   },
   "zbm_xmas:B": {
-   "part": "tree_obj"
+   "part": "tree_conifer"
   },
   "zbm_xmas:R": {
    "part": "inflate_row"
@@ -1561,7 +1546,7 @@
    "color": "#e8e8f0"
   },
   "t_castle:B": {
-   "part": "tower"
+   "part": "rockpile"
   },
   "t_castle:R": {
    "part": "magic_circle"
@@ -1573,17 +1558,16 @@
    "part": "tower"
   },
   "t_eobject:B": {
-   "part": "flag",
-   "color": "#3a5aa8"
+   "part": "inflate_row"
   },
   "t_eobject:R": {
-   "part": "barrel"
+   "part": "inflate_row"
   },
   "t_eobject:F": {
-   "part": "table_long"
+   "part": "inflate_row"
   },
   "t_eobject:L": {
-   "part": "table_long"
+   "part": "inflate_row"
   },
   "t_mimic:B": {
    "part": "chest"
@@ -1598,32 +1582,32 @@
    "part": "chest"
   },
   "t_slot": {
-   "part": "machine",
-   "color": "#8a8d92"
+   "part": "inflate_row",
+   "small_part": "person"
   },
   "t_slotG": {
-   "part": "machine",
-   "color": "#c8a83a"
+   "part": "inflate_row",
+   "small_part": "person"
   },
   "t_slotS": {
-   "part": "machine",
-   "color": "#b8bcc2"
+   "part": "inflate_row",
+   "small_part": "person"
   },
   "t_slotST": {
-   "part": "machine",
-   "color": "#6a6d72"
+   "part": "inflate_row",
+   "small_part": "person"
   },
   "t_slotX": {
-   "part": "machine",
-   "color": "#3a3d42"
+   "part": "inflate_row",
+   "small_part": "person"
   },
   "t_slotc": {
-   "part": "machine",
-   "color": "#a83b3b"
+   "part": "inflate_row",
+   "small_part": "person"
   },
   "t_slotcx": {
-   "part": "machine",
-   "color": "#a83b3b"
+   "part": "inflate_row",
+   "small_part": "person"
   },
   "t_town1:B": {
    "part": "tower"
@@ -1632,10 +1616,10 @@
    "part": "tower"
   },
   "t_town1:F": {
-   "part": "tree_obj"
+   "part": "inflate_row"
   },
   "t_town1:L": {
-   "part": "carriage"
+   "part": "inflate_row"
   },
   "bm_ubbn:B": {
    "part": "lantern"
@@ -1716,6 +1700,50 @@
    "part": "inflate_row"
   },
   "t_dwo:L": {
+   "part": "inflate_row"
+  },
+  "LANU_Bench:R": {
+   "part": "flowers_box"
+  },
+  "LANU_Bench:L": {
+   "part": "flowers_pot"
+  },
+  "LANU_Bench:B": {
+   "part": "bench",
+   "color": "#8a6a44"
+  },
+  "LANU_Bench:F": {
+   "part": "bench",
+   "color": "#8a6a44"
+  },
+  "LANU_Gotisou1:B": {
+   "part": "inflate_row"
+  },
+  "LANU_Gotisou2:B": {
+   "part": "inflate_row"
+  },
+  "LANU_Gotisou2:L": {
+   "part": "inflate_row"
+  },
+  "bm_hako:B": {
+   "part": "inflate_row"
+  },
+  "bm_ki:B": {
+   "part": "tree_conifer"
+  },
+  "bm_ki:R": {
+   "part": "inflate_row"
+  },
+  "bm_ki:F": {
+   "part": "hedge_obj"
+  },
+  "bm_ki:L": {
+   "part": "hedge_obj"
+  },
+  "bm_saku:R": {
+   "part": "stump"
+  },
+  "Air-ship01": {
    "part": "inflate_row"
   }
  },

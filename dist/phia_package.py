@@ -10,7 +10,7 @@ bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.\d+\.\d+','v0.2.3',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.2.4',text)
     text=text.replace('俯角40度','俯角45度')
     text=text.replace('左上にオートマッピング、右上にCommand Pallet','右上にオートマッピング、その下にCommand Pallet')
     if '補完アニメーション' not in text:

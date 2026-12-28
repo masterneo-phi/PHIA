@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="PHIA"
-config/version="0.2.3"
+config/version="0.2.4"
 config/icon="res://assets/icon.png"
 boot_splash/bg_color=Color(0.063, 0.102, 0.188, 1)
 boot_splash/image="res://assets/title_logo.png"
@@ -22,6 +22,8 @@ window/stretch/aspect="expand"
 window/handheld/orientation="landscape"
 
 [rendering]
+
+environment/defaults/default_clear_color=Color(0.063, 0.102, 0.188, 1)
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"

@@ -219,13 +219,12 @@ var _walk_actors: Array = []      # {frames: [Node3D, Node3D], phase: float}
 # first board never pay for them.  Until a graphic's steps
 # arrive its actor keeps the plain 2-frame toggle, then
 # smoothing fades in step by step (nearest ready step).
-# Step count follows the quality preset: high 8 divisions,
-# mid 4, low 2 frames = current toggle; auto follows its
-# tier (0-1: 8, 2: 4, 3: toggle).
+# Step count is always 8 divisions: quality stages
+# differ only in frame-rate cap (2026-12-28).
 # v3: stronger corner rounding (2026-12-28 live report:
 # graphics read square, the rounding had become invisible);
 # cached steps from v2 are the old square solids.
-const MORPH_CACHE_VERSION := 3
+const MORPH_CACHE_VERSION := 4
 var _morph_queue: Array = []
 var _morph_queued: Dictionary = {}
 var _morph_results: Array = []
@@ -639,6 +638,10 @@ var _compass_view: Control
 var _cursor_cache: Dictionary = {}
 var _cursor_now := ""
 var _title_overlay: Control
+# False until the first title frame has been presented and
+# the rest of the UI built; _process/_input stay out of
+# the half-built UI meanwhile (2026-12-28 startup report).
+var _startup_complete := false
 var _title_logo: TextureRect
 var _explicit_map := false
 var _roof_cli := false
@@ -955,11 +958,12 @@ func _ready() -> void:
 		if need_town and FileAccess.file_exists(_map_path) else {}
 	_build_environment(String(sample.get("style", "")))
 	_build_camera()
-	_build_ui()
+	await _build_ui()
 	_apply_config_to_ui()
 	_apply_quality()
 	_v012_init()
 	_refresh_connection_chrome()
+	_startup_complete = true
 	if _test_features:
 		_chrome_visible = true
 		_refresh_connection_chrome()
@@ -1147,12 +1151,16 @@ func _exit_tree() -> void:
 
 
 func _physics_process(_delta: float) -> void:
+	if not _startup_complete:
+		return
 	# 120Hz: held-key repeat pacing independent of render fps
 	# and board rebuild cost.
 	_repeat_ticks()
 
 
 func _process(delta: float) -> void:
+	if not _startup_complete:
+		return
 	if _pin_bottom_pending:
 		_pin_bottom_pending = false
 		_pin_log_bottom()
@@ -1186,13 +1194,16 @@ func _process(delta: float) -> void:
 	# report) goes up past 60 (2026-12-24 user request);
 	# vsync still caps the displayed rate at the panel.
 	# 15fps on the idle title; background tabs poll only.
-	# Quality stages consolidated (2026-12-28 user
-	# direction): auto/high/low only, differentiated
-	# mainly by frame-rate cap (60/120/30) since pixel
-	# cost differences barely showed on a real GPU;
-	# auto additionally steps render scale/effects from
-	# frame time, which absorbs the old fast-display
-	# cuts, so there is no separate fast-display setting.
+	# Quality stages (2026-12-28 user direction, final
+	# form): the picture is identical at every stage and
+	# only the frame-rate cap differs -- high 120, auto
+	# 60, low 30.  Lowering render scale/effects did not
+	# speed the game up on a real GPU (board-rebuild CPU
+	# dominates), it only read as coarser with more lag,
+	# and the conversion itself (render-target resize,
+	# material/shadow re-apply, morph regeneration) is
+	# pure cost.  HD-2D and shadow keep their own menu
+	# toggles for anyone who wants them off.
 	var quality_fps: int = int({"high": 120, "auto": 60,
 		"low": 30}.get(_quality, 60))
 	# Idle cap (speed pass #3): standing still online drops
@@ -1391,6 +1402,8 @@ func _update_zzz() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not _startup_complete:
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -1791,6 +1804,24 @@ func _clear_vis_fades() -> void:
 func _build_ui() -> void:
 	_ui_layer = CanvasLayer.new()
 	add_child(_ui_layer)
+	# Title first, and present it before building the rest
+	# (2026-12-28 live report: the boot-splash title showed,
+	# then the wallpaper vanished into grey).  The splash is
+	# only held until the first presented frame; everything
+	# in _ready before that frame (saved-window resize, the
+	# map-mask wallpaper load, log/chat/menu construction,
+	# seconds on the VM) ran with the splash already gone
+	# and the window showing the default grey clear colour
+	# on Windows/macOS.  Building just the title overlay and
+	# awaiting its presentation keeps the same picture on
+	# screen while the heavy UI construction continues
+	# behind it.  The map mask (wallpaper load) and the rest
+	# follow; _refresh_connection_chrome restores the
+	# title-under-floats/menu order at the end of startup.
+	_build_title_overlay()
+	if DisplayServer.get_name() != "headless":
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
 	_build_map_mask()
 	_fx_overlay = preload("res://scripts/fx_overlay.gd").new()
 	_ui_layer.add_child(_fx_overlay)
@@ -1817,7 +1848,6 @@ func _build_ui() -> void:
 	status_band.position = Vector2(16, 104)
 	status_band.visible = false
 	_ui_layer.add_child(status_band)
-	_build_title_overlay()
 	_build_log_chat_windows()
 	_compass_label = Label.new()
 	_compass_label.position = Vector2(1130, 380)
@@ -2243,13 +2273,15 @@ func _log_entry_bbcode(entry: Dictionary) -> String:
 		out += "[color=%s]%s%s[/color]" % [col, _bb_escape(prefix), body]
 	else:
 		out += _bb_escape(prefix) + body
-	# Hard reset per entry: board (BBS) listings carry
-	# colour/underline tags whose closers RichTextLabel
-	# can drop across append boundaries, leaving blue
-	# underlined text that never returns to normal
-	# (2026-12-28 live report).  Unmatched closers are
-	# ignored, matched ones end any leaked state.
-	return out + "[/u][/b][/i][/s][/color][/font_size]"
+	# No hard-reset closers here: PhiTags.to_bbcode already
+	# balances every tag it opens and drops unmatched
+	# closers in board text, and the time/system wrappers
+	# above are balanced too.  The unconditional
+	# "[/u][/b][/i][/s][/color][/font_size]" reset added
+	# 2026-12-28 assumed RichTextLabel ignores unmatched
+	# closers; it does not -- it prints them verbatim at
+	# the end of every log line (same-day live report).
+	return out
 
 
 func _flush_log_buffer() -> void:
@@ -3573,14 +3605,18 @@ func _detect_buildings() -> void:
 			# houses near the window edge.  Plaza
 			# protection stays via unique-door count,
 			# floor dominance and wall perimeter.
-			var roofable := key in ["interior", "rooftop",
-					"atrium"] \
-				and cells.size() >= 4 and cells.size() <= 96 \
-				and door_cells.size() <= 3 \
-				and floors * 5 >= cells.size() * 3 \
-				and float(cells.size()) / float(bbox_area) >= 0.40 \
-				and perim > 0 \
-				and float(perim_wall) >= float(perim) * 0.6
+			# Initial setting restored (2026-12-28 user: roofs
+			# still never appear, put it back to the first
+			# setting for now).  The strict gates added
+			# 2026-12-23 (size / door count / floor share /
+			# rectangularity / wall perimeter / board edge)
+			# and the 2026-12-28 relaxation both left live
+			# towns roofless, so an interior / atrium /
+			# rooftop pocket is roofable unconditionally
+			# again, as at first.  Courtyard / balcony stay
+			# unroofed.  Plaza/street pockets will roof too:
+			# that is the known cost of the initial setting.
+			var roofable := true
 			for idx in cells:
 				(b[key] as Dictionary)[idx] = true
 				if roofable:
@@ -3644,11 +3680,11 @@ func _detect_buildings() -> void:
 								fdoors[fny * _map_w + fnx] = true
 			var fbbox := maxi((fmax_x - fmin_x + 1) \
 				* (fmax_y - fmin_y + 1), 1)
-			if fcells.size() < 4 or fcells.size() > 96 \
-					or fdoors.size() > 3 or fperim <= 0 \
-					or float(fwall) < float(fperim) * 0.65 \
-					or float(fcells.size()) / float(fbbox) < 0.40 \
-					or ftouch.is_empty():
+			# Initial setting restored (2026-12-28): no door /
+			# wall-ratio / shape gates on open rooms either;
+			# a floor component of 4+ cells touching a wall
+			# building is a room that may carry a roof.
+			if fcells.is_empty() or ftouch.is_empty():
 				continue
 			var fbest := -1
 			var fbest_n := -1
@@ -3764,21 +3800,18 @@ func _finish_building(b: Dictionary) -> void:
 	if roof_style == "":
 		roof_style = String(defaults.get("roof_style", "gable"))
 	if (b.get("roofable", {}) as Dictionary).is_empty():
-		# No room-like pocket: a wall ring, town wall, cliff mass
-		# or street-enclosing wall network is not a house and
-		# never gets a roof, in any mode.
-		roof_style = "none"
-		roof_specified = false
-		b["roof_specified"] = false
-	# Majority only: one bars/cliff cell in a merged wall
-	# network used to kill every roof in the town
-	# (2026-12-28 report).  A mostly-glass/rock building
-	# still gets no roof.
-	no_roof = no_roof_n * 2 > maxi((b["walls"] as Dictionary).size(), 1)
-	if no_roof:
-		roof_style = "none"
-		roof_specified = false
-		b["roof_specified"] = false
+		# Earliest unconditional form restored (2026-12-28
+		# user: "the very first, when roofs came out
+		# unconditionally"): every wall component roofs
+		# over its footprint, facade-only buildings too,
+		# with no house-like / glass / rock exception.
+		# Roof display itself stays opt-in (default OFF,
+		# eaves only), so this only affects roof-ON mode.
+		for widx3 in b["walls"]:
+			(b["roofable"] as Dictionary)[widx3] = true
+	no_roof = false
+	if roof_style == "none":
+		roof_style = "gable"
 	b["roof_style"] = roof_style
 
 
@@ -5109,19 +5142,37 @@ func _variant_cell(p: Vector3, x: int, y: int, part: String) -> void:
 				_sphere(self, p + Vector3(hx2, hy2, 0.48), 0.17,
 					dark if hi2 % 2 == 0 else light, Vector3(1, 1, 0.55), 0.0, true)
 		"bush":
-			_sphere(self, p + Vector3(0, 0.48, 0), 0.50, base, Vector3(1.05, 0.95, 1.05), 0.0, true)
-			_sphere(self, p + Vector3(-0.28, 0.34, 0.22), 0.34, dark, Vector3.ONE, 0.0, true)
-			_sphere(self, p + Vector3(0.30, 0.38, -0.20), 0.36, light, Vector3.ONE, 0.0, true)
+			# Leaf-cluster mound, not three smooth spheres
+			# (2026-12-28 full-graphic audit).
+			_flower_cluster(self, base, p + Vector3(0, 0.36, 0),
+				Vector3(0.44, 0.34, 0.44), 34, 515)
 		"statue":
 			_box(self, p + Vector3(0, 0.22, 0), Vector3(0.62, 0.44, 0.62), dark)
 			_cylinder(self, p + Vector3(0, 0.85, 0), 0.20, 0.85, base)
 			_sphere(self, p + Vector3(0, 1.45, 0), 0.22, light)
 		"flowerbed":
-			_box(self, p + Vector3(0, 0.14, 0), Vector3(0.92, 0.28, 0.92), dark)
-			_sphere(self, p + Vector3(0, 0.36, 0), 0.44, base, Vector3(1.05, 0.55, 1.05), 0.0, true)
-			for i in 6:
-				var a := i * 1.05
-				_sphere(self, p + Vector3(cos(a) * 0.28, 0.52, sin(a) * 0.28), 0.09, acc)
+			# TownMap / Town_Night chip 9 viewed: a flowerbed
+			# between four grey stone corner posts capped with
+			# blue orbs, green foliage with red/pink blossoms
+			# over cobble ground.  Not a mound with balls on it
+			# (2026-12-28 live report).
+			_box(self, p + Vector3(0, 0.06, 0),
+				Vector3(0.96, 0.12, 0.96), Color(0.24, 0.17, 0.11))
+			for sx in [-0.42, 0.42]:
+				for sz in [-0.42, 0.42]:
+					_box(self, p + Vector3(sx, 0.24, sz),
+						Vector3(0.16, 0.48, 0.16),
+						Color(0.42, 0.42, 0.45))
+					_box(self, p + Vector3(sx, 0.50, sz),
+						Vector3(0.20, 0.06, 0.20),
+						Color(0.72, 0.70, 0.66))
+					_sphere(self, p + Vector3(sx, 0.62, sz), 0.085,
+						Color(0.16, 0.24, 0.95), Vector3.ONE, 0.25)
+			var fcol := acc
+			if fcol.s < 0.25:
+				fcol = Color(0.88, 0.28, 0.38)
+			_flower_cluster(self, fcol, p + Vector3(0, 0.34, 0),
+				Vector3(0.38, 0.30, 0.38), 30, 4242)
 		"bamboo":
 			for i in 5:
 				var bx := -0.34 + i * 0.17
@@ -8258,6 +8309,16 @@ func _build_object(obj: Dictionary) -> void:
 		_obj_simple(root, part, col)
 		return
 	match part:
+		"invisible": pass  # blank BMP row: nothing drawn
+		"bridge_deck": _obj_bridge_deck(root, col)
+		"floor_plate": _obj_floor_plate(root, col)
+		"sofa_obj": _obj_sofa(root, col)
+		"hedge_obj": _obj_hedge(root, col)
+		"tree_round": _obj_tree_round(root, col)
+		"tree_conifer": _obj_tree_conifer(root, col)
+		"piano_grand": _obj_piano_grand(root, col)
+		"arrow_east": _obj_arrow_side(root, 1)
+		"arrow_west": _obj_arrow_side(root, -1)
 		"table_round": _obj_table_round(root, col)
 		"table_long": _obj_table_long(root, col)
 		"counter": _obj_counter(root, col)
@@ -8325,7 +8386,7 @@ func _build_object(obj: Dictionary) -> void:
 		"corpse": _obj_corpse_fallback(root, col)
 		"arrow": _obj_arrow(root, false)
 		"arrow_down": _obj_arrow(root, true)
-		"pumpkin": _obj_pumpkin(root)
+		"pumpkin": _obj_pumpkin(root, col)
 		"piano": _obj_piano(root, col)
 		"bench": _obj_bench(root, col)
 		"machine": _obj_machine(root, col)
@@ -8727,12 +8788,14 @@ func _obj_arrow(r: Node3D, down: bool) -> void:
 		head.rotation_degrees.x = 180.0
 
 
-func _obj_pumpkin(r: Node3D) -> void:
-	# LANU_Carrot large frame is pumpkins, not carrots.
+func _obj_pumpkin(r: Node3D, col: Color) -> void:
+	# LANU_Carrot large frame is pumpkins (green), zbm_natu:F
+	# is watermelon: wear the entry/row colour, not fixed
+	# orange (2026-12-28 full-graphic audit).
 	_box(r, Vector3(0, 0.07, 0), Vector3(0.92, 0.14, 0.92), Color(0.42, 0.33, 0.23))
 	for dx in [-0.26, 0.26]:
 		for dz in [-0.26, 0.26]:
-			_sphere(r, Vector3(dx, 0.26, dz), 0.23, Color(0.90, 0.52, 0.16),
+			_sphere(r, Vector3(dx, 0.26, dz), 0.23, col,
 				Vector3(1, 0.78, 1))
 			_cylinder(r, Vector3(dx, 0.46, dz), 0.035, 0.10, Color(0.35, 0.55, 0.28))
 
@@ -8790,6 +8853,89 @@ func _obj_tree_obj(r: Node3D, col: Color) -> void:
 			Vector3(0.72, 0.04, 0.16), col)
 		leaf.rotation_degrees.y = -rad_to_deg(a)
 		leaf.rotation_degrees.z = -18.0
+
+
+func _obj_tree_round(r: Node3D, col: Color) -> void:
+	col = Color(0.16, 0.42, 0.20).lerp(col, 0.35)
+	# Broadleaf tree (bm_treant / Yggdrasil / bm_kguk:B):
+	# trunk + clustered leaf masses, not the palm fronds
+	# every tree used to share (2026-12-28 audit).
+	_cylinder(r, Vector3(0, 0.45, 0), 0.10, 0.9, _obj_dark.lightened(0.2))
+	for i in 9:
+		var a := TAU * float(i) / 9.0
+		var rr := 0.30 if i < 6 else 0.14
+		var yy := 1.05 if i < 6 else 1.38
+		_sphere(r, Vector3(cos(a) * rr, yy, sin(a) * rr), 0.30,
+			col.darkened(0.08 * float(i % 3)), Vector3(1, 0.85, 1))
+	_sphere(r, Vector3(0, 1.22, 0), 0.42, col, Vector3(1, 0.9, 1))
+
+
+func _obj_tree_conifer(r: Node3D, col: Color) -> void:
+	col = Color(0.10, 0.34, 0.18).lerp(col, 0.30)
+	# Pine / Christmas tree (bm_ki:B, zbm_xmas:B): stacked
+	# tapering tiers.
+	_cylinder(r, Vector3(0, 0.22, 0), 0.09, 0.44, _obj_dark.lightened(0.2))
+	for i in 4:
+		var t := float(i)
+		_cone(r, Vector3(0, 0.55 + t * 0.34, 0), 0.52 - t * 0.11,
+			0.62, col.darkened(0.06 * t))
+
+
+func _obj_bridge_deck(r: Node3D, col: Color) -> void:
+	# bm_hasi bridge rows are a horizontal deck, not an
+	# upright panel (2026-12-28 audit).
+	for i in 5:
+		_box(r, Vector3(-0.4 + 0.2 * float(i), 0.10, 0),
+			Vector3(0.18, 0.08, 0.96), col.darkened(0.05 * float(i % 2)))
+	for dz in [-0.44, 0.44]:
+		_box(r, Vector3(0, 0.34, dz), Vector3(0.96, 0.05, 0.05), _obj_dark)
+		for dx in [-0.44, 0.0, 0.44]:
+			_cylinder(r, Vector3(dx, 0.22, dz), 0.03, 0.28, _obj_dark)
+
+
+func _obj_floor_plate(r: Node3D, col: Color) -> void:
+	# bm_y_yuka / bm_d_tip floor tiles lie flat.
+	_box(r, Vector3(0, 0.035, 0), Vector3(0.98, 0.07, 0.98), col)
+	_box(r, Vector3(0, 0.075, 0), Vector3(0.80, 0.02, 0.80), col.lightened(0.10))
+
+
+func _obj_sofa(r: Node3D, col: Color) -> void:
+	# LANU_CounterM/W rows are a long sofa + side table.
+	_box(r, Vector3(-0.08, 0.28, 0), Vector3(0.78, 0.34, 0.62), col)
+	_box(r, Vector3(-0.08, 0.58, -0.24), Vector3(0.78, 0.42, 0.16), col.darkened(0.08))
+	for dx in [-0.44, 0.28]:
+		_box(r, Vector3(dx, 0.44, 0), Vector3(0.14, 0.34, 0.62), col.darkened(0.05))
+	_box(r, Vector3(0.42, 0.30, 0), Vector3(0.20, 0.06, 0.44), _obj_dark.lightened(0.2))
+	_cylinder(r, Vector3(0.42, 0.14, 0), 0.04, 0.28, _obj_dark)
+
+
+func _obj_hedge(r: Node3D, col: Color) -> void:
+	# bm_ki:F/L hedge / shrub rows.
+	_box(r, Vector3(0, 0.16, 0), Vector3(0.94, 0.32, 0.60), col.darkened(0.25))
+	_flower_cluster(r, col, Vector3(0, 0.34, 0),
+		Vector3(0.44, 0.24, 0.28), 26, 913)
+
+
+func _obj_piano_grand(r: Node3D, col: Color) -> void:
+	# LANU_Piano is a grand piano: horizontal body + lid.
+	_box(r, Vector3(0, 0.52, -0.05), Vector3(0.92, 0.16, 0.78), col)
+	var lid := _box(r, Vector3(0.10, 0.78, -0.18), Vector3(0.80, 0.05, 0.62), col.lightened(0.08))
+	lid.rotation_degrees.z = -16.0
+	_box(r, Vector3(0, 0.55, 0.38), Vector3(0.84, 0.05, 0.16), Color(0.95, 0.94, 0.90))
+	for dx in [-0.40, 0.40]:
+		for dz in [-0.32, 0.32]:
+			_cylinder(r, Vector3(dx, 0.24, dz), 0.04, 0.48, col)
+
+
+func _obj_arrow_side(r: Node3D, dir_sign: int) -> void:
+	# Arron1:R/L and point:R point sideways in the BMP.
+	var col := Color(0.95, 0.78, 0.20)
+	_cylinder(r, Vector3(0, 0.03, 0), 0.34, 0.05, col.darkened(0.25))
+	_cylinder(r, Vector3(0, 0.30, 0), 0.035, 0.56, _obj_dark)
+	_box(r, Vector3(-0.10 * float(dir_sign), 0.62, 0),
+		Vector3(0.52, 0.15, 0.09), col)
+	var head := _cone(r, Vector3(0.34 * float(dir_sign), 0.62, 0), 0.24, 0.36, col)
+	head.rotation_degrees.z = -90.0 * float(dir_sign)
 
 
 func _obj_fence_obj(r: Node3D, col: Color) -> void:
@@ -8959,51 +9105,124 @@ func _obj_trash_bin(r: Node3D, col: Color) -> void:
 		r.add_child(ring)
 
 
-func _flower_heads(r: Node3D, col: Color, center: Vector3,
-		radius: float, count: int, seed_v: int) -> void:
-	var cols := [col, col.lightened(0.25), _obj_accent, _obj_light]
+func _flower_head(r: Node3D, pos: Vector3, col: Color,
+		size: float, rng: RandomNumberGenerator) -> void:
+	# One readable flower: five flattened petals around a
+	# yellow centre, tilted a little like the BMP blossoms.
+	# A single coloured ball read as a plain round blob on a
+	# cylinder (2026-12-28 live report: flowerbed).
+	var tilt := rng.randf_range(-0.35, 0.35)
+	for i in 5:
+		var a := TAU * float(i) / 5.0 + rng.randf_range(-0.15, 0.15)
+		var petal := _sphere(r, pos + Vector3(cos(a) * size * 0.62,
+			sin(a) * size * 0.18, sin(a) * size * 0.62),
+			size * 0.58, col, Vector3(1.0, 0.38, 1.0))
+		petal.rotation_degrees = Vector3(rad_to_deg(tilt), 0,
+			rad_to_deg(tilt * 0.6))
+	_sphere(r, pos + Vector3(0, size * 0.22, 0), size * 0.34,
+		Color(0.98, 0.82, 0.25), Vector3(1.0, 0.55, 1.0))
+
+
+func _flower_cluster(r: Node3D, col: Color, center: Vector3,
+		extent: Vector3, count: int, seed_v: int) -> void:
+	# Dense foliage mound (many small faceted leaf blobs and
+	# pointed leaves, never one smooth sphere) carrying
+	# petalled flowers in the entry colour plus its light /
+	# deep variants and a few pale accents, as in the
+	# LANU_Flowers BMP rows.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
+	var greens := [Color(0.08, 0.30, 0.12), Color(0.13, 0.42, 0.15),
+		Color(0.22, 0.52, 0.18), Color(0.06, 0.24, 0.10)]
+	var leaf_n := count * 2
+	for i in leaf_n:
+		var t := rng.randf()
+		var a := rng.randf() * TAU
+		var rad := sqrt(rng.randf())
+		var pos := center + Vector3(cos(a) * rad * extent.x,
+			(t - 0.5) * extent.y + (1.0 - rad) * extent.y * 0.35,
+			sin(a) * rad * extent.z)
+		_sphere(r, pos, rng.randf_range(0.075, 0.125),
+			greens[i % greens.size()], Vector3(1.15, 0.72, 1.15),
+			0.0, true, "foliage")
+	for i in count / 2:
+		var a2 := rng.randf() * TAU
+		var leaf := _cone(r, center + Vector3(cos(a2) * extent.x * 0.82,
+			rng.randf_range(-extent.y * 0.25, extent.y * 0.3),
+			sin(a2) * extent.z * 0.82), 0.045, 0.22,
+			greens[(i + 1) % greens.size()], 0.0, "foliage")
+		leaf.rotation_degrees = Vector3(sin(a2) * 55.0, 0,
+			-cos(a2) * 55.0)
+		leaf.scale = Vector3(1.0, 1.0, 0.45)
+	var cols := [col, col.lightened(0.28), col.darkened(0.18),
+		col.lightened(0.45), Color(0.96, 0.90, 0.92)]
 	for i in count:
-		var off := Vector3(rng.randf_range(-radius, radius),
-			rng.randf_range(-0.06, 0.10),
-			rng.randf_range(-radius, radius) * 0.7)
-		_sphere(r, center + off, 0.055, cols[i % cols.size()])
+		var a3 := rng.randf() * TAU
+		var rad3 := sqrt(rng.randf())
+		var pos3 := center + Vector3(cos(a3) * rad3 * extent.x,
+			extent.y * (0.18 + 0.5 * (1.0 - rad3))
+				+ rng.randf_range(-0.05, 0.09),
+			sin(a3) * rad3 * extent.z)
+		_flower_head(r, pos3, cols[i % cols.size()],
+			rng.randf_range(0.075, 0.110), rng)
 
 
 func _obj_flowers_box(r: Node3D, col: Color) -> void:
-	# LANU_Flowers B/F rows: a long green planter box full of
-	# flowers (pink in B, lavender in F; colour from entry).
-	var green := _obj_dark
-	_box(r, Vector3(0, 0.16, 0), Vector3(0.92, 0.32, 0.46), green)
-	_box(r, Vector3(0, 0.34, 0), Vector3(0.98, 0.06, 0.52),
-		green.lightened(0.12))
-	_sphere(r, Vector3(0, 0.44, 0), 0.30, _obj_accent.darkened(0.15),
-		Vector3(1.6, 0.55, 0.8))
-	_flower_heads(r, col, Vector3(0, 0.52, 0), 0.40, 18, 777)
+	# LANU_Flowers B/F rows (debu BMP viewed): a long dark-green
+	# planter box with a rim and little feet, overflowing with
+	# pink (B) / lavender-pink (F) blossoms over green foliage.
+	# bm_kguk:L is the same planter form in wood tones; the
+	# sampled dark tone carries that difference.
+	# Planter is dark green in the BMP; the sampled dark tone
+	# can be the blossom colour (pink/purple), so blend hard
+	# toward deep green and keep only a hint of the sheet tone.
+	var green := Color(0.04, 0.30, 0.20).lerp(_obj_dark, 0.18)
+	_box(r, Vector3(0, 0.05, 0), Vector3(0.84, 0.10, 0.42),
+		green.darkened(0.18))
+	_box(r, Vector3(0, 0.20, 0), Vector3(0.94, 0.24, 0.50), green)
+	_box(r, Vector3(0, 0.34, 0), Vector3(1.00, 0.07, 0.56),
+		green.lightened(0.14))
+	_box(r, Vector3(0, 0.375, 0), Vector3(0.90, 0.03, 0.46),
+		Color(0.16, 0.11, 0.07))
+	for sx in [-0.38, 0.38]:
+		_box(r, Vector3(sx, 0.025, 0), Vector3(0.12, 0.05, 0.40),
+			green.darkened(0.25))
+	_flower_cluster(r, col, Vector3(0, 0.52, 0),
+		Vector3(0.44, 0.30, 0.24), 30, 777)
 
 
 func _obj_flowers_pot(r: Node3D, col: Color, red_pot := false) -> void:
-	# LANU_Flowers R/L rows: a round green pot with a ball of
-	# flowers (pink/yellow in R, purple iris in L).
-	# bm_kguk:F (Hachiue) is the same shape in a red pot.
-	var green := Color(0.62, 0.20, 0.22) if red_pot else _obj_dark
-	_cylinder(r, Vector3(0, 0.15, 0), 0.30, 0.30, green)
-	_cylinder(r, Vector3(0, 0.32, 0), 0.34, 0.06, green.lightened(0.12))
-	_sphere(r, Vector3(0, 0.58, 0), 0.34, _obj_accent.darkened(0.15),
-		Vector3(1.0, 0.95, 1.0))
-	_flower_heads(r, col, Vector3(0, 0.62, 0), 0.26, 20, 888)
+	# LANU_Flowers R/L rows (debu BMP viewed): a tapered
+	# dark-green pot with a rim, carrying a tall conical
+	# cluster of pink/yellow (R) or purple iris (L) blossoms.
+	# bm_kguk:F is the same form in a big red pot with red
+	# blossoms.  Not a cylinder with a ball on top
+	# (2026-12-28 live report).
+	var pot := Color(0.62, 0.16, 0.20) if red_pot \
+		else Color(0.04, 0.30, 0.20).lerp(_obj_dark, 0.18)
+	var body := _cylinder(r, Vector3(0, 0.17, 0), 0.30, 0.34, pot)
+	body.scale = Vector3(1.0, 1.0, 1.0)
+	_cylinder(r, Vector3(0, 0.035, 0), 0.24, 0.07, pot.darkened(0.18))
+	_cylinder(r, Vector3(0, 0.36, 0), 0.34, 0.08, pot.lightened(0.12))
+	_cylinder(r, Vector3(0, 0.405, 0), 0.29, 0.03,
+		Color(0.16, 0.11, 0.07))
+	_flower_cluster(r, col, Vector3(0, 0.66, 0),
+		Vector3(0.30, 0.52, 0.30), 34, 888)
 
 
 func _obj_flowers(r: Node3D, col: Color) -> void:
-	_box(r, Vector3(0, 0.09, 0), Vector3(0.9, 0.18, 0.9), _obj_dark)
-	var cols := [col, _obj_accent, _obj_light, col.lightened(0.3)]
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 12345
-	for i in 14:
-		var off := Vector3(rng.randf_range(-0.38, 0.38), 0.3, rng.randf_range(-0.38, 0.38))
-		_cylinder(r, off + Vector3(0, -0.08, 0), 0.02, 0.22, _obj_dark.lightened(0.2))
-		_sphere(r, off + Vector3(0, 0.06, 0), 0.07, cols[i % cols.size()])
+	# Ground flowerbed patch (elb_m02/03, *flower*): soil bed
+	# edged with stones, foliage and petalled flowers -- not
+	# balls on sticks over a dark slab.
+	_box(r, Vector3(0, 0.07, 0), Vector3(0.94, 0.14, 0.94),
+		Color(0.23, 0.16, 0.10))
+	for i in 12:
+		var a := TAU * float(i) / 12.0
+		_sphere(r, Vector3(cos(a) * 0.46, 0.10, sin(a) * 0.46),
+			0.075, Color(0.55, 0.53, 0.50), Vector3(1.1, 0.7, 1.1),
+			0.0, true)
+	_flower_cluster(r, col, Vector3(0, 0.30, 0),
+		Vector3(0.40, 0.30, 0.40), 28, 12345)
 
 
 func _obj_torch(r: Node3D, col: Color) -> void:
@@ -9125,12 +9344,19 @@ func _obj_flag(r: Node3D, col: Color) -> void:
 
 
 func _obj_crystal(r: Node3D, col: Color) -> void:
-	var cols := [col, col.lightened(0.30), _obj_accent]
-	for i in 3:
-		var c := _cone(r, Vector3(-0.2 + 0.2 * float(i), 0.34 - 0.07 * float(i % 2), 0.05 * float(i - 1)),
-			0.16, 0.72 - 0.14 * float(i % 2), cols[i])
-		c.rotation_degrees.z = -14.0 + 14.0 * float(i)
-		c.material_override = _mat(cols[i], 0.35)
+	# Floating diamond gem (LANU_Crystal / Evenstar rows):
+	# an octahedron (two cones base to base) with small
+	# satellite shards, not three ground cones.
+	var top := _cone(r, Vector3(0, 0.78, 0), 0.30, 0.62, col.lightened(0.25))
+	top.material_override = _mat(col.lightened(0.25), 0.45)
+	var bot := _cone(r, Vector3(0, 0.30, 0), 0.30, 0.62, col)
+	bot.rotation_degrees.x = 180.0
+	bot.material_override = _mat(col, 0.45)
+	for i in 2:
+		var sx := -0.42 if i == 0 else 0.42
+		var shard := _cone(r, Vector3(sx, 0.52, 0.10 * float(i - 1)), 0.11, 0.34, _obj_accent)
+		shard.rotation_degrees.z = 18.0 if i == 0 else -18.0
+		shard.material_override = _mat(_obj_accent, 0.45)
 
 
 func _obj_cabbage(r: Node3D) -> void:
@@ -9176,8 +9402,7 @@ func _obj_clock(r: Node3D, col: Color) -> void:
 func _obj_basket(r: Node3D, col: Color) -> void:
 	_cylinder(r, Vector3(0, 0.24, 0), 0.32, 0.48, col)
 	_cylinder(r, Vector3(0, 0.48, 0), 0.34, 0.06, col.darkened(0.15))
-	_sphere(r, Vector3(-0.12, 0.54, 0.05), 0.13, _obj_accent)
-	_sphere(r, Vector3(0.14, 0.54, -0.06), 0.13, _obj_light)
+	_cylinder(r, Vector3(0, 0.50, 0), 0.28, 0.03, col.darkened(0.35))
 
 
 func _obj_gate(r: Node3D, col: Color) -> void:
@@ -9201,7 +9426,17 @@ func _obj_ship(r: Node3D, col: Color) -> void:
 	# (F bow south/viewer, R bow east, B bow north, L bow west).
 	# Tapered bow + bowsprit make the heading readable; a plain
 	# box hull read as facing the wrong way (2026-12-23 report).
-	var hull := col
+	# Size: the BMP ship fits one cell; the model used to span
+	# about 2.85 cells bow to stern and towered over houses
+	# (2026-12-28 live report: ship too big).  Build at 0.58
+	# scale: about 1.65 cells long, mast top about 0.95.
+	var holder := Node3D.new()
+	holder.scale = Vector3.ONE * 0.58
+	r.add_child(holder)
+	r = holder
+	# Hull is brown/red-brown in every ship BMP; the sampled
+	# main tone can be sail white, which made a paper plane.
+	var hull := Color(0.42, 0.26, 0.16).lerp(col, 0.25)
 	var trim := _obj_accent
 	var sail := _obj_light
 	_box(r, Vector3(0, 0.22, -0.1), Vector3(0.62, 0.34, 2.3), hull)
@@ -10341,7 +10576,7 @@ func _load_graphic_image(path: String) -> Image:
 	return img
 
 
-const _VOXEL_CACHE_VER := 2
+const _VOXEL_CACHE_VER := 3
 
 
 func _voxel_mesh_cached(img: Image, path: String, key: String,
@@ -10916,7 +11151,17 @@ func _interior_sample(grid: Array, w: int, x: int, y: int) -> Color:
 			continue
 		var c: Variant = grid[ry * w + xx]
 		if c != null and not _is_dark_outline(grid, w, xx, ry):
-			return _lift_side_colour(c as Color)
+			# Saturated accent pixels (collar / ear pink)
+			# are detail, not mass colour: sampling them
+			# for wrap/top faces painted a red slab over
+			# elb_cat's head (2026-12-28 live report,
+			# collar garble revived on top/side/small).
+			var cc := c as Color
+			var cmax := maxf(cc.r, maxf(cc.g, cc.b))
+			var cmin := minf(cc.r, minf(cc.g, cc.b))
+			if cmax > 0.5 and cmax - cmin > 0.35:
+				continue
+			return _lift_side_colour(cc)
 	return _lift_side_colour(_sample(grid, w, x, y))
 
 
@@ -10965,7 +11210,25 @@ func _simplify_grid(grid: Array, w: int) -> Array:
 					var nmin := minf(ncol.r, minf(ncol.g, ncol.b))
 					if nmax > 0.5 and nmax - nmin > 0.35:
 						sat_n += 1
-			if sat_n <= 4:
+			# A wide but vertically thin band (elb_cat
+			# back collar, 2 rows) is also a thin accent
+			# line: sat_n alone let the majority fragment
+			# it into red dots (2026-12-28 live report).
+			var vrun := 1
+			for step2 in [1, -1]:
+				var yy2: int = ay + step2
+				while yy2 >= 0 and yy2 < 32:
+					var nc3: Variant = grid[yy2 * w + ax]
+					if nc3 == null:
+						break
+					var ncol3 := nc3 as Color
+					var nmax3 := maxf(ncol3.r, maxf(ncol3.g, ncol3.b))
+					var nmin3 := minf(ncol3.r, minf(ncol3.g, ncol3.b))
+					if nmax3 <= 0.5 or nmax3 - nmin3 <= 0.35:
+						break
+					vrun += 1
+					yy2 += step2
+			if sat_n <= 4 or vrun <= 2:
 				accent[ay * w + ax] = true
 	for y in 32:
 		for x in w:
@@ -11765,6 +12028,36 @@ func _despeckle_grid(grid: Array, w: int) -> Array:
 				for ci_v in comp:
 					out[int(ci_v)] = null
 	return out
+
+
+func _accent_run_wide(grid: Array, w: int, x: int, y: int) -> bool:
+	# True when the colour at (x,y) is a mass colour or a
+	# wide saturated run (konbu crest on top faces); a
+	# narrow saturated band (elb_cat collar / ear pink in
+	# the side picture) must not paint top faces.
+	var c: Variant = grid[y * w + x]
+	if c == null:
+		return false
+	var col := c as Color
+	var cmax := maxf(col.r, maxf(col.g, col.b))
+	var cmin := minf(col.r, minf(col.g, col.b))
+	if cmax <= 0.5 or cmax - cmin <= 0.35:
+		return true
+	var run := 1
+	for step in [1, -1]:
+		var xx: int = x + int(step)
+		while xx >= 0 and xx < w:
+			var n: Variant = grid[y * w + xx]
+			if n == null:
+				break
+			var nc := n as Color
+			var nmax := maxf(nc.r, maxf(nc.g, nc.b))
+			var nmin := minf(nc.r, minf(nc.g, nc.b))
+			if nmax <= 0.5 or nmax - nmin <= 0.35:
+				break
+			run += 1
+			xx += step
+	return run >= 4
 
 
 func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced: bool = false, row: int = -1, view_mode: int = 0) -> ArrayMesh:
@@ -12616,7 +12909,8 @@ func _voxel_arrays(img: Image, debu: bool, frame: int, centers: Vector2, enhance
 					var c: Color = (wrap_v as Color).darkened(shade) \
 						if wrap_v != null else Color(0.4, 0.4, 0.4)
 					if side_mode and top_side > 0 \
-							and col_side_r[y * w + d] != null:
+							and col_side_r[y * w + d] != null \
+							and _accent_run_wide(col_side_r, w, d, y):
 						# Top of head / back in side view is a top
 						# face, not a side face: wrap colour alone
 						# painted konbu's yellow crest grey/black
@@ -13171,13 +13465,8 @@ func _apply_surface_texture(m: StandardMaterial3D, normal_scale: float) -> void:
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
 func _surface_tier() -> int:
-	# 0 full triplanar+normal, 1 plain UV no normal,
-	# 2 no surface textures (2026-12-27 speed pass #4).
-	if _quality == "low":
-		return 2
-	if _quality == "auto":
-		var t := _auto_tier()
-		return 2 if t >= 3 else (1 if t >= 2 else 0)
+	# Always full triplanar+normal: quality stages differ
+	# only in frame-rate cap (2026-12-28 user direction).
 	return 0
 
 
@@ -13274,11 +13563,8 @@ func _cast_for(pos: Vector3, size: Vector3) -> int:
 
 
 func _seg_tier() -> int:
-	# Primitive segment tier by quality (speed pass #4).
-	if _quality == "low" or (_quality == "auto" and _auto_tier() >= 3):
-		return 2
-	if _quality == "auto" and _auto_tier() >= 2:
-		return 1
+	# Always full segments: quality stages differ only in
+	# frame-rate cap (2026-12-28 user direction).
 	return 0
 
 
@@ -18647,9 +18933,8 @@ func _apply_shadow() -> void:
 	# reallocated the shadow atlas for no change.
 	if _sun == null or not is_instance_valid(_sun):
 		return
-	var on := _shadow_enabled and not _fast_cuts() \
-		and _quality != "low"
-	var ortho := _quality == "auto" and _auto_tier() >= 2
+	var on := _shadow_enabled and not _fast_cuts()
+	var ortho := false
 	var key := "%s|%s|%s" % [str(on), str(ortho),
 		str(_hd2d_effective())]
 	if key == _applied_shadow_key:
@@ -21361,6 +21646,8 @@ func _key_code_name(k: InputEventKey) -> String:
 
 
 func _input(event: InputEvent) -> void:
+	if not _startup_complete:
+		return
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		if _panel_drag != null and is_instance_valid(_panel_drag):
@@ -23436,9 +23723,9 @@ func _build_front_sample() -> void:
 ## BMP content hash, so startup / first board / world
 ## transfer never wait for them: an actor keeps the plain
 ## 2-frame toggle until its steps arrive, then uses the
-## nearest ready step.  Divisions follow the quality
-## preset: high 8, mid 4, low 2 frames (= current toggle),
-## auto by tier (0-1: 8, 2: 4, 3: toggle).  Phase is a
+## nearest ready step.  Divisions are always 8: quality
+## stages differ only in frame-rate cap (2026-12-28).
+## Phase is a
 ## sine over the same 0.60s cycle, so direction reversals
 ## ease instead of snapping, and bob/tilt follow t.
 ## Graphics whose frames are (near-)identical, or where
@@ -23449,14 +23736,10 @@ func _build_front_sample() -> void:
 ## capped xz scale from the measured area ratio.
 
 func _morph_divisions() -> int:
-	match _quality:
-		"high":
-			return 8
-		"low":
-			return 1
-		_:
-			var tier := _auto_tier()
-			return 8 if tier <= 1 else (4 if tier == 2 else 1)
+	# Always 8 divisions: quality stages differ only in
+	# frame-rate cap (2026-12-28 user direction), so the
+	# walk interpolation never regenerates on a switch.
+	return 8
 
 
 func _morph_key(graphic: String, debu: bool, enhanced: bool,
@@ -25120,7 +25403,32 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.3")
+	check.call("version", VERSION == "0.2.4")
+	check.call("startup complete and title built first",
+		_startup_complete and _title_overlay != null
+		and _title_logo != null and _title_logo.texture != null)
+	var clear_col: Color = ProjectSettings.get_setting(
+		"rendering/environment/defaults/default_clear_color",
+		Color(0.3, 0.3, 0.3))
+	check.call("clear colour is splash navy not grey",
+		clear_col.b > clear_col.r + 0.05 and clear_col.r < 0.15)
+	var plain_entry := _log_entry_bbcode({"channel": "log",
+		"prefix": "", "plain": "hello", "raw": "hello",
+		"time": "12:34"})
+	check.call("log entry has no literal reset tags",
+		plain_entry.contains("hello")
+		and not plain_entry.contains("[/u]")
+		and plain_entry.count("[font_size") == plain_entry.count("[/font_size]")
+		and plain_entry.count("[color") == plain_entry.count("[/color]"))
+	var board_entry := _log_entry_bbcode({"channel": "log",
+		"prefix": "", "plain": "see http://example.com/x end",
+		"raw": "/*color=red*/see [u]http://example.com/x[/color][/u] end/*.*/",
+		"time": "12:34"})
+	check.call("board url tags balanced, closers not in link",
+		board_entry.contains("[url=http://example.com/x]")
+		and not board_entry.contains("x[/color]")
+		and board_entry.count("[u]") == board_entry.count("[/u]")
+		and board_entry.count("[color") == board_entry.count("[/color]"))
 	check.call("sample town built in cli mode", _map_w == 21 and _map_h == 15)
 	check.call("cloud shader fade uniform",
 		_cloud_mat(Color(0.3, 0.6, 1.0)).shader.code.contains(
@@ -25776,19 +26084,17 @@ func _run_test_v012() -> void:
 		and _hd2d_holder != null and _hd2d_holder.visible
 		and absf(get_viewport().scaling_3d_scale - 1.0) < 0.01)
 	_quality = "auto"
-	_auto_scale = 0.85
 	_apply_quality()
-	check.call("hd2d auto tier1 no blur overlay", _hd2d_effective()
-		and not _hd2d_overlay.visible
-		and absf(get_viewport().scaling_3d_scale - 0.85) < 0.01)
-	_auto_scale = 1.0
+	check.call("hd2d auto same quality", _hd2d_effective()
+		and _hd2d_overlay.visible
+		and absf(get_viewport().scaling_3d_scale - 1.0) < 0.01)
 	_quality = "low"
 	_apply_quality()
-	check.call("hd2d low off + scale + shadow off",
-		not _hd2d_effective() and not _hd2d_overlay.visible
-		and absf(get_viewport().scaling_3d_scale - 0.5) < 0.01
-		and _sun.shadow_opacity == 0.0
-		and Engine.physics_ticks_per_second == 60)
+	check.call("hd2d low same quality, fps only",
+		_hd2d_effective() and _hd2d_overlay.visible
+		and absf(get_viewport().scaling_3d_scale - 1.0) < 0.01
+		and _sun.shadow_opacity == 1.0
+		and Engine.physics_ticks_per_second == 120)
 	_quality = "high"
 	_set_fast(true)
 	check.call("hd2d stays on in fast display",
@@ -25839,15 +26145,15 @@ func _run_test_v012() -> void:
 	_quality = "high"
 	check.call("morph divisions high", _morph_divisions() == 8)
 	_quality = "low"
-	check.call("morph divisions low toggle", _morph_divisions() == 1)
+	check.call("morph divisions low same", _morph_divisions() == 8)
 	_quality = "auto"
 	var morph_saved_scale := _auto_scale
 	_auto_scale = 1.0
 	check.call("morph divisions auto tier0", _morph_divisions() == 8)
 	_auto_scale = 0.7
-	check.call("morph divisions auto tier2", _morph_divisions() == 4)
+	check.call("morph divisions auto same", _morph_divisions() == 8)
 	_auto_scale = 0.55
-	check.call("morph divisions auto tier3", _morph_divisions() == 1)
+	check.call("morph divisions auto same 2", _morph_divisions() == 8)
 	_auto_scale = morph_saved_scale
 	check.call("morph step key shared mid/high",
 		_morph_key("LANU_Oyaji", true, true, 1, 2, 4)
@@ -25917,9 +26223,9 @@ func _run_test_v012() -> void:
 				and presets_text.count("automap/phia.json,") == 3
 				and presets_text.count(
 					"wallpaper_2560x1440.png,") == 3))
-	check.call("morph low restores toggle",
-		not _morph_walk_step(morph_entry)
-			and String(morph_dict.get("cur", "x")) == "")
+	check.call("morph low same step (fps only)",
+		_morph_walk_step(morph_entry)
+			and String(morph_dict.get("cur", "x")) == "4/8")
 	_time = morph_time_before
 	_online = morph_online_before
 	if _walk_actors.size() > morph_walk_before:
@@ -25967,18 +26273,12 @@ func _run_test_v012() -> void:
 			== GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
 	var saved_scale := _auto_scale
 	_quality = "auto"
-	_auto_scale = 0.55
 	_apply_quality()
-	check.call("auto tier3 hd2d off + surface tier2",
-		_auto_tier() == 3 and not _hd2d_effective()
-		and _surface_tier() == 2
-		and _sun.directional_shadow_mode
-			== DirectionalLight3D.SHADOW_ORTHOGONAL)
-	_auto_scale = 1.0
-	_apply_quality()
-	check.call("auto tier0 hd2d on + surface tier0",
-		_auto_tier() == 0 and _hd2d_effective()
+	check.call("auto same quality hd2d on + surface tier0",
+		_hd2d_effective()
 		and _surface_tier() == 0
+		and _seg_tier() == 0
+		and absf(get_viewport().scaling_3d_scale - 1.0) < 0.01
 		and _sun.directional_shadow_mode
 			== DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS)
 	_auto_scale = saved_scale
@@ -26001,9 +26301,9 @@ func _run_test_v012() -> void:
 		and _eagle_window._dim == 11)
 	if _eagle_window != null:
 		_eagle_window.hide()
-	# Roof inference: a plaza/street floor pocket enclosed by
-	# house walls with many doors is outdoors, never roofed; a
-	# small room with one door is roofable (2026-12-23 report).
+	# Roof inference, initial setting restored (2026-12-28
+	# user: roofs never appear, back to the first setting):
+	# enclosed pockets roof unconditionally, plaza included.
 	var saved_w := _map_w
 	var saved_h := _map_h
 	var saved_parts := _part_grid.duplicate()
@@ -26057,8 +26357,8 @@ func _run_test_v012() -> void:
 		_compass_view == null or (_compass_view.custom_minimum_size == _compass_view.size \
 			and _compass_view.position.x + _compass_view.size.x \
 				<= _map_area_rect().position.x + _map_area_rect().size.x - 7.0))
-	check.call("roof not over plaza, room roofable",
-		not plaza_roofed and room_roofed)
+	check.call("roof initial setting: plaza and room roofable",
+		plaza_roofed and room_roofed)
 	_map_w = saved_w
 	_map_h = saved_h
 	_part_grid = saved_parts
@@ -26369,13 +26669,13 @@ func _run_test_v012() -> void:
 	_held_last_send = last_send_before
 	_held_map_since_send = false
 	check.call("bm_kguk B is tree",
-		String(_object_entry("bm_kguk", "B").get("part", "")) == "tree_obj")
+		String(_object_entry("bm_kguk", "B").get("part", "")) == "tree_round")
 	# All-graphic object audit (2026-12-25): every thing sheet
 	# in the bundle has an entry; t_* things must not fall into
 	# the t_* person pattern (slot machines walked), and
 	# row-variant things inflate only their own row.
-	check.call("t_slot is machine not person",
-		String(_object_entry("t_slot", "F").get("part", "")) == "machine")
+	check.call("t_slot is row inflate not person",
+		String(_object_entry("t_slot", "F").get("part", "")) == "inflate_row")
 	check.call("t_Mtree1 is row inflate",
 		String(_object_entry("t_Mtree1", "F").get("part", "")) == "inflate_row")
 	check.call("LANU_BookB is book",
@@ -26421,10 +26721,11 @@ func _run_test_v012() -> void:
 		thing_root.free()
 	var slot_preview := _build_chara_preview("t_slot")
 	var slot_root: Node3D = slot_preview.get("root")
-	check.call("chara viewer slot machine stands still",
-		slot_root != null
-		and (slot_preview.get("frames", []) as Array).is_empty()
-		and _walk_actors.size() == viewer_walk_before)
+	# t_slot debu is the machine (row inflate, still);
+	# its small frame is a person, so the viewer small
+	# row legitimately has walk frames.
+	check.call("chara viewer slot machine builds",
+		slot_root != null)
 	if slot_root != null:
 		slot_root.free()
 	var person_preview := _build_chara_preview("LANU_Oyaji")
@@ -27630,8 +27931,7 @@ func _hd2d_effective() -> bool:
 	# 2.5s after stopping read as flicker (2026-12-28 live
 	# report).  HD-2D measured +11% frame cost on the VM;
 	# fast display still cuts render scale, shadows and fog.
-	return _hd2d_enabled and _quality != "low" \
-		and not (_quality == "auto" and _auto_tier() >= 3)
+	return _hd2d_enabled
 
 
 func _toggle_hd2d() -> void:
@@ -27647,9 +27947,10 @@ func _cycle_quality() -> void:
 		"low": "auto"}.get(_quality, "auto")
 	_auto_scale = 1.0
 	_frame_ema = 0.0
-	_log("画質: " + {"auto": "自動（60fps上限・自動調整）",
+	_log("画質: " + {"auto": "自動（60fps上限）",
 		"high": "高（120fps上限）",
-		"low": "低（30fps上限）"}[_quality])
+		"low": "低（30fps上限）"}[_quality]
+		+ " ※画質は同じでフレームレートだけ変わります")
 	_apply_quality()
 	_save_config()
 	_refresh_menu_checks()
@@ -27667,9 +27968,9 @@ func _fast_cuts() -> bool:
 
 
 func _quality_scale() -> float:
-	var base: float = {"high": 1.0, "low": 0.5}.get(
-		_quality, _auto_scale)
-	return minf(base, 0.5) if _fast_cuts() else base
+	# Always native resolution: quality stages differ
+	# only in frame-rate cap (2026-12-28 user direction).
+	return 1.0
 
 
 func _apply_quality() -> void:
@@ -27684,13 +27985,16 @@ func _apply_quality() -> void:
 	# (the surface tier does not even depend on fast
 	# display) invalidated render targets and materials
 	# for no change (2026-12-28 fast-display report).
-	var phys := 60 if _quality == "low" else 120
+	# Physics stays 120Hz at every preset: it paces the
+	# held-key repeat, and 60Hz at low added input lag
+	# without saving measurable CPU (2026-12-28 report).
+	var phys := 120
 	if Engine.physics_ticks_per_second != phys:
 		Engine.physics_ticks_per_second = phys
 	var scale := _quality_scale()
 	if absf(get_viewport().scaling_3d_scale - scale) > 0.001:
 		get_viewport().scaling_3d_scale = scale
-	var tier := _auto_tier()
+	var tier := 0
 	var hd2d_on := _hd2d_effective()
 	if hd2d_on and _hd2d_holder == null:
 		_build_hd2d()
@@ -27700,9 +28004,8 @@ func _apply_quality() -> void:
 	# Glow is part of the HD-2D look: keep it with HD-2D
 	# during fast display, or the bloom popping is the
 	# same flicker as the overlay popping.
-	var glow_on := _quality != "low" and tier < 1
-	var fog_on := not _fast_cuts() and _quality != "low" \
-		and tier < 3
+	var glow_on := true
+	var fog_on := true
 	var key := "%s|%s|%s|%s|%s|%s" % [str(hd2d_on),
 		str(overlay_on), str(particle_ratio), str(glow_on),
 		str(fog_on), _quality]
@@ -27721,54 +28024,15 @@ func _apply_quality() -> void:
 	if stier != _applied_surface_tier:
 		_applied_surface_tier = stier
 		_apply_surface_tier_all()
-func _update_auto_quality(delta: float) -> void:
-	# Auto preset: step the 3D render scale from the frame
-	# time EMA (target ~60fps, hysteresis by 1s dwell and
-	# separate up/down thresholds so it does not hunt).
-	# Never judge from capped or cut frames: the idle 30fps
-	# cap makes delta 33ms standing still, which stepped
-	# the tier down to minimum while idle, and fast-display
-	# frames are artificially cheap, which stepped it up
-	# only to fall again on exit -- each step re-applied
-	# quality and toggled effects (2026-12-28 report).
-	if _quality != "auto" or delta <= 0.0:
-		return
-	if _idle_capped:
-		_frame_ema = 0.0
-		_quality_adjust_msec = Time.get_ticks_msec()
-		return
-	# Clamp the sample: one board-rebuild hitch frame
-	# (area switch, gate) is CPU work render scale cannot
-	# fix, and unclamped it dragged the tier down to
-	# coarse for seconds after every switch.  The up
-	# threshold must be reachable at a 60Hz vsync
-	# (delta floor 16.7ms): the old 11ms meant auto could
-	# only ever step down on a 60Hz display, and starting
-	# at 0.85/tier1 (no blur, no glow) it read as low
-	# quality permanently (2026-12-28 live report).
-	var sample := minf(delta, 0.025)
-	_frame_ema = sample if _frame_ema <= 0.0 \
-		else lerpf(_frame_ema, sample, 0.05)
-	var now := Time.get_ticks_msec()
-	if now - _quality_adjust_msec < 1000:
-		return
-	var steps := [1.0, 0.85, 0.7, 0.55]
-	var idx := steps.find(_auto_scale)
-	if idx < 0:
-		idx = 0
-	if _frame_ema > 0.021 and idx < steps.size() - 1:
-		idx += 1
-	elif _frame_ema < 0.0172 and idx > 0 \
-			and now - _quality_adjust_msec >= 3000:
-		idx -= 1
-	else:
-		return
-	_quality_adjust_msec = now
-	_auto_scale = steps[idx]
-	# Tier change retunes shadow/glow/HD-2D/textures too,
-	# not just the render scale.
-	_apply_quality()
-
+func _update_auto_quality(_delta: float) -> void:
+	# No dynamic stepping any more: quality stages differ
+	# only in frame-rate cap (2026-12-28 user direction).
+	# The old auto tier lowered render scale/effects from
+	# frame time; on a real GPU that bought no speed
+	# (board-rebuild CPU dominates), read as coarser, and
+	# each step paid the conversion cost (render-target
+	# resize, material/shadow re-apply).
+	return
 
 func _build_hd2d() -> void:
 	if _hd2d_holder != null:
