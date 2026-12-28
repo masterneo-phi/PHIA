@@ -10,8 +10,12 @@ bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.\d+\.\d+','v0.2.4',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.2.5',text)
     text=text.replace('俯角40度','俯角45度')
+    # Quality stages removed 2026-12-29 (on-demand redraw).
+    text=text.replace('（画質「低」では従来の2コマ切替。初回は裏で生成するので、しばらくすると滑らかになります）','（初回は裏で生成するので、しばらくすると滑らかになります）')
+    text=text.replace('低スペックPCでは表示メニューの画質設定（自動・高・中・低）を中・低にしてください、','画面は必要なときだけ描き直すので画質設定はありません。')
+    text=text.replace('低スペックPCでは表示メニューの画質設定（自動・高・低）を低にしてください','画面は必要なときだけ描き直すので画質設定はありません')
     text=text.replace('左上にオートマッピング、右上にCommand Pallet','右上にオートマッピング、その下にCommand Pallet')
     if '補完アニメーション' not in text:
         text=text.replace('HD-2D表示（空気感を足す表示）が既定ONで、表示メニューでON/OFFできます。','HD-2D表示（空気感を足す表示）が既定ONで、表示メニューでON/OFFできます。キャラの歩行は補完アニメーションでヌルヌル動きます（画質「低」では従来の2コマ切替。初回は裏で生成するので、しばらくすると滑らかになります）。',1)

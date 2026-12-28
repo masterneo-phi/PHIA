@@ -566,6 +566,7 @@ var _bench_void := false
 var _bench_fast := false
 var _bench_area := false
 var _bench_chara := false
+var _bench_login := false
 var _stress_7 := 0
 var _show_connect := false
 var _show_register := false
@@ -746,6 +747,21 @@ var _applied_quality_key := ""
 var _applied_surface_tier := -1
 var _applied_shadow_key := ""
 var _quality_adjust_msec := 0
+# On-demand redraw (2026-12-29 user direction): the map is
+# redrawn only when something actually changes -- scroll /
+# board / camera / input / log -- and moving characters
+# animate on a 100ms tick; a quiet screen redraws at a
+# 250ms heartbeat (caret blink, bubble expiry).  Rendering
+# the full 3D board every frame bought nothing on a real
+# GPU (30fps and 120fps moved the same; board-rebuild CPU
+# dominates), so the quality stages that only changed the
+# frame-rate cap are removed and this replaces them.
+var _redraw_dirty := true
+var _last_redraw_msec := 0
+var _render_this_frame := true
+var _redraw_count := 0
+var _bench_redraw := false
+var _occl_shot_path := ""
 var _connecting := false
 var _chrome_visible := false
 var _menu_bar_panel: PanelContainer
@@ -881,6 +897,12 @@ func _ready() -> void:
 			_bench_area = true
 		elif arg == "--bench-chara":
 			_bench_chara = true
+		elif arg == "--bench-login":
+			_bench_login = true
+		elif arg == "--bench-redraw":
+			_bench_redraw = true
+		elif arg.begins_with("--occl-shot="):
+			_occl_shot_path = arg.trim_prefix("--occl-shot=")
 		elif arg.begins_with("--stress-7"):
 			_stress_7 = int(arg.trim_prefix("--stress-7=")) \
 				if arg.contains("=") else 240
@@ -964,6 +986,7 @@ func _ready() -> void:
 	_v012_init()
 	_refresh_connection_chrome()
 	_startup_complete = true
+	call_deferred("_prewarm_login_caches")
 	if _test_features:
 		_chrome_visible = true
 		_refresh_connection_chrome()
@@ -1158,6 +1181,61 @@ func _physics_process(_delta: float) -> void:
 	_repeat_ticks()
 
 
+func _mark_redraw() -> void:
+	_redraw_dirty = true
+
+
+func _ondemand_render_ok() -> bool:
+	# Test / bench / screenshot modes wait on frame_post_draw
+	# and must always render; normal play renders on demand.
+	return _startup_complete and not (_test_v012 \
+		or _bench_login or _bench_area or _bench_chara \
+		or _bench_fast or _bench_void or _bench_board != "" \
+		or _stress_7 > 0 or _shot_path != "" or _explicit_map \
+		or _test_features or _chara_sample_path != "" \
+		or _chip_batch_dir != "" or _audit_graphics_path != "" \
+		or _morph_sample_path != "" or _morph_movie_dir != "" \
+		or _hd2d_sample_dir != "" or _hd2d_movie_dir != "" \
+		or _occl_shot_path != "")
+
+
+func _decide_render() -> void:
+	if not _ondemand_render_ok():
+		_render_this_frame = true
+		RenderingServer.viewport_set_update_mode(
+			get_tree().root.get_viewport_rid(),
+			RenderingServer.VIEWPORT_UPDATE_ALWAYS)
+		return
+	var now := Time.get_ticks_msec()
+	var active := _redraw_dirty or _connecting or _menu_popup_open \
+		or not _held_moves.is_empty() \
+		or not _mouse_move_queue.is_empty() or _dragging \
+		or (_fx_rect != null and _fx_until > _time) \
+		or not _vis_fades.is_empty() \
+		or absf(_yaw - _yaw_target) > 0.001 \
+		or absf(_dist - _dist_target) > 0.001 \
+		or _focus.distance_to(_focus_target) > 0.001 \
+		or (_player_visual_valid \
+			and _player_visual_pos.distance_to(_player_pos) > 0.001)
+	var anim := _online and (not _walk_actors.is_empty() \
+		or not _water_nodes.is_empty() or not _lava_nodes.is_empty() \
+		or not _buff_auras.is_empty() or not _zzz_frames.is_empty())
+	var interval := 0 if active else (100 if anim else 250)
+	if active or now - _last_redraw_msec >= interval:
+		_render_this_frame = true
+		_redraw_dirty = false
+		_last_redraw_msec = now
+		_redraw_count += 1
+		RenderingServer.viewport_set_update_mode(
+			get_tree().root.get_viewport_rid(),
+			RenderingServer.VIEWPORT_UPDATE_ONCE)
+	else:
+		_render_this_frame = false
+		RenderingServer.viewport_set_update_mode(
+			get_tree().root.get_viewport_rid(),
+			RenderingServer.VIEWPORT_UPDATE_DISABLED)
+
+
 func _process(delta: float) -> void:
 	if not _startup_complete:
 		return
@@ -1176,6 +1254,7 @@ func _process(delta: float) -> void:
 	elif _reapply_pending:
 		_reapply_pending = false
 		_do_reapply_last_map()
+	_decide_render()
 	if _tab_save_dirty and Time.get_ticks_msec() - _tab_save_msec >= 250:
 		_save_active_tab()
 	# Mouse-click movement steps are queued one at a time at
@@ -1188,44 +1267,18 @@ func _process(delta: float) -> void:
 			"E" if step.x > 0 else "W" if step.x < 0 else "S" if step.y > 0 else "N")
 		_mouse_move_next_msec = Time.get_ticks_msec() \
 			+ maxi(_move_repeat_ms, 60)
-	# 120fps while connected: recorded BGM removed the
-	# realtime synthesis load, so the old 30fps cap (which
-	# read as frame drops in 3D scroll, 2026-12-24 live
-	# report) goes up past 60 (2026-12-24 user request);
-	# vsync still caps the displayed rate at the panel.
-	# 15fps on the idle title; background tabs poll only.
-	# Quality stages (2026-12-28 user direction, final
-	# form): the picture is identical at every stage and
-	# only the frame-rate cap differs -- high 120, auto
-	# 60, low 30.  Lowering render scale/effects did not
-	# speed the game up on a real GPU (board-rebuild CPU
-	# dominates), it only read as coarser with more lag,
-	# and the conversion itself (render-target resize,
-	# material/shadow re-apply, morph regeneration) is
-	# pure cost.  HD-2D and shadow keep their own menu
-	# toggles for anyone who wants them off.
-	var quality_fps: int = int({"high": 120, "auto": 60,
-		"low": 30}.get(_quality, 60))
-	# Idle cap (speed pass #3): standing still online drops
-	# to 30fps; movement, camera motion, menus and pending
-	# boards count as activity and restore the preset rate.
-	if _menu_popup_open or _connecting \
-			or not _held_moves.is_empty() \
-			or not _pending_map.is_empty() \
-			or absf(_yaw - _yaw_target) > 0.05 \
-			or absf(_dist - _dist_target) > 0.05:
-		_last_activity_msec = Time.get_ticks_msec()
-	var idle := _online and Time.get_ticks_msec() \
-		- _last_activity_msec > 2000
-	_idle_capped = idle
-	var want_fps := mini(quality_fps, 30) if idle else \
-		(quality_fps if (_menu_popup_open or _online \
-			or _connecting or not _held_moves.is_empty()) else 15)
+	# Frame-rate cap is fixed (60 online / 15 title): the
+	# quality stages only changed this cap and moved the
+	# same at 30 and 120fps (2026-12-28/29 live reports),
+	# so they are removed; on-demand redraw above is what
+	# actually cuts the rendering work.
+	var want_fps := 60 if (_menu_popup_open or _online \
+		or _connecting or not _held_moves.is_empty()) else 15
 	if Engine.max_fps != want_fps:
 		Engine.max_fps = want_fps
 	_refresh_mouse_cursor()
 	var aura_pulse := 0.5 + 0.25 * sin(_time * 3.0)
-	for i in range(_buff_auras.size() - 1, -1, -1):
+	for i in range((_buff_auras.size() if _render_this_frame else 0) - 1, -1, -1):
 		if is_instance_valid(_buff_auras[i]):
 			(_buff_auras[i] as StandardMaterial3D).albedo_color.a = aura_pulse
 		else:
@@ -1270,7 +1323,7 @@ func _process(delta: float) -> void:
 		_frames_online += 1
 		_run_test_walk()
 	_apply_tod(delta)
-	for lava_v in (_lava_nodes if _online else []):
+	for lava_v in (_lava_nodes if _online and _render_this_frame else []):
 		var lava: Dictionary = lava_v
 		var node := lava.get("node") as Node3D
 		if node != null and is_instance_valid(node):
@@ -1296,6 +1349,7 @@ func _process(delta: float) -> void:
 	_drive_map_zoom_growth()
 	var win_size := get_window().size
 	if win_size != _last_window_size:
+		_mark_redraw()
 		var first_size := _last_window_size == Vector2i.ZERO
 		_last_window_size = win_size
 		if not first_size:
@@ -1344,7 +1398,7 @@ func _process(delta: float) -> void:
 	if _roof_tick_accum >= 0.1:
 		_update_roofs(_roof_tick_accum)
 		_roof_tick_accum = 0.0
-	for i in range((_water_nodes.size() if _online else 0) - 1, -1, -1):
+	for i in range((_water_nodes.size() if _online and _render_this_frame else 0) - 1, -1, -1):
 		if not is_instance_valid(_water_nodes[i]):
 			_water_nodes.remove_at(i)
 			continue
@@ -1360,7 +1414,7 @@ func _process(delta: float) -> void:
 	# Walk animation: SDF-morph interpolation between the two
 	# sprite frames when its steps are ready, plain toggle
 	# until then (and always on quality low).
-	for i in range((_walk_actors.size() if _online else 0) - 1, -1, -1):
+	for i in range((_walk_actors.size() if _online and _render_this_frame else 0) - 1, -1, -1):
 		var entry: Dictionary = _walk_actors[i]
 		var frames: Array = entry["frames"]
 		if frames.size() < 2 or not is_instance_valid(frames[0]) \
@@ -1381,7 +1435,7 @@ func _process(delta: float) -> void:
 			var f1 := frames[1] as Node3D
 			f1.position.y = 0.0 if on else 0.045
 			f1.rotation_degrees.x = 0.0 if on else -3.0
-	if _online:
+	if _online and _render_this_frame:
 		_update_zzz()
 
 
@@ -1404,6 +1458,7 @@ func _update_zzz() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not _startup_complete:
 		return
+	_mark_redraw()
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -2321,6 +2376,7 @@ func _rebuild_log_view(keep_ratio: bool = true) -> void:
 
 
 func _log_message(channel: String, plain: String, raw: String = "") -> void:
+	_mark_redraw()
 	if raw == "":
 		raw = plain
 	# Physical lines are separate entries, as in NeoPHI.  PHI /*br*/
@@ -3934,11 +3990,30 @@ func _set_alpha(node_v: Variant, alpha: float, force := false) -> void:
 			mi.material_override = orig
 			mi.transparency = clampf(1.0 - alpha, 0.0, 1.0)
 		elif orig is StandardMaterial3D and orig.has_meta("phia_vcolor"):
-			# Vertex-colour merged parts: albedo is white, so
-			# the alpha-duplicate trick cannot fade them;
-			# per-instance transparency can.
-			mi.material_override = orig
-			mi.transparency = clampf(1.0 - alpha, 0.0, 1.0)
+			# Vertex-colour merged parts: per-instance
+			# transparency alone does NOT fade an opaque
+			# material (2026-12-29 live report: south terrain
+			# transparency gone -- the merged wall stayed
+			# solid while its transparency property read
+			# 0.66).  Swap in an alpha duplicate with
+			# transparency enabled so the instance alpha
+			# applies in the transparent pass; the vertex
+			# colours still carry the part colour.
+			var vkey := "%d|%d" % [orig.get_instance_id(),
+				int(round(alpha * 20.0))]
+			if not _alpha_mats.has(vkey):
+				if _alpha_mats.size() > 4000:
+					_alpha_mats.clear()
+				var vdup := (orig as StandardMaterial3D).duplicate() \
+					as StandardMaterial3D
+				vdup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				vdup.albedo_color = Color(1, 1, 1, alpha)
+				vdup.set_meta("phia_orig_mat", orig)
+				_alpha_mats[vkey] = vdup
+			mi.material_override = _alpha_mats[vkey]
+			# Material alpha alone: instance transparency on
+			# top multiplied again (0.34 x 0.34, nearly gone).
+			mi.transparency = 0.0
 		elif orig is StandardMaterial3D:
 			mi.transparency = 0.0
 			var key := "%d|%d" % [orig.get_instance_id(),
@@ -13300,6 +13375,30 @@ func _grain_textures() -> Dictionary:
 	# shift; only the surface tooth gets richer, less anime-flat.
 	if _mats.has("__grain_set"):
 		return _mats["__grain_set"]
+	# Disk cache (2026-12-29 login-speed pass): generating
+	# this set in GDScript cost ~1.1s on the VM and it was
+	# first paid inside the first board after connecting
+	# (the slab material), so the character-connection
+	# drawing stalled on texture synthesis.  Load the PNGs
+	# when present; generate once and save otherwise.
+	var cached_set := {}
+	var cache_ok := true
+	for cname in ["albedo", "normal", "rough"]:
+		var cpath := "user://grain_cache_v1/%s.png" % cname
+		if not FileAccess.file_exists(cpath):
+			cache_ok = false
+			break
+		var cimg := Image.load_from_file(cpath)
+		if cimg == null or cimg.get_width() != 256 \
+				or cimg.get_height() != 256:
+			cache_ok = false
+			break
+		cimg.generate_mipmaps()
+		cached_set[cname] = ImageTexture.create_from_image(cimg)
+	if cache_ok:
+		_mats["__grain_set"] = cached_set
+		_mats["__grain"] = cached_set["albedo"]
+		return cached_set
 	var size := 256
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261223
@@ -13442,6 +13541,10 @@ func _grain_textures() -> Dictionary:
 			var r := clampf(0.93 - h * 0.42 + stain2 * 0.10 \
 				+ crack2 * 0.06 - peb2 * 0.10, 0.48, 1.0)
 			rough.set_pixel(xx, yy, Color(r, r, r))
+	DirAccess.make_dir_recursive_absolute("user://grain_cache_v1")
+	for pair in [["albedo", albedo], ["normal", normal], ["rough", rough]]:
+		(pair[1] as Image).save_png(
+			"user://grain_cache_v1/%s.png" % String(pair[0]))
 	var set_out := {}
 	for pair in [["albedo", albedo], ["normal", normal], ["rough", rough]]:
 		var img: Image = pair[1]
@@ -14044,6 +14147,7 @@ func _do_reapply_last_map() -> void:
 
 func _on_net_event(event: Dictionary) -> void:
 	_net_events_this_frame += 1
+	_mark_redraw()
 	match String(event.get("type", "")):
 		"notice":
 			if event.has("name"):
@@ -14909,6 +15013,7 @@ func _clear_world() -> void:
 
 
 func _apply_map(event: Dictionary) -> void:
+	_mark_redraw()
 	_repeat_on_map()
 	if not _tabs.is_empty():
 		(_tabs[_active_tab] as Dictionary)["last_map"] = event.duplicate()
@@ -14984,6 +15089,16 @@ func _apply_map(event: Dictionary) -> void:
 	if _automap_enabled and automap_key != String(get_meta("automap_key", "")):
 		set_meta("automap_key", automap_key)
 		_automap_image_pending = true
+	# Login-speed pass (2026-12-29): once the first (7x7)
+	# board is actually drawn, ask for the desired size
+	# after a short settle instead of waiting out the full
+	# 800ms from the login notice -- the display the wait
+	# was protecting already exists, and the watchdog
+	# retries/fallbacks are unchanged for silent servers.
+	if _online and _bigmap_pending_since != 0 and _net != null \
+			and _net.is_open() and w * h < _view_size:
+		_bigmap_pending_since = mini(_bigmap_pending_since,
+			Time.get_ticks_msec() - 650)
 	if Vector2i(w, h) != get_meta("layout_dims", Vector2i.ZERO):
 		set_meta("layout_dims", Vector2i(w, h))
 		_layout_neophi_chrome()
@@ -15465,9 +15580,14 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		var shift := Vector3(float(-delta_origin.x), 0,
 			float(-delta_origin.y))
 		if shift.length() > 4.0:
-			# Transfer / jump to a far origin: drop the diff
-			# holders and snap instead of gliding across.
-			_clear_board_holders()
+			# Transfer / jump to a far origin: snap instead of
+			# gliding across.  The diff holders are NOT dropped
+			# (2026-12-29 login-speed pass): they are keyed by
+			# absolute cell + signature, the cleanup below frees
+			# whatever falls outside the new board, and the
+			# 7x7 -> 21x15 promotion after connecting shifts the
+			# origin by (-7,-4), so clearing here threw away the
+			# 49 cells just built and rebuilt all 315.
 			_camera_focus_valid = false
 			_focus = _focus_target
 			_player_visual_valid = false
@@ -15541,6 +15661,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_slab_dims = Vector2i(w, h)
 		_slab_nodes.append(_no_fade(_box(self, Vector3(0, -0.62, 0),
 			Vector3(w - 0.04, 0.55, h - 0.04), Color.BLACK)))
+	_prof["slab"] = float(_prof.get("slab", 0.0)) + float(Time.get_ticks_usec() - _pt) / 1000.0
 	# Cells diff.
 	var seen_cells := {}
 	_water_nodes.clear()
@@ -15589,6 +15710,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			var water_before := _water_nodes.size()
 			_prof["built_cells"] = float(_prof.get("built_cells", 0.0)) + 1.0
 			var _bt0 := Time.get_ticks_usec()
+			_prof["cellpre"] = float(_prof.get("cellpre", 0.0)) + float(_bt0 - _st0) / 1000.0
 			_build_cell(x, y, _chip_opts_grid[y * w + x])
 			_capture_into(holder, before)
 			_prof["build"] = float(_prof.get("build", 0.0)) \
@@ -15608,6 +15730,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			_batch_static(holder, batch_exclude)
 			_prof["merge"] = float(_prof.get("merge", 0.0)) \
 				+ float(Time.get_ticks_usec() - _mt0) / 1000.0
+			var _post0 := Time.get_ticks_usec()
 			var wall_node: Variant = null
 			var bid2: int = _cell_building[y * w + x]
 			if bid2 >= 0:
@@ -15648,6 +15771,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 						# mid-fade: the crossfade continues
 						# onto the rebuilt holder.
 						_vis_fade_apply(abs_key)
+			_prof["cellpost"] = float(_prof.get("cellpost", 0.0)) + float(Time.get_ticks_usec() - _post0) / 1000.0
 	var trail_ring := clampi(maxi(absi(origin_delta.x),
 		absi(origin_delta.y)), 1, 2)
 	for key in _cell_holders.keys():
@@ -17326,11 +17450,9 @@ func _load_config(path: String = "") -> bool:
 		_window_height = pwh if pwh >= 240 else 1024
 	_shadow_enabled = bool(cfg.get_value("phia", "shadow", true))
 	_hd2d_enabled = bool(cfg.get_value("phia", "hd2d", true))
-	_quality = String(cfg.get_value("phia", "quality", "auto"))
-	if _quality == "mid":
-		_quality = "auto"  # stage removed 2026-12-28
-	if not (_quality in ["auto", "high", "low"]):
-		_quality = "auto"
+	# Quality stages removed 2026-12-29: on-demand redraw
+	# replaces them; a saved stage is ignored.
+	_quality = "auto"
 	_log_delete_tag = bool(cfg.get_value("phia", "log_delete_tag", false))
 	_log_save_time = bool(cfg.get_value("phia", "log_save_time", true))
 	if cfg.has_section_key("phia", "talk_x"):
@@ -19253,6 +19375,12 @@ func _v012_init() -> void:
 		_run_stress_7()
 	elif _bench_area:
 		_run_bench_area()
+	elif _occl_shot_path != "":
+		_run_occl_shot()
+	elif _bench_redraw:
+		_run_bench_redraw()
+	elif _bench_login:
+		_run_bench_login()
 	elif _bench_chara:
 		_run_bench_chara()
 	elif _bench_fast:
@@ -19269,9 +19397,10 @@ func _v012_init() -> void:
 
 func _v012_process(_delta: float) -> void:
 	_repeat_ticks()
-	_update_bubbles()
-	_update_name_plates()
-	_update_hover_hint()
+	if _render_this_frame:
+		_update_bubbles()
+		_update_name_plates()
+		_update_hover_hint()
 	if _automap_dirty and Time.get_ticks_msec() - _automap_save_msec > 10000:
 		_automap_save_msec = Time.get_ticks_msec()
 		_save_automap_store()
@@ -20087,7 +20216,6 @@ func _menu_check_state(action: String) -> int:
 		"VoidHatchTrans": return 1 if _void_style == "hatchtrans" else 0
 		"Shadow": return 1 if _shadow_enabled else 0
 		"HD2D": return 1 if _hd2d_enabled else 0
-		"Quality": return 1 if _quality == "auto" else 0
 		"Fast": return 1 if _fast_forced != 0 else 0
 		"SmoothScroll": return 1 if _smooth_scroll else 0
 		"MapAlignCenter": return 1 if _map_align == 0 else 0
@@ -21012,8 +21140,6 @@ func _do_action(action: String) -> void:
 			_cycle_fast()
 		"hd2d-toggle":
 			_toggle_hd2d()
-		"quality-cycle":
-			_cycle_quality()
 		"smooth-scroll-toggle":
 			_smooth_scroll = not _smooth_scroll
 			_save_config()
@@ -21648,6 +21774,7 @@ func _key_code_name(k: InputEventKey) -> String:
 func _input(event: InputEvent) -> void:
 	if not _startup_complete:
 		return
+	_mark_redraw()
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		if _panel_drag != null and is_instance_valid(_panel_drag):
@@ -24054,6 +24181,7 @@ func _morph_drain_results() -> void:
 				Mesh.PRIMITIVE_TRIANGLES, result["arrays"])
 			_voxel_cache[key] = mesh
 		_morph_cache_used[key] = Time.get_ticks_msec()
+		_mark_redraw()
 		var source := String(result["source"])
 		_morph_stats[source] = int(_morph_stats[source]) + 1
 		_morph_stats[source + "_ms"] = \
@@ -24963,6 +25091,175 @@ func _run_bench_area() -> void:
 	get_tree().quit()
 
 
+func _prewarm_login_caches() -> void:
+	# Pay the first-board one-off costs at the title screen
+	# instead of inside the first drawing after connecting
+	# (2026-12-29 live report): grain texture set (disk
+	# cached after the first launch) and the chip/object
+	# part tables.
+	var t0 := Time.get_ticks_usec()
+	_grain_textures()
+	if _chip_mapping_cache.is_empty():
+		_chip_mapping_cache = _load_json("res://data/chip_parts.json")
+	if _object_table.is_empty():
+		_object_table = _load_json("res://data/object_parts.json")
+	print("PHIA prewarm login caches ms=%.1f" % [
+		float(Time.get_ticks_usec() - t0) / 1000.0])
+
+
+func _bench_login_event(dims: Vector2i) -> Dictionary:
+	# Real login shape: the player stands at a fixed absolute
+	# cell, so the board origin shifts as the size promotes
+	# 7x7 -> 21x15 (origin delta -7,-4).
+	var cells: Array = []
+	for y in dims.y:
+		for x in dims.x:
+			var ax := 110 - dims.x / 2 + x
+			var ay := 110 - dims.y / 2 + y
+			var chip := 0x20
+			var r := absi((ax * 73856093) ^ (ay * 19349663) ^ 31337) % 100
+			if r < 10:
+				chip = 0x23
+			elif r < 18:
+				chip = 0x54
+			elif r < 22:
+				chip = 0x5F
+			elif r < 55:
+				chip = 0x3A
+			cells.append({"chip": chip, "attr": 0})
+	var chars: Array = [{"x": dims.x / 2, "y": dims.y / 2,
+		"name": "Bench", "gra": "LANU_Oyaji", "dir": "F",
+		"layer": 12, "default": 1, "gigant": "", "status": 0, "cn": 0}]
+	for i in 12:
+		chars.append({"x": (i * 3) % dims.x, "y": (i * 5) % dims.y,
+			"name": "Npc%d" % i,
+			"gra": ["elb_cat", "konbu_cockatiel", "LANU_WolfK",
+				"LANU_Vknight"][i % 4], "dir": "F", "layer": 12,
+			"default": 0, "gigant": "", "status": 0, "cn": i + 1})
+	return {"type": "map", "w": dims.x, "h": dims.y, "cells": cells,
+		"chars": chars, "pos": {"x": 110, "y": 110},
+		"selfCell": {"x": dims.x / 2, "y": dims.y / 2}}
+
+
+func _run_bench_login() -> void:
+	# Character-connection start cost (2026-12-29 live report:
+	# first drawing after connecting is slow): the login
+	# sequence as the client actually runs it -- 7x7 board,
+	# sheet defines re-apply, log flood, then the 21x15
+	# promotion board -- each timed, with built/reused cells.
+	await get_tree().process_frame
+	_online = true
+	_self_name = "Bench"
+	_mapset = "default"
+	_mapset_defines.clear()
+	_clear_world()
+	_origin = Vector2i.ZERO
+	_board_sig = ""
+	var total0 := Time.get_ticks_usec()
+	for stage in ["prewarm", "7x7", "defines", "logflood", "21x15", "21x15again"]:
+		var prof_before := _prof.duplicate()
+		var t0 := Time.get_ticks_usec()
+		match stage:
+			"prewarm":
+				_prewarm_login_caches()
+			"7x7":
+				_apply_map(_bench_login_event(Vector2i(7, 7)))
+			"defines":
+				_mapset_defines[1] = "Castle"
+				_board_sig = ""
+				_apply_map(_bench_login_event(Vector2i(7, 7)))
+			"logflood":
+				for i in 300:
+					_log("ログイン案内 %d 行目です。クリスマスと年末年始を、PHIの世界でも楽しんでください。" % i, true)
+				_flush_log_buffer()
+			"21x15":
+				_apply_map(_bench_login_event(Vector2i(21, 15)))
+			"21x15again":
+				_board_sig = ""
+				_apply_map(_bench_login_event(Vector2i(21, 15)))
+		var prof_str := ""
+		for key in ["setup", "cells", "build", "merge", "sig", "cellpre", "cellpost", "slab", "roofs", "objects", "edges"]:
+			prof_str += " %s=%.0f" % [key, float(_prof.get(key, 0.0)) - float(prof_before.get(key, 0.0))]
+		print("PHIA bench-login stage=%s ms=%.1f built=%.0f reused=%.0f nodes=%d%s" % [
+			stage, float(Time.get_ticks_usec() - t0) / 1000.0,
+			float(_prof.get("built_cells", 0.0)) - float(prof_before.get("built_cells", 0.0)),
+			float(_prof.get("reused_cells", 0.0)) - float(prof_before.get("reused_cells", 0.0)),
+			_count_nodes(self), prof_str])
+		await get_tree().process_frame
+	print("PHIA bench-login total_ms=%.1f (excl. 800ms upgrade wait)" % [
+		float(Time.get_ticks_usec() - total0) / 1000.0])
+	get_tree().quit()
+
+
+func _run_bench_redraw() -> void:
+	# On-demand redraw count (2026-12-29): renders requested
+	# over a quiet online board (walk actors present), then
+	# with a held move, then at the offline title.  Counts
+	# _decide_render approvals; frame_post_draw is not used
+	# because a skipped render never posts it.
+	await get_tree().process_frame
+	_online = true
+	_self_name = "Bench"
+	_mapset = "default"
+	_clear_world()
+	_origin = Vector2i.ZERO
+	_board_sig = ""
+	_apply_map(_bench_login_event(Vector2i(21, 15)))
+	var settle0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - settle0 < 4000:
+		await get_tree().process_frame
+	for phase in ["quiet", "held", "title"]:
+		if phase == "held":
+			_held_moves = [Vector2i(1, 0)]
+		elif phase == "title":
+			_held_moves.clear()
+			_online = false
+		var before := _redraw_count
+		var t0 := Time.get_ticks_msec()
+		while Time.get_ticks_msec() - t0 < 3000:
+			await get_tree().process_frame
+		print("PHIA bench-redraw phase=%s renders=%d per_sec=%.1f" % [
+			phase, _redraw_count - before,
+			float(_redraw_count - before) / 3.0])
+	get_tree().quit()
+
+
+func _run_occl_shot() -> void:
+	# South-wall occlusion visual check (2026-12-29): wall
+	# rows north and south of the player, screenshot after
+	# the fade settles; the south row must read translucent.
+	await get_tree().process_frame
+	_online = true
+	_self_name = "Bench"
+	_mapset = "default"
+	_mapset_defines.clear()
+	_clear_world()
+	_origin = Vector2i.ZERO
+	_board_sig = ""
+	_chrome_visible = true
+	_refresh_connection_chrome()
+	var cells: Array = []
+	for yy in 11:
+		for xx in 11:
+			var chip := 0x3A
+			if yy == 7 or yy == 3:
+				chip = 0x23
+			cells.append({"chip": chip, "attr": 0})
+	_apply_map({"type": "map", "w": 11, "h": 11, "cells": cells,
+		"chars": [{"x": 5, "y": 5, "name": "Bench",
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 105, "y": 105}, "selfCell": {"x": 5, "y": 5}})
+	_update_camera()
+	_update_roofs(10.0)
+	for i in 4:
+		await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	img.save_png(_occl_shot_path)
+	print("PHIA occl shot saved: ", _occl_shot_path, " ", img.get_size())
+	get_tree().quit()
+
+
 func _run_bench_chara() -> void:
 	# Character-graphic viewer switching cost (2026-12-28 live
 	# report): build the preview for a spread of graphics,
@@ -25403,7 +25700,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.4")
+	check.call("version", VERSION == "0.2.5")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -26136,8 +26433,11 @@ func _run_test_v012() -> void:
 	_hd2d_enabled = saved_hd2d
 	_quality = saved_quality
 	_apply_quality()
-	check.call("quality menu state", _menu_check_state("Quality")
-		== (1 if _quality == "auto" else 0))
+	var quality_in_menu := false
+	for menu_v in _menu_defs():
+		if "Quality" in (menu_v as Array)[1]:
+			quality_in_menu = true
+	check.call("quality menu removed", not quality_in_menu)
 	# Smooth walk interpolation (2026-12-28): divisions by
 	# quality, reduced-fraction step sharing, identical-frame
 	# guard, lazy worker generation + disk cache, walk step
@@ -27533,6 +27833,55 @@ func _run_test_v012() -> void:
 		and _focus.distance_to(_focus_target) > 0.9
 		and _focus.x <= focus_before.x + 0.01)
 	_held_last_dir = ""
+	# Occlusion fade (2026-12-29 live report: south terrain
+	# transparency gone): a wall two cells south of the
+	# player (between camera and player at north view) must
+	# go translucent; the same wall north must stay solid.
+	var occl_cells: Array = []
+	for yy in 11:
+		for xx in 11:
+			var chip := 0x20
+			if yy == 7 or yy == 3:
+				chip = 0x23
+			occl_cells.append({"chip": chip, "attr": 0})
+	_online = true
+	_mapset = "default"
+	_mapset_defines.clear()
+	_clear_world()
+	_origin = Vector2i.ZERO
+	_board_sig = ""
+	_apply_map({"type": "map", "w": 11, "h": 11, "cells": occl_cells,
+		"chars": [{"x": 5, "y": 5, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 105, "y": 105}, "selfCell": {"x": 5, "y": 5}})
+	_update_camera()
+	_update_roofs(10.0)
+	var occl_alpha_of := func(abs_key: String) -> float:
+		var entry: Dictionary = _cell_holders.get(abs_key, {})
+		var holder: Variant = entry.get("holder")
+		if holder == null or not is_instance_valid(holder):
+			return -1.0
+		var best := 1.0
+		var occl_stack: Array = [holder]
+		while not occl_stack.is_empty():
+			var n: Node = occl_stack.pop_back()
+			var mi := n as MeshInstance3D
+			if mi != null and mi.visible and not mi.has_meta("no_fade"):
+				var a := 1.0 - mi.transparency
+				var m := mi.material_override as StandardMaterial3D
+				if m != null:
+					a = minf(a, m.albedo_color.a)
+				best = minf(best, a)
+			for c in n.get_children():
+				occl_stack.append(c)
+		return best
+	var south_alpha: float = occl_alpha_of.call("105,107")
+	var north_alpha: float = occl_alpha_of.call("105,103")
+	print("PHIA occl test south_alpha=%.2f north_alpha=%.2f occl=%s" % [
+		south_alpha, north_alpha, str(_occl_alpha)])
+	check.call("south wall occlusion fade", south_alpha >= 0.0 \
+		and south_alpha < 0.6 and north_alpha > 0.9)
 	var pet_node := _pet_node("bird")
 	check.call("pet inflated mesh", pet_node.get_child_count() >= 1 and pet_node.get_child(0) is MeshInstance3D)
 	pet_node.free()
@@ -27937,20 +28286,6 @@ func _hd2d_effective() -> bool:
 func _toggle_hd2d() -> void:
 	_hd2d_enabled = not _hd2d_enabled
 	_log("HD-2D表示: " + ("ON" if _hd2d_enabled else "OFF"))
-	_apply_quality()
-	_save_config()
-	_refresh_menu_checks()
-
-
-func _cycle_quality() -> void:
-	_quality = {"auto": "high", "high": "low",
-		"low": "auto"}.get(_quality, "auto")
-	_auto_scale = 1.0
-	_frame_ema = 0.0
-	_log("画質: " + {"auto": "自動（60fps上限）",
-		"high": "高（120fps上限）",
-		"low": "低（30fps上限）"}[_quality]
-		+ " ※画質は同じでフレームレートだけ変わります")
 	_apply_quality()
 	_save_config()
 	_refresh_menu_checks()
