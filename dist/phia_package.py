@@ -10,9 +10,11 @@ bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.\d+\.\d+','v0.2.1',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.2.2',text)
     text=text.replace('俯角40度','俯角45度')
     text=text.replace('左上にオートマッピング、右上にCommand Pallet','右上にオートマッピング、その下にCommand Pallet')
+    if '補完アニメーション' not in text:
+        text=text.replace('HD-2D表示（空気感を足す表示）が既定ONで、表示メニューでON/OFFできます。','HD-2D表示（空気感を足す表示）が既定ONで、表示メニューでON/OFFできます。キャラの歩行は補完アニメーションでヌルヌル動きます（画質「低」では従来の2コマ切替。初回は裏で生成するので、しばらくすると滑らかになります）。',1)
     if 'HD-2D表示' not in text:
         text=text.replace('俯角45度','俯角45度。HD-2D表示（空気感を足す表示）が既定ONで、表示メニューでON/OFFできます。低スペックPCでは表示メニューの画質設定（自動・高・中・低）を中・低にしてください',1)
     if 'Operation not permitted' not in text:

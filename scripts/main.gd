@@ -211,6 +211,31 @@ var _graphics_dir := ""
 var _graphics_cli := false
 var _voxel_cache: Dictionary = {}
 var _walk_actors: Array = []      # {frames: [Node3D, Node3D], phase: float}
+# Smooth walk interpolation (2026-12-28 user request, all
+# graphics): SDF-morph intermediate solids between the two
+# BMP frames, generated lazily on one worker thread and
+# cached on disk (user://morph_cache), so startup and the
+# first board never pay for them.  Until a graphic's steps
+# arrive its actor keeps the plain 2-frame toggle, then
+# smoothing fades in step by step (nearest ready step).
+# Step count follows the quality preset: high 8 divisions,
+# mid 4, low 2 frames = current toggle; auto follows its
+# tier (0-1: 8, 2: 4, 3: toggle).
+# v3: stronger corner rounding (2026-12-28 live report:
+# graphics read square, the rounding had become invisible);
+# cached steps from v2 are the old square solids.
+const MORPH_CACHE_VERSION := 3
+var _morph_queue: Array = []
+var _morph_queued: Dictionary = {}
+var _morph_results: Array = []
+var _morph_mutex := Mutex.new()
+var _morph_sem := Semaphore.new()
+var _morph_thread: Thread = null
+var _morph_quit := false
+var _morph_stats := {"gen": 0, "disk": 0, "gen_ms": 0,
+	"disk_ms": 0, "jobs": 0}
+var _morph_stats_cache: Dictionary = {}
+var _morph_cache_used: Dictionary = {}
 var _view_actors: Array = []      # front/side view-blend entries (all voxel actors)
 var _zzz_frames: Array = []        # sleeping Zzz: [frame0, frame1] node pairs
 var _items_tex_cache: Texture2D = null
@@ -532,6 +557,7 @@ var _graphic_guidance_shown := false
 # v0.1.2 NeoPHI-complete bundle
 var _test_v012 := false
 var _bench_board := ""
+var _bench_void := false
 var _stress_7 := 0
 var _show_connect := false
 var _show_register := false
@@ -831,6 +857,8 @@ func _ready() -> void:
 			_test_v012 = true
 		elif arg.begins_with("--bench-board="):
 			_bench_board = arg.trim_prefix("--bench-board=")
+		elif arg == "--bench-void":
+			_bench_void = true
 		elif arg.begins_with("--stress-7"):
 			_stress_7 = int(arg.trim_prefix("--stress-7=")) \
 				if arg.contains("=") else 240
@@ -893,7 +921,19 @@ func _ready() -> void:
 		elif arg2.begins_with("--fast="):
 			var fv2 := arg2.trim_prefix("--fast=")
 			_fast_forced = 1 if fv2 == "on" else (0 if fv2 == "off" else -1)
-	var sample := _load_json(_map_path)
+	# Sample town / catalog / real-map fixtures are dev/test
+	# only and excluded from the distribution export
+	# (2026-12-28 user instructions "配布からははずして"
+	# "他にも無駄な処理やデータがないかチェックしてね"):
+	# load them (and chip_parts) only for CLI modes that
+	# actually build the town, never on a normal launch.
+	var need_town := _explicit_map or _shot_path != "" \
+		or _test_v012 or _test_features \
+		or _chip_batch_dir != "" or _chara_sample_path != "" \
+		or _morph_sample_path != "" or _morph_movie_dir != "" \
+		or _hd2d_sample_dir != "" or _hd2d_movie_dir != ""
+	var sample := _load_json(_map_path) \
+		if need_town and FileAccess.file_exists(_map_path) else {}
 	_build_environment(String(sample.get("style", "")))
 	_build_camera()
 	_build_ui()
@@ -935,15 +975,25 @@ func _ready() -> void:
 					"attr": 0x58 if x == 12 and y == 12 else 0})
 		_apply_eagle({"w": 25, "h": 25, "cells": ecells,
 			"self": {"x": 12, "y": 12}})
-	var mapping := _load_json("res://data/chip_parts.json")
-	_build_town(sample, mapping)
+	var mapping := _load_json("res://data/chip_parts.json") \
+		if need_town else {}
+	# The offline sample town sits behind the full-screen title
+	# and is dropped on first login, so building it on a normal
+	# launch was pure startup cost: measured 2026-12-28 at
+	# ~21s of the ~28s _ready on the VM (6 voxel actors ~2s
+	# each, 23 objects ~5.5s, 315 cells ~2s), all before the
+	# first frame.  Only CLI sample/test/shot modes, which
+	# actually look at the town, build it now.
+	if need_town:
+		_build_town(sample, mapping)
 	if _test_fx:
 		_apply_fx({"kind": "dark", "args": "35 3000 0"})
 		_apply_fx({"kind": "text", "args": "C 36 3000 FXテスト"})
 	_debug_log("PHIA v" + VERSION + " start")
 	_log_message("system", "PHIA " + VERSION)
-	if _graphics_status().contains("見つかりません"):
-		_log_message("error", _graphics_status())
+	var graphics_status := _graphics_status()
+	if graphics_status.contains("見つかりません"):
+		_log_message("error", graphics_status)
 	if _auto_connect.is_empty() and _test_register == "":
 		_log_message("system", "接続待ちです。キャラクターメニューから接続してください")
 	if _test_register != "":
@@ -1063,6 +1113,18 @@ func _notification(what: int) -> void:
 			_bgm_focus_paused = false
 			if _bgm_player != null:
 				_bgm_player.stream_paused = false
+
+
+func _exit_tree() -> void:
+	# Stop the morph worker cleanly; a half-generated step is
+	# simply not cached and regenerates next launch.
+	if _morph_thread != null:
+		_morph_mutex.lock()
+		_morph_quit = true
+		_morph_mutex.unlock()
+		_morph_sem.post()
+		_morph_thread.wait_to_finish()
+		_morph_thread = null
 
 
 func _physics_process(_delta: float) -> void:
@@ -1256,7 +1318,10 @@ func _process(delta: float) -> void:
 		n.position.y = float(n.get_meta("base_y")) \
 			+ sin(_time * 1.6 + (n.position.x + n.position.z) * 0.8) * 0.008
 	_update_view_blends(delta)
-	# Walk animation: toggle the two sprite frames.
+	_morph_drain_results()
+	# Walk animation: SDF-morph interpolation between the two
+	# sprite frames when its steps are ready, plain toggle
+	# until then (and always on quality low).
 	for i in range((_walk_actors.size() if _online else 0) - 1, -1, -1):
 		var entry: Dictionary = _walk_actors[i]
 		var frames: Array = entry["frames"]
@@ -1264,9 +1329,14 @@ func _process(delta: float) -> void:
 				or not is_instance_valid(frames[1]):
 			_walk_actors.remove_at(i)
 			continue
+		if _morph_walk_step(entry):
+			continue
 		var on := int((_time + float(entry["phase"])) / 0.30) % 2 == 0
 		(frames[0] as Node3D).visible = on
 		(frames[1] as Node3D).visible = not on
+		(frames[0] as Node3D).position.y = 0.0
+		(frames[0] as Node3D).rotation_degrees.x = 0.0
+		(frames[0] as Node3D).scale = Vector3.ONE
 		if bool(entry.get("bob", false)):
 			# Proposal walk bob + slight forward tilt on frame 1,
 			# now live for every character (2026-12-24).
@@ -4224,20 +4294,30 @@ func _void_mat() -> Material:
 	var key := "__void_" + _void_style
 	if not _mats.has(key):
 		if _void_style in ["hatch", "hatchtrans"]:
+			# hatchtrans is pre-blended opaque: alpha 0.35
+			# over the black board slab is exactly a
+			# 0 / 0.133 checker, and the translucent form
+			# was the heaviest thing on screen (2026-12-28
+			# live report; bench-void 21x15, 266 void
+			# cells: hatchtrans/trans ~1110ms/frame vs
+			# hatch/black ~760 on the VM -- transparent
+			# fill over most of the board, not the checker
+			# shader; dropping depth_prepass_alpha and
+			# cull_back changed nothing).  Nothing but the
+			# slab is ever under a void sheet, so the
+			# pre-blend is the same picture in the opaque
+			# pass.  The 0.2s crossfade still works via
+			# per-instance transparency (_set_alpha).
 			var sh := Shader.new()
-			var alpha_line := "  ALPHA = 0.35;\n" \
-				if _void_style == "hatchtrans" else ""
-			var depth_mode := ", depth_prepass_alpha" \
-				if _void_style == "hatchtrans" else ""
+			var grey := "0.133" if _void_style == "hatchtrans" else "0.38"
 			sh.code = "shader_type spatial;\n" \
-				+ "render_mode unshaded, cull_disabled, fog_disabled, blend_mix" + depth_mode + ";\n" \
+				+ "render_mode unshaded, cull_back, fog_disabled;\n" \
 				+ "varying vec3 wp;\n" \
 				+ "void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }\n" \
 				+ "void fragment() {\n" \
 				+ "  vec2 g = abs(NORMAL.y) > 0.5 ? wp.xz : wp.xy;\n" \
 				+ "  float c = mod(floor(g.x * 8.0) + floor(g.y * 8.0), 2.0);\n" \
-				+ "  ALBEDO = mix(vec3(0.0), vec3(0.38), c);\n" \
-				+ alpha_line \
+				+ "  ALBEDO = mix(vec3(0.0), vec3(" + grey + "), c);\n" \
 				+ "}\n"
 			var smat := ShaderMaterial.new()
 			smat.shader = sh
@@ -4246,13 +4326,12 @@ func _void_mat() -> Material:
 			var mat := StandardMaterial3D.new()
 			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 			mat.disable_fog = true
-			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-			if _void_style == "trans":
-				mat.albedo_color = Color(0, 0, 0, 0.50)
-				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-				mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-			else:
-				mat.albedo_color = Color.BLACK
+			mat.cull_mode = BaseMaterial3D.CULL_BACK
+			# trans is pre-blended too: 0.5 black over the
+			# black slab is black (see hatchtrans above);
+			# it differs from black only by the hidden
+			# skirt (_invisible_cell).
+			mat.albedo_color = Color.BLACK
 			_mats[key] = mat
 	return _mats[key]
 
@@ -4318,11 +4397,11 @@ func _invisible_cell(p: Vector3, x: int, y: int) -> void:
 	var skirt := _box(self, p + Vector3(0, corner_low - 0.265, 0),
 		Vector3(1.0, 0.52, 1.0), Color.BLACK)
 	skirt.material_override = _void_mat()
-	if _void_style in ["trans", "hatchtrans"]:
-		# Translucent pattern: no opaque skirt under the
-		# sheet, or two alpha layers stack back to black.
-		# The dark-navy board base shows through instead.
-		skirt.visible = false
+	# Skirt stays visible in every style now that
+	# hatchtrans/trans are pre-blended opaque (no alpha
+	# stacking); hiding it left the side volume open and
+	# measured ~300ms/frame slower on the VM bench-void
+	# (overdraw of everything behind the void area).
 	skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skirt.set_meta("no_fade", true)
 
@@ -10189,11 +10268,21 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 		# toggle or bob (2026-12-25 live report: flower and
 		# other thing objects were animating).
 		return true
-	_walk_actors.append({
+	var walk_entry := {
 		"frames": frames,
 		"bob": enhanced and absf(root.rotation_degrees.x) < 1.0,
 		"phase": float(abs(hash(String(actor.get("name", "")))) % 10) * 0.07,
-	})
+	}
+	# Smooth interpolation registration (live actors only:
+	# previews / samples / tests build offline and keep the
+	# plain toggle; row variants and synthetic sheets have
+	# no second walk frame to morph toward).
+	if _online and row < 0 and frames.size() == 2 \
+			and not actor.has("img_override") and path != "" \
+			and path != "img_override":
+		walk_entry["morph"] = _morph_register(graphic, path, img,
+			debu, enhanced, dual, centers, view_pairs)
+	_walk_actors.append(walk_entry)
 	return true
 
 
@@ -10577,6 +10666,40 @@ func _simplify_grid(grid: Array, w: int) -> Array:
 	var outline: Array = []
 	outline.resize(w * 32)
 	outline.fill(false)
+	# Saturated accent pixels (collar / belt / ribbon lines)
+	# are kept as they are and do not vote either: a 1px pink
+	# collar line on black fur was outvoted by the 3x3
+	# majority and survived only as red fragments
+	# (2026-12-28 live report, elb_cat debu front collar).
+	var accent: Array = []
+	accent.resize(w * 32)
+	accent.fill(false)
+	for ay in 32:
+		for ax in w:
+			var ac: Variant = grid[ay * w + ax]
+			if ac == null:
+				continue
+			var acol := ac as Color
+			var amax := maxf(acol.r, maxf(acol.g, acol.b))
+			var amin := minf(acol.r, minf(acol.g, acol.b))
+			if amax <= 0.5 or amax - amin <= 0.35:
+				continue
+			# Only thin accent lines: large saturated areas
+			# (clothing) still simplify as before, or every
+			# shading stripe comes back as noise.
+			var sat_n := 0
+			for yy in range(maxi(0, ay - 1), mini(32, ay + 2)):
+				for xx in range(maxi(0, ax - 1), mini(w, ax + 2)):
+					var nc2: Variant = grid[yy * w + xx]
+					if nc2 == null:
+						continue
+					var ncol := nc2 as Color
+					var nmax := maxf(ncol.r, maxf(ncol.g, ncol.b))
+					var nmin := minf(ncol.r, minf(ncol.g, ncol.b))
+					if nmax > 0.5 and nmax - nmin > 0.35:
+						sat_n += 1
+			if sat_n <= 4:
+				accent[ay * w + ax] = true
 	for y in 32:
 		for x in w:
 			var c: Variant = grid[y * w + x]
@@ -10598,7 +10721,7 @@ func _simplify_grid(grid: Array, w: int) -> Array:
 	for y in 32:
 		for x in w:
 			var c: Variant = grid[y * w + x]
-			if c == null or outline[y * w + x]:
+			if c == null or outline[y * w + x] or accent[y * w + x]:
 				out[y * w + x] = c
 				continue
 			var sums: Dictionary = {}   # bucket key -> [r, g, b, n]
@@ -10606,7 +10729,8 @@ func _simplify_grid(grid: Array, w: int) -> Array:
 			for yy in range(maxi(0, y - rad), mini(32, y + rad + 1)):
 				for xx in range(maxi(0, x - rad), mini(w, x + rad + 1)):
 					var n: Variant = grid[yy * w + xx]
-					if n == null or outline[yy * w + xx]:
+					if n == null or outline[yy * w + xx] \
+							or accent[yy * w + xx]:
 						continue
 					var nc := n as Color
 					var key := (mini(7, int(nc.r * 8.0)) << 6) \
@@ -11377,6 +11501,17 @@ func _despeckle_grid(grid: Array, w: int) -> Array:
 
 
 func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced: bool = false, row: int = -1, view_mode: int = 0) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,
+		_voxel_arrays(img, debu, frame, centers, enhanced, row,
+			view_mode))
+	return mesh
+
+
+func _voxel_arrays(img: Image, debu: bool, frame: int, centers: Vector2, enhanced: bool = false, row: int = -1, view_mode: int = 0) -> Array:
+	# Pure computation (no scene / shared state), so the
+	# morph worker thread can build intermediate solids and
+	# the main thread only wraps the arrays in an ArrayMesh.
 	# view_mode: 0 = auto (side picture for non-humanoids),
 	# 1 = front solid (front/back inflate, side outline only),
 	# 2 = side solid (visual hull + R/L picture colours).
@@ -11427,16 +11562,31 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 			for y in range(eye_bot + 1, h):
 				for x in range(eye_lo, eye_hi + 1):
 					var c1: Variant = grid_f[y * w + x]
-					if c1 != null and (c1 as Color).r > 0.75 \
-							and (c1 as Color).r > (c1 as Color).g + 0.25:
+					if c1 != null and (c1 as Color).r > 0.25 \
+							and (c1 as Color).r > (c1 as Color).g + 0.15:
 						accent_below += 1
 			if accent_below >= 4:
+				# Recolour the whole horizontal accent run
+				# (the arc), not just the eye span: the span
+				# cut left red dots at both ends of the band
+				# (2026-12-28 live report).  Short runs are
+				# ear pink and stay.
 				for y in range(0, eye_top - 1):
-					for x in range(eye_lo + 2, eye_hi - 1):
-						var c2: Variant = grid_f[y * w + x]
-						if c2 != null and (c2 as Color).r > 0.75 \
-								and (c2 as Color).r > (c2 as Color).g + 0.25:
-							grid_f[y * w + x] = Color(0.08, 0.08, 0.08)
+					var run_lo := -1
+					for x in range(0, w + 1):
+						var is_acc := false
+						if x < w:
+							var c2: Variant = grid_f[y * w + x]
+							is_acc = c2 != null \
+								and (c2 as Color).r > 0.25 \
+								and (c2 as Color).r > (c2 as Color).g + 0.15
+						if is_acc and run_lo < 0:
+							run_lo = x
+						elif not is_acc and run_lo >= 0:
+							if x - run_lo >= 6:
+								for rx in range(run_lo, x):
+									grid_f[y * w + rx] = Color(0.08, 0.08, 0.08)
+							run_lo = -1
 	if row < 0:
 		# Centre the front body and align the back layer to it
 		# (off-centre debu sheets otherwise stack shifted).
@@ -12245,9 +12395,7 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 	arrays[Mesh.ARRAY_VERTEX] = verts
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_COLOR] = colors
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	return mesh
+	return arrays
 
 
 static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
@@ -12444,10 +12592,15 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 						face_normals[t])
 				corner_w[idx] = maxf(float(corner_w[idx]),
 						clampf(spread / 0.9, 0.0, 1.0))
-	# Two passes (was three in v0.1.87): enough corner cutting
-	# for the rounded silhouette without melting 1 px detail
-	# geometry (sword tips, hair spikes, eye placement).
-	for iteration in 2:
+	# Three passes at 0.42 (2026-12-28 live report: the old
+	# two passes at 0.20 moved a silhouette corner only
+	# ~0.18 sprite px, under half a screen px at board scale,
+	# so the rounding that was added in v0.1.76-87 had become
+	# invisible and every graphic read as stacked square
+	# pixels again).  corner_w still protects flat detail:
+	# only vertices where face normals actually spread move
+	# the full amount, so eyes / face placement stay put.
+	for iteration in 3:
 		var next: Array = pos.duplicate()
 		for i in pos.size():
 			var ns: Dictionary = neighbours[i]
@@ -12458,7 +12611,7 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 				centroid += pos[int(j)] as Vector3
 			centroid /= float(ns.size())
 			var moved: Vector3 = (pos[i] as Vector3).lerp(centroid,
-					0.20 * float(corner_w[i]))
+					0.42 * float(corner_w[i]))
 			if absf((pos[i] as Vector3).y - min_y) < 0.0001:
 				moved.y = min_y
 			next[i] = moved
@@ -12470,9 +12623,9 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 		centre /= float(pos.size())
 	for i in pos.size():
 		var v: Vector3 = pos[i]
-		v.x = centre.x + (v.x - centre.x) * 1.02
-		v.z = centre.z + (v.z - centre.z) * 1.02
-		v.y = min_y + (v.y - min_y) * 1.008
+		v.x = centre.x + (v.x - centre.x) * 1.035
+		v.z = centre.z + (v.z - centre.z) * 1.035
+		v.y = min_y + (v.y - min_y) * 1.012
 		pos[i] = v
 	var normal_sum: Array = []
 	normal_sum.resize(pos.size())
@@ -12500,7 +12653,7 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 			# averaged gradient, so large areas keep the smooth
 			# model feel without dissolving detail.
 			var sc: Color = sharp_c
-			var k := 1.0 if sc.a < 0.20 else (0.94 if sc.a < 0.39 else 0.88)
+			var k := 1.0 if sc.a < 0.20 else (0.85 if sc.a < 0.39 else 0.60)
 			var mixed: Color = (vcol[idx] as Color).lerp(sc, k)
 			mixed.a = sc.a
 			colors.append(mixed)
@@ -12509,8 +12662,8 @@ static func _smooth_voxel_arrays(verts_in: PackedVector3Array,
 				else Vector3.UP
 		# Mostly averaged, a little original: rounded shading
 		# without washing the sprite detail flat.
-		smooth_n = ((vnorm[idx] as Vector3) * 0.35
-			+ smooth_n * 0.65).normalized()
+		smooth_n = ((vnorm[idx] as Vector3) * 0.15
+			+ smooth_n * 0.85).normalized()
 		normals.append(smooth_n)
 	return {"verts": verts, "normals": normals, "colors": colors}
 
@@ -18172,6 +18325,7 @@ func _reload_graphics() -> void:
 	_palette_cache.clear()
 	_part_cache.clear()
 	_voxel_cache.clear()
+	_morph_stats_cache.clear()
 	_pet_sheet_img = null
 	_pet_mesh_cache.clear()
 	if _assets != null:
@@ -18418,6 +18572,8 @@ func _v012_init() -> void:
 	_apply_float_fonts()
 	if _stress_7 > 0:
 		_run_stress_7()
+	elif _bench_void:
+		_run_bench_void()
 	elif _bench_board != "":
 		_run_bench_board()
 	elif _test_v012:
@@ -22866,18 +23022,529 @@ func _build_front_sample() -> void:
 	_update_camera()
 
 
+# --------------------------------- morph animation (production)
+## Smooth walk interpolation for every live graphic
+## (2026-12-28 user request; SDF morph sampled 2026-12-27).
+## The two BMP frames' silhouette SDFs and colours are
+## interpolated into intermediate sheets, which go through
+## the ordinary voxel builder, so front/side solids, caps
+## and colours are exactly the live construction and there
+## is no alpha-crossfade ghost.  Intermediates are built
+## lazily on one worker thread (pure array computation;
+## the main thread only wraps arrays in ArrayMesh) and
+## cached on disk under user://morph_cache keyed by the
+## BMP content hash, so startup / first board / world
+## transfer never wait for them: an actor keeps the plain
+## 2-frame toggle until its steps arrive, then uses the
+## nearest ready step.  Divisions follow the quality
+## preset: high 8, mid 4, low 2 frames (= current toggle),
+## auto by tier (0-1: 8, 2: 4, 3: toggle).  Phase is a
+## sine over the same 0.60s cycle, so direction reversals
+## ease instead of snapping, and bob/tilt follow t.
+## Graphics whose frames are (near-)identical, or where
+## one frame is essentially empty (t_kobold debu frame 0),
+## keep the toggle: there is nothing to morph, or morphing
+## would fade the body in and out.  Mid-cycle silhouette
+## shrinkage (wolf side view, sample) is compensated by a
+## capped xz scale from the measured area ratio.
+
+func _morph_divisions() -> int:
+	match _quality:
+		"high":
+			return 8
+		"mid":
+			return 4
+		"low":
+			return 1
+		_:
+			var tier := _auto_tier()
+			return 8 if tier <= 1 else (4 if tier == 2 else 1)
+
+
+func _morph_key(graphic: String, debu: bool, enhanced: bool,
+		view: int, k: int, div: int) -> String:
+	# Reduced fraction, so mid (k/4) and high (2k/8) share
+	# the same cached step.
+	var g := _gcd(k, div)
+	return "%s|morph%d|%s|%d/%d|%s|view%d" % [graphic,
+		MORPH_CACHE_VERSION, str(debu), k / g, div / g,
+		"enh" if enhanced else "std", view]
+
+
+func _gcd(a: int, b: int) -> int:
+	while b != 0:
+		var r := a % b
+		a = b
+		b = r
+	return maxi(a, 1)
+
+
+func _morph_frame_stats(img: Image, debu: bool) -> Dictionary:
+	var w := 32 if debu else 16
+	var area := [0, 0]
+	var inter := 0
+	var union := 0
+	var mid_area := 0
+	var mid_ref := 0.0
+	for row in 4:
+		var ga := _sprite_grid(img, row, debu, 0)
+		var gb := _sprite_grid(img, row, debu, 1)
+		var sa := _grid_sdf(ga, w, 32)
+		var sb := _grid_sdf(gb, w, 32)
+		var ra := 0
+		var rb := 0
+		for i in w * 32:
+			var ao: bool = ga[i] != null
+			var bo: bool = gb[i] != null
+			if ao:
+				ra += 1
+			if bo:
+				rb += 1
+			if ao and bo:
+				inter += 1
+			if ao or bo:
+				union += 1
+			if lerpf(float(sa[i]), float(sb[i]), 0.5) > 0.0:
+				mid_area += 1
+		area[0] += ra
+		area[1] += rb
+		mid_ref += float(ra + rb) * 0.5
+	var diff := 0.0 if union <= 0 else float(union - inter) / float(union)
+	var shrink := 1.0
+	if mid_area > 0 and mid_ref > 0.0:
+		shrink = clampf(sqrt(mid_ref / float(mid_area)), 1.0, 1.10)
+	var ok := union >= 100 and diff >= 0.02 \
+		and mini(area[0], area[1]) >= 40 \
+		and float(mini(area[0], area[1])) \
+			>= 0.25 * float(maxi(area[0], area[1]))
+	return {"ok": ok, "diff": diff, "shrink": shrink,
+		"area0": area[0], "area1": area[1]}
+
+
+func _morph_register(graphic: String, path: String, img: Image,
+		debu: bool, enhanced: bool, dual: bool, centers: Vector2,
+		view_pairs: Array) -> Dictionary:
+	var md5 := FileAccess.get_md5(path)
+	var stats_key := graphic + "|" + str(debu) + "|" + md5
+	var stats: Dictionary = _morph_stats_cache.get(stats_key, {})
+	if stats.is_empty():
+		stats = _morph_frame_stats(img, debu)
+		_morph_stats_cache[stats_key] = stats
+	if not bool(stats.get("ok", false)):
+		return {}
+	var views := [1, 2] if dual else [0]
+	var base: Array = []
+	var base_aabb: Array = []
+	for frame in 2:
+		var pair: Array = view_pairs[frame]
+		var meshes: Array = []
+		for vi in views.size():
+			meshes.append((pair[vi] as MeshInstance3D).mesh)
+		base.append(meshes)
+		base_aabb.append([pair[2], pair[3]] if pair.size() >= 4
+			else [])
+	var morph := {
+		"graphic": graphic, "path": path, "md5": md5,
+		"debu": debu, "enhanced": enhanced, "views": views,
+		"centers": centers, "shrink": float(stats["shrink"]),
+		"diff": float(stats["diff"]), "base": base,
+		"base_aabb": base_aabb, "pair": view_pairs[0],
+		"cur": "", "div_enqueued": 0,
+	}
+	_morph_enqueue(morph)
+	return morph
+
+
+func _morph_enqueue(morph: Dictionary) -> void:
+	var div := _morph_divisions()
+	if div <= 1:
+		return
+	morph["last_enqueue"] = Time.get_ticks_msec()
+	morph["div_enqueued"] = maxi(int(morph.get("div_enqueued", 0)), div)
+	# Already have every step (e.g. another actor of the same
+	# graphic generated them): nothing to queue.
+	var missing := false
+	for k in range(1, div):
+		for view_v in morph["views"]:
+			if not _voxel_cache.has(_morph_key(
+					String(morph["graphic"]), bool(morph["debu"]),
+					bool(morph["enhanced"]), int(view_v), k, div)):
+				missing = true
+	if not missing:
+		return
+	var job_key := "%s|%s|%s|%d|%s" % [String(morph["graphic"]),
+		str(bool(morph["debu"])), str(bool(morph["enhanced"])),
+		div, String(morph["md5"])]
+	_morph_mutex.lock()
+	if _morph_queued.has(job_key) or _morph_queue.size() >= 128:
+		_morph_mutex.unlock()
+		return
+	_morph_queued[job_key] = true
+	_morph_queue.append({
+		"job_key": job_key, "graphic": morph["graphic"],
+		"path": morph["path"], "md5": morph["md5"],
+		"debu": morph["debu"], "enhanced": morph["enhanced"],
+		"views": (morph["views"] as Array).duplicate(),
+		"centers": morph["centers"], "div": div,
+	})
+	_morph_mutex.unlock()
+	_morph_ensure_thread()
+	_morph_sem.post()
+
+
+func _morph_ensure_thread() -> void:
+	if _morph_thread != null:
+		return
+	_morph_thread = Thread.new()
+	_morph_thread.start(_morph_worker)
+
+
+func _morph_worker() -> void:
+	while true:
+		_morph_sem.wait()
+		_morph_mutex.lock()
+		if _morph_quit:
+			_morph_mutex.unlock()
+			return
+		var job: Dictionary = _morph_queue.pop_front() \
+			if not _morph_queue.is_empty() else {}
+		_morph_mutex.unlock()
+		if job.is_empty():
+			continue
+		_morph_run_job(job)
+		_morph_mutex.lock()
+		_morph_results.append({"done": String(job["job_key"])})
+		_morph_mutex.unlock()
+
+
+func _morph_disk_path(job: Dictionary, key: String) -> String:
+	return "user://morph_cache/" + (String(job["md5"]) + "|" \
+		+ key).md5_text() + ".bin"
+
+
+func _morph_disk_load(path: String) -> Array:
+	if not FileAccess.file_exists(path):
+		return []
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return []
+	var raw := f.get_buffer(f.get_length())
+	f.close()
+	# Compressed var_to_bytes: a step's arrays are ~2MB raw
+	# (subdivided voxel solid), a few hundred KB deflated.
+	var data: Variant = bytes_to_var(
+		raw.decompress_dynamic(-1, FileAccess.COMPRESSION_DEFLATE))
+	if not (data is Array) or (data as Array).size() != Mesh.ARRAY_MAX:
+		return []
+	var arrays: Array = data
+	var verts: Variant = arrays[Mesh.ARRAY_VERTEX]
+	var normals: Variant = arrays[Mesh.ARRAY_NORMAL]
+	var colors: Variant = arrays[Mesh.ARRAY_COLOR]
+	if not (verts is PackedVector3Array) \
+			or not (normals is PackedVector3Array) \
+			or not (colors is PackedColorArray):
+		return []
+	if (verts as PackedVector3Array).is_empty() \
+			or (verts as PackedVector3Array).size() % 3 != 0 \
+			or (normals as PackedVector3Array).size() \
+				!= (verts as PackedVector3Array).size() \
+			or (colors as PackedColorArray).size() \
+				!= (verts as PackedVector3Array).size():
+		return []
+	return arrays
+
+
+func _morph_disk_save(path: String, arrays: Array) -> void:
+	DirAccess.make_dir_recursive_absolute("user://morph_cache")
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_buffer(var_to_bytes(arrays).compress(
+		FileAccess.COMPRESSION_DEFLATE))
+	f.close()
+
+
+func _morph_prune_cache() -> void:
+	# Cap the disk cache; oldest steps go first.  Runs on the
+	# worker after a generating job, never on the main thread.
+	var da := DirAccess.open("user://morph_cache")
+	if da == null:
+		return
+	var files: Array = []
+	var total := 0
+	for name in da.get_files():
+		var path := "user://morph_cache/" + name
+		var f := FileAccess.open(path, FileAccess.READ)
+		if f == null:
+			continue
+		var size := f.get_length()
+		f.close()
+		total += size
+		files.append([FileAccess.get_modified_time(path), path, size])
+	if total <= 384 * 1024 * 1024:
+		return
+	files.sort()
+	for entry_v in files:
+		if total <= 320 * 1024 * 1024:
+			break
+		var entry: Array = entry_v
+		if DirAccess.remove_absolute(String(entry[1])) == OK:
+			total -= int(entry[2])
+
+
+func _morph_run_job(job: Dictionary) -> void:
+	var img := Image.load_from_file(String(job["path"]))
+	if img == null or img.get_width() < 96 or img.get_height() < 128:
+		return
+	var debu := bool(job["debu"])
+	var enhanced := bool(job["enhanced"])
+	var div := int(job["div"])
+	var pre := _morph_precompute(img, debu)
+	# Most useful steps first (mid, quarters, ...), so the
+	# motion smooths progressively while the rest generate.
+	var order: Array = []
+	for k in range(1, div):
+		order.append(k)
+	order.sort_custom(func(a: int, b: int) -> bool:
+		return absi(a * 2 - div) < absi(b * 2 - div))
+	var generated := false
+	for k_v in order:
+		_morph_mutex.lock()
+		var quitting := _morph_quit
+		_morph_mutex.unlock()
+		if quitting:
+			break
+		var k: int = k_v
+		var mimg: Image = null
+		for view_v in job["views"]:
+			var view: int = view_v
+			var key := _morph_key(String(job["graphic"]), debu,
+				enhanced, view, k, div)
+			var disk := _morph_disk_path(job, key)
+			var t0 := Time.get_ticks_msec()
+			var arrays := _morph_disk_load(disk)
+			var source := "disk"
+			if arrays.is_empty():
+				if mimg == null:
+					mimg = _morph_image_from(img, pre,
+						float(k) / float(div), debu)
+				arrays = _voxel_arrays(mimg, debu, 0,
+					job["centers"], enhanced, -1, view)
+				source = "gen"
+				generated = true
+				_morph_disk_save(disk, arrays)
+			_morph_mutex.lock()
+			_morph_results.append({"key": key, "arrays": arrays,
+				"source": source,
+				"ms": Time.get_ticks_msec() - t0})
+			_morph_mutex.unlock()
+	if generated:
+		_morph_prune_cache()
+
+
+func _morph_drain_results() -> void:
+	# Wrap a few finished steps per frame; ArrayMesh creation
+	# uploads to the GPU and must not hitch the board.
+	_morph_mutex.lock()
+	if _morph_results.is_empty():
+		_morph_mutex.unlock()
+		return
+	var batch: Array = []
+	while batch.size() < 4 and not _morph_results.is_empty():
+		batch.append(_morph_results.pop_front())
+	_morph_mutex.unlock()
+	for result_v in batch:
+		var result: Dictionary = result_v
+		if result.has("done"):
+			_morph_mutex.lock()
+			_morph_queued.erase(String(result["done"]))
+			_morph_mutex.unlock()
+			_morph_stats["jobs"] = int(_morph_stats["jobs"]) + 1
+			continue
+		var key := String(result["key"])
+		if not _voxel_cache.has(key):
+			var mesh := ArrayMesh.new()
+			mesh.add_surface_from_arrays(
+				Mesh.PRIMITIVE_TRIANGLES, result["arrays"])
+			_voxel_cache[key] = mesh
+		_morph_cache_used[key] = Time.get_ticks_msec()
+		var source := String(result["source"])
+		_morph_stats[source] = int(_morph_stats[source]) + 1
+		_morph_stats[source + "_ms"] = \
+			int(_morph_stats[source + "_ms"]) + int(result["ms"])
+	_morph_prune_ram_cache()
+
+
+func _morph_prune_ram_cache() -> void:
+	# Intermediate solids are ~2MB of arrays each; cap how
+	# many stay resident (disk cache reloads the rest).
+	# Steps currently assigned to a walk actor are kept.
+	var morph_keys: Array = []
+	for key_v in _voxel_cache.keys():
+		if String(key_v).contains("|morph"):
+			morph_keys.append(String(key_v))
+	if morph_keys.size() <= 144:
+		return
+	var in_use := {}
+	for entry_v in _walk_actors:
+		var morph: Dictionary = (entry_v as Dictionary).get(
+			"morph", {})
+		var cur := String(morph.get("cur", ""))
+		if morph.is_empty() or cur == "":
+			continue
+		var parts := cur.split("/")
+		var k := int(parts[0])
+		var div := int(parts[1])
+		if k <= 0 or k >= div:
+			continue
+		for view_v in morph["views"]:
+			in_use[_morph_key(String(morph["graphic"]),
+				bool(morph["debu"]), bool(morph["enhanced"]),
+				int(view_v), k, div)] = true
+	morph_keys.sort_custom(func(a: String, b: String) -> bool:
+		return int(_morph_cache_used.get(a, 0)) \
+			< int(_morph_cache_used.get(b, 0)))
+	var excess := morph_keys.size() - 112
+	for key in morph_keys:
+		if excess <= 0:
+			break
+		if in_use.has(key):
+			continue
+		_voxel_cache.erase(key)
+		_morph_cache_used.erase(key)
+		excess -= 1
+
+
+func _morph_assign(morph: Dictionary, k: int, div: int) -> void:
+	var pair: Array = morph["pair"]
+	var views: Array = morph["views"]
+	for vi in views.size():
+		var mi := pair[vi] as MeshInstance3D
+		if not is_instance_valid(mi):
+			continue
+		if k <= 0:
+			mi.mesh = morph["base"][0][vi]
+		elif k >= div:
+			mi.mesh = morph["base"][1][vi]
+		else:
+			var key := _morph_key(String(morph["graphic"]),
+				bool(morph["debu"]), bool(morph["enhanced"]),
+				int(views[vi]), k, div)
+			mi.mesh = _voxel_cache[key]
+			_morph_cache_used[key] = Time.get_ticks_msec()
+	if pair.size() >= 4:
+		var aabb: Array = []
+		if k <= 0:
+			aabb = morph["base_aabb"][0]
+		elif k >= div:
+			aabb = morph["base_aabb"][1]
+		else:
+			for vi in views.size():
+				var mesh: ArrayMesh = _voxel_cache[_morph_key(
+					String(morph["graphic"]), bool(morph["debu"]),
+					bool(morph["enhanced"]), int(views[vi]), k, div)]
+				aabb.append(mesh.get_aabb().size
+					if mesh != null else Vector3.ONE)
+		if aabb.size() >= 2:
+			pair[2] = aabb[0]
+			pair[3] = aabb[1]
+
+
+func _morph_walk_step(entry: Dictionary) -> bool:
+	var morph: Dictionary = entry.get("morph", {})
+	if morph.is_empty():
+		return false
+	var div := _morph_divisions()
+	if div <= 1:
+		if String(morph.get("cur", "")) != "":
+			_morph_assign(morph, 0, 1)
+			morph["cur"] = ""
+		return false
+	if int(morph.get("div_enqueued", 0)) < div:
+		_morph_enqueue(morph)
+	elif Time.get_ticks_msec() \
+			- int(morph.get("last_enqueue", 0)) > 15000:
+		morph["last_enqueue"] = Time.get_ticks_msec()
+		# Steps may have been evicted from the RAM cache on a
+		# crowded board; re-queue (disk hits) at most rarely.
+		var morph_missing := false
+		for cand in range(1, div):
+			for view_v in morph["views"]:
+				if not _voxel_cache.has(_morph_key(
+						String(morph["graphic"]),
+						bool(morph["debu"]),
+						bool(morph["enhanced"]),
+						int(view_v), cand, div)):
+					morph_missing = true
+		if morph_missing:
+			_morph_enqueue(morph)
+	# Sine phase over the same 0.60s cycle as the toggle.
+	var phase := fposmod(_time + float(entry["phase"]), 0.60) / 0.60
+	var t := 0.5 - 0.5 * cos(TAU * phase)
+	var k := clampi(int(round(t * float(div))), 0, div)
+	# Nearest ready step; base frames (k=0/div) always ready.
+	var best_k := -1
+	var best_d := 999
+	for cand in range(0, div + 1):
+		if cand > 0 and cand < div:
+			var ready := true
+			for view_v in morph["views"]:
+				if not _voxel_cache.has(_morph_key(
+						String(morph["graphic"]),
+						bool(morph["debu"]),
+						bool(morph["enhanced"]),
+						int(view_v), cand, div)):
+					ready = false
+			if not ready:
+				continue
+		var d := absi(cand - k)
+		if d < best_d:
+			best_d = d
+			best_k = cand
+	if best_k <= 0 or best_k >= div:
+		# No intermediate ready yet (or exactly on a base
+		# frame): if no intermediate exists at all, keep the
+		# plain toggle so the walk still reads.
+		var any := false
+		for cand in range(1, div):
+			for view_v in morph["views"]:
+				if _voxel_cache.has(_morph_key(
+						String(morph["graphic"]),
+						bool(morph["debu"]),
+						bool(morph["enhanced"]),
+						int(view_v), cand, div)):
+					any = true
+		if not any:
+			if String(morph.get("cur", "")) != "":
+				_morph_assign(morph, 0, 1)
+				morph["cur"] = ""
+			return false
+	var cur := "%d/%d" % [best_k, div]
+	if String(morph.get("cur", "")) != cur:
+		_morph_assign(morph, best_k, div)
+		morph["cur"] = cur
+	var frames: Array = entry["frames"]
+	var holder := frames[0] as Node3D
+	holder.visible = true
+	(frames[1] as Node3D).visible = false
+	(frames[1] as Node3D).position.y = 0.0
+	(frames[1] as Node3D).rotation_degrees.x = 0.0
+	if bool(entry.get("bob", false)):
+		holder.position.y = 0.045 * t
+		holder.rotation_degrees.x = -3.0 * t
+	else:
+		holder.position.y = 0.0
+		holder.rotation_degrees.x = 0.0
+	var comp := 1.0 + (float(morph.get("shrink", 1.0)) - 1.0) \
+		* sin(PI * t)
+	holder.scale = Vector3(comp, 1.0, comp)
+	return true
+
+
 # ------------------------------------------- morph animation sample
-## Sample only (2026-12-27 user request): interpolate the two
-## BMP walk frames so the animation moves smoothly instead of
-## toggling.  Method: per sprite row/size, signed-distance
-## fields of the two silhouettes are lerped and thresholded
-## (shape morph, not an alpha crossfade, so no ghost), colours
-## lerp where both frames are opaque and otherwise come from
-## the owning / nearest opaque pixel.  The intermediate sheet
-## (both frame slots = the intermediate) goes through the
-## ordinary voxel builder, so front/side solids, caps and
-## colours are exactly the live construction.  Production
-## would prebuild K intermediates per graphic and cycle them.
+## CLI sample (2026-12-27): representative graphics at
+## t=0/0.25/0.5/0.75/1 plus a rotation/walk movie, kept for
+## judging the morph.  Production form is above.
 
 func _chamfer_dist(dist: Array, w: int, h: int) -> Array:
 	var d := dist.duplicate()
@@ -22929,57 +23596,106 @@ func _grid_sdf(grid: Array, w: int, h: int) -> Array:
 	return sdf
 
 
-func _nearest_opaque_colour(grid: Array, w: int, h: int,
-		x: int, y: int) -> Array:
-	var best := Color(0.5, 0.5, 0.5)
-	var best_d := 1e9
-	for yy in h:
-		for xx in w:
-			var c: Variant = grid[yy * w + xx]
-			if c == null:
+func _nearest_colour_grid(grid: Array, w: int, h: int) -> Array:
+	# Multi-source BFS: nearest opaque colour for every cell
+	# (the sample's per-pixel full search was O(n^3) and too
+	# slow to run for every graphic / step in production).
+	var out: Array = []
+	out.resize(w * h)
+	var dist: Array = []
+	dist.resize(w * h)
+	dist.fill(-1)
+	var queue: Array = []
+	for i in w * h:
+		if grid[i] != null:
+			out[i] = grid[i]
+			dist[i] = 0
+			queue.append(i)
+	var head := 0
+	while head < queue.size():
+		var i: int = queue[head]
+		head += 1
+		var x := i % w
+		var y := i / w
+		for off in [Vector2i(1, 0), Vector2i(-1, 0),
+				Vector2i(0, 1), Vector2i(0, -1)]:
+			var nx: int = x + off.x
+			var ny: int = y + off.y
+			if nx < 0 or nx >= w or ny < 0 or ny >= h:
 				continue
-			var dd := float((xx - x) * (xx - x) + (yy - y) * (yy - y))
-			if dd < best_d:
-				best_d = dd
-				best = c
-	return [best, sqrt(best_d)]
+			var ni := ny * w + nx
+			if int(dist[ni]) >= 0:
+				continue
+			dist[ni] = int(dist[i]) + 1
+			out[ni] = out[i]
+			queue.append(ni)
+	for i in w * h:
+		if out[i] == null:
+			out[i] = Color(0.5, 0.5, 0.5)
+	return out
+
+
+func _morph_precompute(img: Image, debu: bool) -> Array:
+	# Per row: both frame grids, their SDFs and nearest-colour
+	# grids, computed once and reused for every step t.
+	var w := 32 if debu else 16
+	var rows: Array = []
+	for row in 4:
+		var ga := _sprite_grid(img, row, debu, 0)
+		var gb := _sprite_grid(img, row, debu, 1)
+		rows.append({"ga": ga, "gb": gb,
+			"sa": _grid_sdf(ga, w, 32), "sb": _grid_sdf(gb, w, 32),
+			"na": _nearest_colour_grid(ga, w, 32),
+			"nb": _nearest_colour_grid(gb, w, 32)})
+	return rows
+
+
+func _morph_image_from(img: Image, pre: Array, t: float,
+		debu: bool) -> Image:
+	var out := img.duplicate() as Image
+	var w := 32 if debu else 16
+	var ox := 32 if debu else 0
+	for row in 4:
+		var r: Dictionary = pre[row]
+		var ga: Array = r["ga"]
+		var gb: Array = r["gb"]
+		var sa: Array = r["sa"]
+		var sb: Array = r["sb"]
+		var na: Array = r["na"]
+		var nb: Array = r["nb"]
+		for y in 32:
+			for x in w:
+				var i := y * w + x
+				var s := lerpf(float(sa[i]), float(sb[i]), t)
+				var col := KEY_COLOR
+				if s > 0.0:
+					var ca: Variant = ga[i]
+					var cb: Variant = gb[i]
+					if ca != null and cb != null:
+						col = (ca as Color).lerp(cb as Color, t)
+					elif ca != null:
+						col = ca
+					elif cb != null:
+						col = cb
+					else:
+						# New silhouette area neither frame
+						# covers: colour from whichever frame's
+						# body is nearer in SDF terms.
+						col = na[i] if float(sa[i]) >= float(sb[i]) \
+								else nb[i]
+					col.a = 1.0
+				out.set_pixel(ox + x, row * 32 + y, col)
+				out.set_pixel(ox + w + x, row * 32 + y, col)
+	return out
 
 
 func _morph_sprite_image(img: Image, t: float,
 		only_debu: int = -1) -> Image:
-	var out := img.duplicate() as Image
-	for row in 4:
-		for debu in ([false, true] if only_debu < 0
-				else [only_debu == 1]):
-			var w := 32 if debu else 16
-			var h := 32
-			var ox := 32 if debu else 0
-			var ga := _sprite_grid(img, row, debu, 0)
-			var gb := _sprite_grid(img, row, debu, 1)
-			var sa := _grid_sdf(ga, w, h)
-			var sb := _grid_sdf(gb, w, h)
-			for y in h:
-				for x in w:
-					var i := y * w + x
-					var s := lerpf(float(sa[i]), float(sb[i]), t)
-					var col := KEY_COLOR
-					if s > 0.0:
-						var ca: Variant = ga[i]
-						var cb: Variant = gb[i]
-						if ca != null and cb != null:
-							col = (ca as Color).lerp(cb as Color, t)
-						elif ca != null:
-							col = ca
-						elif cb != null:
-							col = cb
-						else:
-							var na := _nearest_opaque_colour(ga, w, h, x, y)
-							var nb := _nearest_opaque_colour(gb, w, h, x, y)
-							col = (na[0] as Color) if float(na[1]) <= float(nb[1]) \
-								else (nb[0] as Color)
-						col.a = 1.0
-					out.set_pixel(ox + x, row * 32 + y, col)
-					out.set_pixel(ox + w + x, row * 32 + y, col)
+	var out := img
+	for debu in ([false, true] if only_debu < 0
+			else [only_debu == 1]):
+		out = _morph_image_from(out,
+			_morph_precompute(img, debu), t, debu)
 	return out
 
 
@@ -23466,6 +24182,58 @@ func _show_image_list() -> void:
 
 # ------------------------------------------------------------ v0.1.2 self test
 
+func _run_bench_void() -> void:
+	# Out-of-view style cost: 21x15 board, visible room in the
+	# middle, the rest '?' (indoor/dungeon shape).  Frame time
+	# and draw calls per void style, same board, HD-2D as set.
+	await get_tree().process_frame
+	_online = true
+	_self_name = "Bench"
+	_mapset = "default"
+	_quality = "high"
+	_apply_quality()
+	_clear_world()
+	_origin = Vector2i.ZERO
+	var w := 21
+	var h := 15
+	var cells: Array = []
+	for y in h:
+		for x in w:
+			var chip := 0x3F
+			if x >= 7 and x <= 13 and y >= 4 and y <= 10:
+				chip = 0x23 if (x == 7 or x == 13 or y == 4 or y == 10) else 0x20
+			cells.append({"chip": chip, "attr": 0})
+	var event := {"type": "map", "w": w, "h": h, "cells": cells,
+		"chars": [{"x": 10, "y": 7, "name": "Bench",
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 10, "y": 7}, "selfCell": {"x": 10, "y": 7}}
+	for style in ["hatchtrans", "trans", "hatch", "black"]:
+		_void_style = style
+		_board_sig = ""
+		_clear_world()
+		_origin = Vector2i.ZERO
+		var t0 := Time.get_ticks_usec()
+		_apply_map(event)
+		var apply_ms := float(Time.get_ticks_usec() - t0) / 1000.0
+		for i in 5:
+			await get_tree().process_frame
+		var ft0 := Time.get_ticks_usec()
+		var frames := 15
+		for i in frames:
+			_last_activity_msec = Time.get_ticks_msec()
+			await get_tree().process_frame
+		var frame_ms := float(Time.get_ticks_usec() - ft0) / 1000.0 / frames
+		print("PHIA bench-void style=%s apply=%.1fms frame=%.2fms draw_calls=%d prims=%d nodes=%d" % [
+			style, apply_ms, frame_ms,
+			RenderingServer.get_rendering_info(
+				RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
+			RenderingServer.get_rendering_info(
+				RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME),
+			_count_nodes(self)])
+	get_tree().quit()
+
+
 func _run_bench_board() -> void:
 	# Offline steady-movement benchmark: synthetic town board
 	# shifted east one cell per step through the real _apply_map
@@ -23731,7 +24499,8 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.1")
+	check.call("version", VERSION == "0.2.2")
+	check.call("sample town built in cli mode", _map_w == 21 and _map_h == 15)
 	check.call("cloud shader fade uniform",
 		_cloud_mat(Color(0.3, 0.6, 1.0)).shader.code.contains(
 			"uniform float fade_alpha"))
@@ -24415,6 +25184,103 @@ func _run_test_v012() -> void:
 	_apply_quality()
 	check.call("quality menu state", _menu_check_state("Quality")
 		== (1 if _quality == "auto" else 0))
+	# Smooth walk interpolation (2026-12-28): divisions by
+	# quality, reduced-fraction step sharing, identical-frame
+	# guard, lazy worker generation + disk cache, walk step
+	# assignment and low-quality restore to the toggle.
+	_quality = "high"
+	check.call("morph divisions high", _morph_divisions() == 8)
+	_quality = "mid"
+	check.call("morph divisions mid", _morph_divisions() == 4)
+	_quality = "low"
+	check.call("morph divisions low toggle", _morph_divisions() == 1)
+	_quality = "auto"
+	var morph_saved_scale := _auto_scale
+	_auto_scale = 1.0
+	check.call("morph divisions auto tier0", _morph_divisions() == 8)
+	_auto_scale = 0.7
+	check.call("morph divisions auto tier2", _morph_divisions() == 4)
+	_auto_scale = 0.55
+	check.call("morph divisions auto tier3", _morph_divisions() == 1)
+	_auto_scale = morph_saved_scale
+	check.call("morph step key shared mid/high",
+		_morph_key("LANU_Oyaji", true, true, 1, 2, 4)
+			== _morph_key("LANU_Oyaji", true, true, 1, 4, 8))
+	var ident_img := Image.create(96, 128, false, Image.FORMAT_RGBA8)
+	ident_img.fill(KEY_COLOR)
+	for fr in 2:
+		for yy in range(8, 28):
+			for xx in range(40 + fr * 32, 56 + fr * 32):
+				ident_img.set_pixel(xx, 64 + yy, Color.WHITE)
+	check.call("morph identical frames skipped",
+		not bool(_morph_frame_stats(ident_img, true)["ok"]))
+	_quality = "high"
+	_apply_quality()
+	var morph_online_before := _online
+	_online = true
+	var morph_root := Node3D.new()
+	add_child(morph_root)
+	var morph_walk_before := _walk_actors.size()
+	var morph_ok := _build_voxel_actor(morph_root,
+		{"graphic": "LANU_Oyaji", "name": "morph-test",
+			"dir": "S", "debu": true})
+	var morph_entry: Dictionary = _walk_actors[
+		_walk_actors.size() - 1] \
+		if _walk_actors.size() > morph_walk_before else {}
+	var morph_dict: Dictionary = morph_entry.get("morph", {})
+	check.call("morph registered for live actor",
+		morph_ok and not morph_dict.is_empty()
+			and float(morph_dict.get("shrink", 0.0)) >= 1.0
+			and float(morph_dict.get("shrink", 9.0)) <= 1.10)
+	var morph_mid_keys: Array = []
+	for view_v in morph_dict.get("views", []):
+		morph_mid_keys.append(_morph_key("LANU_Oyaji", true,
+			true, int(view_v), 4, 8))
+	var morph_deadline := Time.get_ticks_msec() + 90000
+	while Time.get_ticks_msec() < morph_deadline:
+		_morph_drain_results()
+		var morph_ready := not morph_mid_keys.is_empty()
+		for mk in morph_mid_keys:
+			if not _voxel_cache.has(mk):
+				morph_ready = false
+		if morph_ready:
+			break
+		await get_tree().process_frame
+	check.call("morph worker generated mid step",
+		not morph_mid_keys.is_empty()
+			and morph_mid_keys.all(
+				func(mk: String) -> bool:
+					return _voxel_cache.has(mk)))
+	var morph_time_before := _time
+	_time = 0.15 - float(morph_entry.get("phase", 0.0))
+	var morph_stepped := _morph_walk_step(morph_entry)
+	var morph_frames: Array = morph_entry.get("frames", [])
+	check.call("morph walk step assigns intermediate",
+		morph_stepped and morph_frames.size() == 2
+			and (morph_frames[0] as Node3D).visible
+			and not (morph_frames[1] as Node3D).visible
+			and String(morph_dict.get("cur", "")) == "4/8")
+	_quality = "low"
+	var presets_text := FileAccess.get_file_as_string(
+		"res://export_presets.cfg")
+	check.call("sample town excluded from distribution",
+		presets_text == ""
+			or (presets_text.count("data/sample_town.json,") == 3
+				and presets_text.count("data/catalog/*,") == 3
+				and presets_text.count("data/real/*,") == 3
+				and presets_text.count("automap/phia.json,") == 3
+				and presets_text.count(
+					"wallpaper_2560x1440.png,") == 3))
+	check.call("morph low restores toggle",
+		not _morph_walk_step(morph_entry)
+			and String(morph_dict.get("cur", "x")) == "")
+	_time = morph_time_before
+	_online = morph_online_before
+	if _walk_actors.size() > morph_walk_before:
+		_walk_actors.remove_at(_walk_actors.size() - 1)
+	morph_root.free()
+	_quality = saved_quality
+	_apply_quality()
 	# Static batching: merged holder keeps material/no_fade
 	# and drops the individual parts.
 	var batch_holder := Node3D.new()
@@ -25229,19 +26095,19 @@ func _run_test_v012() -> void:
 		vm_black != null and vm_black.albedo_color.a > 0.99)
 	_void_style = "trans"
 	var vm_trans := _void_mat() as StandardMaterial3D
-	check.call("void style trans alpha",
-		vm_trans != null and vm_trans.albedo_color.a > 0.3
-		and vm_trans.albedo_color.a < 0.8
+	check.call("void style trans preblended opaque",
+		vm_trans != null and vm_trans.albedo_color.a > 0.99
 		and vm_trans.transparency
-			== BaseMaterial3D.TRANSPARENCY_ALPHA)
+			== BaseMaterial3D.TRANSPARENCY_DISABLED)
 	_void_style = "hatch"
 	check.call("void style hatch shader",
 		_void_mat() is ShaderMaterial)
 	_void_style = "hatchtrans"
 	var vm_ht := _void_mat() as ShaderMaterial
-	check.call("void style hatchtrans alpha shader",
+	check.call("void style hatchtrans preblended opaque",
 		vm_ht != null and vm_ht.shader != null
-		and vm_ht.shader.code.contains("ALPHA = 0.35"))
+		and vm_ht.shader.code.contains("vec3(0.133)")
+		and not vm_ht.shader.code.contains("ALPHA"))
 	check.call("void style menu toggle only",
 		_action_defs().has("VoidHatchTrans")
 		and not _action_defs().has("VoidBlack")
