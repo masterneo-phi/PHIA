@@ -761,6 +761,22 @@ var _last_redraw_msec := 0
 var _render_this_frame := true
 var _redraw_count := 0
 var _bench_redraw := false
+# Transition residuals for on-demand redraw (2026-12-29 audit):
+# effects shorter than the 100/250ms heartbeat (combat FX 0.18s,
+# NPC glide 0.17s, shake, pet hop/follow, front/side blend,
+# roof/south-occlusion/time-of-day fades) must render every
+# frame while they move, plus one tail frame so the settled
+# picture is presented.  Flags are set by the update functions
+# themselves; the event/board/log mark covers the first frame.
+var _prev_transition_active := false
+var _actors_gliding := false
+var _pets_moving := false
+var _blend_moving := false
+var _roof_fade_active := false
+var _tod_fade_active := false
+var _popup_open_count := 0
+var _mask_cache_key := ""
+var _cursor_cache_key := ""
 var _occl_shot_path := ""
 var _connecting := false
 var _chrome_visible := false
@@ -1185,6 +1201,48 @@ func _mark_redraw() -> void:
 	_redraw_dirty = true
 
 
+func _transition_active() -> bool:
+	if _actors_gliding or _pets_moving or _blend_moving \
+			or _roof_fade_active or _tod_fade_active:
+		return true
+	if not _fx_nodes.is_empty() or not _vis_fades.is_empty():
+		return true
+	if _time < _shake_until:
+		return true
+	if _fx_rect != null and _fx_until > _time:
+		return true
+	if _fx_overlay != null:
+		var fx = _fx_overlay
+		if not fx.swings.is_empty() or not fx.slashes.is_empty() \
+				or not fx.casts.is_empty() or not fx.bolts.is_empty() \
+				or not fx.impacts.is_empty():
+			return true
+	return false
+
+
+func _popup_opened() -> void:
+	_popup_open_count += 1
+	_menu_popup_open = true
+	_mark_redraw()
+
+
+func _popup_closed() -> void:
+	_popup_open_count = maxi(0, _popup_open_count - 1)
+	_menu_popup_open = _popup_open_count > 0
+	_mark_redraw()
+
+
+func _wire_popup(popup: PopupMenu) -> void:
+	# Every popup (menus, character, master-magic submenus,
+	# log-copy, tag) keeps rendering while open, so hover-delay
+	# submenu opening and tooltips are not heartbeat-bound.
+	if popup == null or popup.has_meta("phia_wired"):
+		return
+	popup.set_meta("phia_wired", true)
+	popup.about_to_popup.connect(_popup_opened)
+	popup.popup_hide.connect(_popup_closed)
+
+
 func _ondemand_render_ok() -> bool:
 	# Test / bench / screenshot modes wait on frame_post_draw
 	# and must always render; normal play renders on demand.
@@ -1207,16 +1265,21 @@ func _decide_render() -> void:
 			RenderingServer.VIEWPORT_UPDATE_ALWAYS)
 		return
 	var now := Time.get_ticks_msec()
-	var active := _redraw_dirty or _connecting or _menu_popup_open \
-		or not _held_moves.is_empty() \
-		or not _mouse_move_queue.is_empty() or _dragging \
-		or (_fx_rect != null and _fx_until > _time) \
-		or not _vis_fades.is_empty() \
+	var transition := _transition_active() \
 		or absf(_yaw - _yaw_target) > 0.001 \
 		or absf(_dist - _dist_target) > 0.001 \
 		or _focus.distance_to(_focus_target) > 0.001 \
 		or (_player_visual_valid \
 			and _player_visual_pos.distance_to(_player_pos) > 0.001)
+	# One tail frame after a transition settles: the decision
+	# runs before the updates, so without it the final picture
+	# (FX cleared, camera landed, fade complete) waited for
+	# the next heartbeat.
+	var active := _redraw_dirty or _connecting or _menu_popup_open \
+		or not _held_moves.is_empty() \
+		or not _mouse_move_queue.is_empty() or _dragging \
+		or transition or _prev_transition_active
+	_prev_transition_active = transition
 	var anim := _online and (not _walk_actors.is_empty() \
 		or not _water_nodes.is_empty() or not _lava_nodes.is_empty() \
 		or not _buff_auras.is_empty() or not _zzz_frames.is_empty())
@@ -1245,7 +1308,6 @@ func _process(delta: float) -> void:
 	elif _log_scroll and _time < _stick_log_bottom_until:
 		_pin_log_bottom()
 	_time += delta
-	_flush_log_buffer()
 	if not _pending_map.is_empty():
 		var pending := _pending_map
 		_pending_map = {}
@@ -1254,7 +1316,6 @@ func _process(delta: float) -> void:
 	elif _reapply_pending:
 		_reapply_pending = false
 		_do_reapply_last_map()
-	_decide_render()
 	if _tab_save_dirty and Time.get_ticks_msec() - _tab_save_msec >= 250:
 		_save_active_tab()
 	# Mouse-click movement steps are queued one at a time at
@@ -1277,26 +1338,11 @@ func _process(delta: float) -> void:
 	if Engine.max_fps != want_fps:
 		Engine.max_fps = want_fps
 	_refresh_mouse_cursor()
-	var aura_pulse := 0.5 + 0.25 * sin(_time * 3.0)
-	for i in range((_buff_auras.size() if _render_this_frame else 0) - 1, -1, -1):
-		if is_instance_valid(_buff_auras[i]):
-			(_buff_auras[i] as StandardMaterial3D).albedo_color.a = aura_pulse
-		else:
-			_buff_auras.remove_at(i)
-	if absf(_yaw - float(get_meta("compass_yaw", 9999.0))) > 0.05:
-		set_meta("compass_yaw", _yaw)
-		_update_compass()
-	if _fx_rect != null and _fx_until > 0.0 and _time > _fx_until:
-		_fx_rect.visible = false
-		_fx_label.visible = false
-		_fx_image.visible = false
-		_fx_until = 0.0
 	if _online:
 		_perf_frames += 1
 		_perf_dt_sum += delta
 		_perf_dt_max = maxf(_perf_dt_max, delta)
 		_poll_held_repeat()
-	_v012_process(delta)
 	_check_bigmap_watchdog()
 	if _online:
 		_update_fast_mode()
@@ -1319,6 +1365,26 @@ func _process(delta: float) -> void:
 				tab_net.poll(2, 30)
 	if _tabs.is_empty() and _net != null:
 		_net.poll()
+	# Decide after the net poll (2026-12-29 audit): events,
+	# log lines and FX spawned this frame present this frame,
+	# not one frame / one heartbeat later.
+	_flush_log_buffer()
+	_decide_render()
+	_v012_process(delta)
+	var aura_pulse := 0.5 + 0.25 * sin(_time * 3.0)
+	for i in range((_buff_auras.size() if _render_this_frame else 0) - 1, -1, -1):
+		if is_instance_valid(_buff_auras[i]):
+			(_buff_auras[i] as StandardMaterial3D).albedo_color.a = aura_pulse
+		else:
+			_buff_auras.remove_at(i)
+	if absf(_yaw - float(get_meta("compass_yaw", 9999.0))) > 0.05:
+		set_meta("compass_yaw", _yaw)
+		_update_compass()
+	if _fx_rect != null and _fx_until > 0.0 and _time > _fx_until:
+		_fx_rect.visible = false
+		_fx_label.visible = false
+		_fx_image.visible = false
+		_fx_until = 0.0
 	if _online:
 		_frames_online += 1
 		_run_test_walk()
@@ -1341,11 +1407,20 @@ func _process(delta: float) -> void:
 	# scroll several cells at once; any remainder is completed
 	# when the next board arrives (lag never accumulates).
 	var scroll_delta := minf(delta, 0.034)
+	_actors_gliding = false
 	for key in (_actor_nodes if _online else {}):
 		var entry: Dictionary = _actor_nodes[key]
 		var root := entry["root"] as Node3D
 		if is_instance_valid(root):
-			root.position = entry["pos"] if not _smooth_scroll else root.position.move_toward(entry["pos"], scroll_delta / _scroll_duration)
+			var target_pos: Vector3 = entry["pos"]
+			if not _smooth_scroll:
+				if root.position != target_pos:
+					root.position = target_pos
+			elif root.position.distance_squared_to(target_pos) > 0.000001:
+				root.position = root.position.move_toward(
+					target_pos, scroll_delta / _scroll_duration)
+				if root.position.distance_squared_to(target_pos) > 0.000001:
+					_actors_gliding = true
 	_drive_map_zoom_growth()
 	var win_size := get_window().size
 	if win_size != _last_window_size:
@@ -1395,7 +1470,12 @@ func _process(delta: float) -> void:
 	_update_map_mask(delta)
 	_update_vis_fades(delta)
 	_roof_tick_accum += delta
-	if _roof_tick_accum >= 0.1:
+	if _roof_fade_active:
+		# Fade in progress: step it every frame (the 10Hz tick
+		# made roof/south transparency move in 100ms steps).
+		_update_roofs(delta)
+		_roof_tick_accum = 0.0
+	elif _roof_tick_accum >= 0.1:
 		_update_roofs(_roof_tick_accum)
 		_roof_tick_accum = 0.0
 	for i in range((_water_nodes.size() if _online and _render_this_frame else 0) - 1, -1, -1):
@@ -1750,6 +1830,13 @@ func _update_map_mask(_delta := 0.0) -> void:
 		return
 	var show := _online and _map_w_now > 0 and _map_h_now > 0
 	var size := get_viewport().get_visible_rect().size
+	var mask_key := "%s|%d|%d|%s|%.4f|%.4f|%.4f" % [
+		show, _map_w_now, _map_h_now, size, _yaw, _pitch, _dist]
+	if _time < _shake_until:
+		mask_key += "|shake%.3f" % _time
+	if mask_key == _mask_cache_key:
+		return
+	_mask_cache_key = mask_key
 	var quad := PackedVector2Array()
 	if show and size.x > 0.0 and size.y > 0.0:
 		var raw := _map_mask_quad()
@@ -2347,6 +2434,7 @@ func _flush_log_buffer() -> void:
 	_log_pending_bbcode = ""
 	_log_label.scroll_following = _log_scroll
 	_log_label.append_text(text)
+	_mark_redraw()
 	if _log_pending_was_bottom and _log_scroll:
 		_pin_bottom_pending = true
 
@@ -2547,6 +2635,7 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 	_ground_h.resize(cells.size())
 	var base_sheet := String(sample.get("chip_sheet", "")).to_lower()
 	var space_part_cache := {}
+	var profile_cache := {}
 	for i in cells.size():
 		var cell_table := table
 		var cell_palette: Dictionary = _palette
@@ -2698,7 +2787,9 @@ func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
 		_chip_opts_grid[i] = entry
 		_chip_id_grid[i] = int(cells[i])
 		_cell_palette_grid[i] = cell_palette
-		_cell_profile_grid[i] = _profile_of(cell_palette)
+		if not profile_cache.has(cell_sheet):
+			profile_cache[cell_sheet] = _profile_of(cell_palette)
+		_cell_profile_grid[i] = profile_cache[cell_sheet]
 		var tbl_id := String(cell_mapsets[i]) \
 			if i < cell_mapsets.size() else mapset
 		if not space_part_cache.has(tbl_id):
@@ -2832,18 +2923,22 @@ const NATURAL_PARTS := ["grass", "flower_grass", "dirt", "sand", "snow",
 
 func _compute_terrain_heights() -> void:
 	_terrain_h.clear()
+	var amp_cache := {}
 	for y in _map_h:
 		for x in _map_w:
 			# Relief amplitude from this cell's own sheet style,
 			# not the centre sheet (mixed indoor/outdoor boards).
-			var amp := 0.0
-			match String(_mapset_style(_cell_sheet_at(x, y))["style"]):
-				"field":
-					amp = 0.38
-				"town":
-					amp = 0.20
-				_:
-					amp = 0.0   # dungeon floors stay flat
+			var sheet_at := _cell_sheet_at(x, y)
+			var amp := float(amp_cache.get(sheet_at, -1.0))
+			if amp < 0.0:
+				match String(_mapset_style(sheet_at)["style"]):
+					"field":
+						amp = 0.38
+					"town":
+						amp = 0.20
+					_:
+						amp = 0.0   # dungeon floors stay flat
+				amp_cache[sheet_at] = amp
 			var part := _part_at(x, y)
 			if part in ["water", "deep_water"]:
 				_terrain_h.append(WATER_Y)
@@ -3758,11 +3853,6 @@ func _detect_buildings() -> void:
 				_cell_pocket[fidx2] = fpocket
 	for b in _buildings:
 		_finish_building(b)
-		print("PHIA building ", b["id"], ": walls=", (b["walls"] as Dictionary).size(),
-			" interior=", (b["interior"] as Dictionary).size(),
-			" courtyard=", (b["courtyard"] as Dictionary).size(),
-			" stories=", b["stories"], " wall_h=", snappedf(float(b["wall_h"]), 0.01),
-			" roof_style=", b["roof_style"], " roof_specified=", b["roof_specified"])
 
 
 func _finish_building(b: Dictionary) -> void:
@@ -4066,7 +4156,9 @@ func _set_alpha(node_v: Variant, alpha: float, force := false) -> void:
 func _update_roofs(delta: float) -> void:
 	if _camera == null or not is_instance_valid(_camera) \
 			or _map_w <= 0 or _map_h <= 0:
+		_roof_fade_active = false
 		return
+	_roof_fade_active = false
 	var k := minf(1.0, delta * 4.5)
 	var player_b := _player_building()
 	for b in _buildings:
@@ -4102,7 +4194,32 @@ func _update_roofs(delta: float) -> void:
 				_:  # auto: whole roof fades while the player is inside
 					if int(b["id"]) == player_b:
 						target = 0.0
+			# Roof on the camera side of the character (south
+			# side at north view) goes translucent like south
+			# terrain, so it cannot hide the character behind
+			# it (2026-12-29 user report: no transparency on
+			# the roof south of the character).
+			if target > 0.99 and _player_cell.x >= 0 \
+					and panel.get("rect") is Dictionary \
+					and not (panel["rect"] as Dictionary).is_empty():
+				var rect: Dictionary = panel["rect"]
+				var nearest := Vector2(
+					clampf(float(_player_cell.x),
+						float(rect["min_x"]), float(rect["max_x"])),
+					clampf(float(_player_cell.y),
+						float(rect["min_y"]), float(rect["max_y"])))
+				var rel := nearest - Vector2(_player_cell)
+				var rcenter := Vector2(
+					(float(rect["min_x"]) + float(rect["max_x"])) / 2.0,
+					(float(rect["min_y"]) + float(rect["max_y"])) / 2.0)
+				var rel_center := rcenter - Vector2(_player_cell)
+				if rel.length() > 0.01 and rel.length() <= 5.5 \
+						and rel_center.length() > 0.01 \
+						and rel_center.normalized().dot(cam_dir) > 0.35:
+					target = 0.34
 			panel["alpha"] = lerpf(float(panel["alpha"]), target, k)
+			if absf(float(panel["alpha"]) - target) > 0.01:
+				_roof_fade_active = true
 			_set_alpha(panel["node"], float(panel["alpha"]))
 		# Camera-facing walls ghost out while the player is inside so
 		# the interior reads at normal pitch, not only from overhead.
@@ -4153,6 +4270,8 @@ func _update_roofs(delta: float) -> void:
 				target = 0.26
 			var cur := float((b["wall_alpha"] as Dictionary).get(idx, 1.0))
 			cur = lerpf(cur, target, k)
+			if absf(cur - target) > 0.01:
+				_roof_fade_active = true
 			(b["wall_alpha"] as Dictionary)[idx] = cur
 			# A cell mid out-of-view crossfade keeps the fade's
 			# alpha; wall ghosting resumes on the next tick
@@ -4197,6 +4316,8 @@ func _update_roofs(delta: float) -> void:
 			if absf(cur - target) < 0.01 and target >= 0.99:
 				continue
 			cur = lerpf(cur, target, k)
+			if absf(cur - target) > 0.01:
+				_roof_fade_active = true
 			if target >= 0.99 and cur > 0.99:
 				cur = 1.0
 				_occl_alpha.erase(key)
@@ -7757,7 +7878,15 @@ func _roof_rectangles(b: Dictionary) -> Array:
 				rects.append(r2)
 				next_open[key] = r2
 		open_rects = next_open
-	return rects
+	# A house is at least 3x3 terrain (2026-12-29 user): a
+	# one-cell or one-column footprint gets no roof.
+	var kept: Array = []
+	for rect_v in rects:
+		var rect: Dictionary = rect_v
+		if int(rect["max_x"]) - int(rect["min_x"]) + 1 >= 3 \
+				and int(rect["max_y"]) - int(rect["min_y"]) + 1 >= 3:
+			kept.append(rect)
+	return kept
 
 
 func _roof_color_index(b: Dictionary) -> int:
@@ -7866,7 +7995,7 @@ func _build_roofs() -> void:
 				shift.z -= 0.1375
 			_roof_panels(b, root,
 				rcenter + shift + Vector3(0, wall_h + 0.30, 0),
-				rw + ov_w, rd + ov_d, roof_h, ridge_along_x, col)
+				rw + ov_w, rd + ov_d, roof_h, ridge_along_x, col, rect)
 		var w := float(int(largest["max_x"]) - int(largest["min_x"]) + 1)
 		var dpt := float(int(largest["max_y"]) - int(largest["min_y"]) + 1)
 		var center := (_cell_pos(int(largest["min_x"]), int(largest["min_y"])) \
@@ -7884,13 +8013,14 @@ func _build_roofs() -> void:
 			_box(holder, ch + Vector3(0, 0.48, 0), Vector3(0.44, 0.12, 0.44),
 				Color(0.55, 0.50, 0.48))
 			(b["panels"] as Array).append(
-				{"node": holder, "normal": Vector2.ZERO, "alpha": 1.0})
+				{"node": holder, "normal": Vector2.ZERO, "alpha": 1.0,
+					"rect": largest})
 	_ctx_profile = {}
 
 
 func _roof_panels(b: Dictionary, root: Node3D, center: Vector3,
 		w: float, d: float, h: float, ridge_along_x: bool,
-		color: Color) -> void:
+		color: Color, rect: Dictionary = {}) -> void:
 	var x0 := center.x - w / 2.0
 	var x1 := center.x + w / 2.0
 	var z0 := center.z - d / 2.0
@@ -7924,7 +8054,7 @@ func _roof_panels(b: Dictionary, root: Node3D, center: Vector3,
 	for face in faces:
 		var mi := _tri_mesh(root, face[0], color)
 		(b["panels"] as Array).append(
-			{"node": mi, "normal": face[1], "alpha": 1.0})
+			{"node": mi, "normal": face[1], "alpha": 1.0, "rect": rect})
 	# Ridge beam (normal zero, like the chimney).
 	var ridge := Node3D.new()
 	root.add_child(ridge)
@@ -7935,7 +8065,7 @@ func _roof_panels(b: Dictionary, root: Node3D, center: Vector3,
 		_box(ridge, Vector3(center.x, y1 + 0.02, center.z),
 			Vector3(0.16, 0.09, d + 0.06), color.darkened(0.18))
 	(b["panels"] as Array).append(
-		{"node": ridge, "normal": Vector2.ZERO, "alpha": 1.0})
+		{"node": ridge, "normal": Vector2.ZERO, "alpha": 1.0, "rect": rect})
 
 
 func _tri_mesh(parent: Node, tris: Array, color: Color) -> MeshInstance3D:
@@ -10591,6 +10721,12 @@ func _apply_view_blend(entry: Dictionary, delta: float) -> void:
 		# tracks the angle directly.
 		cur = move_toward(cur, target, delta / 0.25)
 	entry["weight"] = cur
+	entry["target_weight"] = target
+	if absf(cur - target) > 0.001:
+		_blend_moving = true
+	if absf(cur - float(entry.get("applied_weight", -2.0))) < 0.0001:
+		return
+	entry["applied_weight"] = cur
 	for pair_v in entry.get("pairs", []):
 		var pair: Array = pair_v
 		if pair.size() < 2:
@@ -10628,6 +10764,7 @@ func _apply_view_blend(entry: Dictionary, delta: float) -> void:
 
 
 func _update_view_blends(delta: float) -> void:
+	_blend_moving = false
 	for i in range(_view_actors.size() - 1, -1, -1):
 		var entry: Dictionary = _view_actors[i]
 		if not is_instance_valid(entry.get("root")):
@@ -15057,15 +15194,27 @@ func _apply_map(event: Dictionary) -> void:
 			actors.append(ch)
 		else:
 			objects.append(ch)
+	# Two independent integer hashes instead of a 315-cell
+	# formatted string per board (speed pass 2026-12-29).
+	var hash_a := 1469598103
+	var hash_b := 1099511628211
 	for i in w * h:
 		var cell: Dictionary = cells[i]
-		sig += "%d.%d.%d," % [int(cell.get("chip", 0)),
-			int(cell.get("attr", 0)) & 0x7B, int(cell.get("height", 0))]
+		var v := int(cell.get("chip", 0)) \
+			| ((int(cell.get("attr", 0)) & 0x7B) << 8) \
+			| (int(cell.get("height", 0)) << 16)
+		hash_a = ((hash_a ^ v) * 16777619) & 0x7fffffff
+		hash_b = ((hash_b ^ (v + i * 31)) * 1099511628211) & 0x7fffffffffff
 	for obj_v in objects:
 		var o: Dictionary = obj_v
-		sig += "|%d,%d,%s,%s,%s" % [int(o.get("x", 0)), int(o.get("y", 0)),
-			String(o.get("gra", "")), String(o.get("dir", "")),
-			_magnify_sig(o.get("magnify"))]
+		var ov := hash(String(o.get("gra", ""))) \
+			^ (int(o.get("x", 0)) * 73856093) \
+			^ (int(o.get("y", 0)) * 19349663) \
+			^ hash(String(o.get("dir", ""))) \
+			^ hash(_magnify_sig(o.get("magnify")))
+		hash_a = ((hash_a ^ ov) * 16777619) & 0x7fffffff
+		hash_b = ((hash_b ^ ov) * 1099511628211) & 0x7fffffffffff
+	sig += "%d:%d:%d" % [hash_a, hash_b, objects.size()]
 	if sig != _board_sig:
 		_board_sig = sig
 		var t0 := Time.get_ticks_usec()
@@ -15468,6 +15617,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	var circle_items: Array = []
 	var edges: Array = []
 	var overlays: Array = []  # {x,y,kind...} floor items + signboards
+	var slot_cache := {}
 	for i in w * h:
 		var cell: Dictionary = cells[i]
 		var byte := int(cell.get("chip", 0x20))
@@ -15484,12 +15634,17 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		# attr lower 2 bits select the mapset slot (#mapset-define),
 		# exactly as NeoPHI picks the chip sheet per cell.
 		var slot := int(cell.get("slot", attr & 0x03))
-		var cell_sheet := String(_mapset_defines.get(slot, sheet)).to_lower()
-		if cell_sheet == "":
-			cell_sheet = sheet
-		cell_sheets.append(cell_sheet)
-		cell_mapsets.append(String(_mapset_style(cell_sheet)["mapset"]))
-		cell_palettes.append(_sample_palette(cell_sheet))
+		var slot_info: Array = slot_cache.get(slot, [])
+		if slot_info.is_empty():
+			var cs := String(_mapset_defines.get(slot, sheet)).to_lower()
+			if cs == "":
+				cs = sheet
+			slot_info = [cs, String(_mapset_style(cs)["mapset"]),
+				_sample_palette(cs)]
+			slot_cache[slot] = slot_info
+		cell_sheets.append(slot_info[0])
+		cell_mapsets.append(slot_info[1])
+		cell_palettes.append(slot_info[2])
 		# Item sprite number (attr & 0x70)>>4, Items.bmp order
 		# viewed 2026-12-22: 1 coins, 2 sword, 3 armor,
 		# 4 accessory, 5 blue gem, 6 pink gem, 7 tied sack.
@@ -15808,15 +15963,23 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	_pt = _prof_add("cells", _pt)
 	# Roofs/eaves: reused while the building layout (absolute wall
 	# cells + roof mode + sheet) is unchanged; only offset shifts.
-	var roof_sig := "%s|%s|" % [sheet, _roof_mode]
+	var roof_hash := 1469598103
+	var roof_count := 0
+	var roof_sum_x := 0
+	var roof_sum_y := 0
 	for b_v in _buildings:
 		var walls: Dictionary = (b_v as Dictionary).get("walls", {})
-		var keys: Array = walls.keys()
-		keys.sort()
-		for idx in keys:
-			roof_sig += "%d,%d;" % [_origin.x + int(idx) % w,
-				_origin.y + int(idx) / w]
-		roof_sig += "|"
+		for idx in walls:
+			var ax := _origin.x + int(idx) % w
+			var ay := _origin.y + int(idx) / w
+			roof_hash = (roof_hash ^ (ax * 73856093) ^ (ay * 19349663)) & 0x7fffffff
+			roof_hash = (roof_hash * 16777619) & 0x7fffffff
+			roof_count += 1
+			roof_sum_x += ax
+			roof_sum_y += ay
+		roof_hash = ((roof_hash ^ walls.size()) * 16777619) & 0x7fffffff
+	var roof_sig := "%s|%s|%d|%d|%d|%d|%d" % [sheet, _roof_mode,
+		_buildings.size(), roof_count, roof_hash, roof_sum_x, roof_sum_y]
 	if roof_sig == _roof_sig and not _roof_nodes.is_empty() \
 			and is_instance_valid(_roof_nodes[0]):
 		var off := _holder_offset(_roof_built_origin,
@@ -16197,6 +16360,7 @@ func _apply_tod(delta: float) -> void:
 			or not is_instance_valid(_sun) \
 			or not is_instance_valid(_env_node) \
 			or _env_node.environment == null:
+		_tod_fade_active = false
 		return
 	var phase := "day"
 	if not _tod_enabled:
@@ -16251,12 +16415,21 @@ func _apply_tod(delta: float) -> void:
 		rate = clampf(3000.0 / float(_tod_fade_ms), 0.05, 3.0)
 	var k := minf(1.0, delta * rate)
 	var hd2d_k := 1.275 if _hd2d_effective() else 1.0
-	_sun.light_energy = lerpf(_sun.light_energy,
-		float(target[0]) * hd2d_k, k)
-	_sun.light_color = _sun.light_color.lerp(target[2], k)
+	var sun_target := float(target[0]) * hd2d_k
+	var amb_target := float(target[1]) * (0.9167 if _hd2d_effective() else 1.0)
+	var col_target: Color = target[2]
+	var residual := maxf(absf(_sun.light_energy - sun_target),
+		maxf(absf(_env_node.environment.ambient_light_energy - amb_target),
+			maxf(absf(_sun.light_color.r - col_target.r),
+				maxf(absf(_sun.light_color.g - col_target.g),
+					absf(_sun.light_color.b - col_target.b)))))
+	_tod_fade_active = residual > 0.004
+	if not _tod_fade_active:
+		return
+	_sun.light_energy = lerpf(_sun.light_energy, sun_target, k)
+	_sun.light_color = _sun.light_color.lerp(col_target, k)
 	_env_node.environment.ambient_light_energy = lerpf(
-		_env_node.environment.ambient_light_energy,
-		float(target[1]) * (0.9167 if _hd2d_effective() else 1.0), k)
+		_env_node.environment.ambient_light_energy, amb_target, k)
 
 
 func _run_test_walk() -> void:
@@ -16820,6 +16993,7 @@ func _pet_node(ptype: String) -> Node3D:
 
 func _update_pets(delta: float) -> void:
 	# NeoPHI trail replay: pet stands one step behind the owner.
+	_pets_moving = false
 	for owner in _pets.keys():
 		var pet: Dictionary = _pets[owner]
 		var owner_pos := Vector3.ZERO
@@ -16892,8 +17066,17 @@ func _update_pets(delta: float) -> void:
 			var t := 1.0 - hop / 0.30
 			hop_y = 0.10 * 4.0 * t * (1.0 - t)
 		var bob := 0.03 if bool(pet.get("active", false)) and int(_time / 0.30) % 2 == 0 else 0.0
-		pet["pos"] = (pet["pos"] as Vector3).lerp(target, minf(1.0, delta * 10.0))
-		node2.position = (pet["pos"] as Vector3) + Vector3(0, hop_y + bob, 0)
+		var pet_pos: Vector3 = pet["pos"]
+		if pet_pos.distance_squared_to(target) > 0.000001:
+			pet_pos = pet_pos.lerp(target, minf(1.0, delta * 10.0))
+			if pet_pos.distance_squared_to(target) > 0.000001:
+				_pets_moving = true
+			else:
+				pet_pos = target
+		pet["pos"] = pet_pos
+		if hop > 0.0:
+			_pets_moving = true
+		node2.position = pet_pos + Vector3(0, hop_y + bob, 0)
 		node2.rotation_degrees.y = {"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(face, 0.0)
 		if "modulate" in node2:
 			node2.modulate = Color(1, 1, 1, 1.0) if bool(pet.get("active", false)) else Color(0.75, 0.75, 0.8, 0.55)
@@ -17853,6 +18036,7 @@ func _update_automap_image() -> void:
 		_automap_north.add_theme_font_size_override("font_size", int(round(14.0 * scale_f)))
 		_automap_north.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))
 		_automap_north.position = Vector2(4.0, 2.0)
+	_mark_redraw()
 
 
 func _update_compass() -> void:
@@ -17916,9 +18100,18 @@ func _refresh_mouse_cursor() -> void:
 	# White direction pointer over the map within mouse-move
 	# range (self +-3 cells, NeoPHI), pointing the screen way
 	# the click would move; default arrow elsewhere / over UI.
+	var hovered := get_viewport().gui_get_hovered_control()
+	var cursor_key := "%s|%s|%d|%d|%s|%.4f|%.4f|%.4f|%.3f|%.3f|%d" % [
+		_online, _player_cell, _map_w, _map_h,
+		get_viewport().get_mouse_position(), _yaw, _pitch, _dist,
+		_focus.x, _focus.z,
+		hovered.get_instance_id() if hovered != null else 0]
+	if cursor_key == _cursor_cache_key:
+		return
+	_cursor_cache_key = cursor_key
 	var want := ""
 	if _online and _camera != null and _player_cell.x >= 0 \
-			and get_viewport().gui_get_hovered_control() == null:
+			and hovered == null:
 		var pos := get_viewport().get_mouse_position()
 		var from := _camera.project_ray_origin(pos)
 		var dir := _camera.project_ray_normal(pos)
@@ -18303,6 +18496,7 @@ func _on_image_http_completed(result: int, code: int,
 		return
 	_image_rect.texture = ImageTexture.create_from_image(img)
 	_image_panel.visible = true
+	_mark_redraw()
 
 
 func _make_register_password() -> String:
@@ -18904,6 +19098,7 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 			for line in event.get("lines", []):
 				_store_tab_entry(tab, String(line))
 	_refresh_tab_bar()
+	_mark_redraw()
 
 
 func _store_tab_entry(tab: Dictionary, raw: String) -> void:
@@ -18936,6 +19131,7 @@ func _on_tab_log(msg: String, tab_id: int) -> void:
 		tab["unread"] = true
 		_store_tab_entry(tab, msg)
 		_refresh_tab_bar()
+		_mark_redraw()
 
 
 func _on_tab_closed(tab_id: int) -> void:
@@ -18948,6 +19144,7 @@ func _on_tab_closed(tab_id: int) -> void:
 	else:
 		tab["unread"] = true
 		_refresh_tab_bar()
+		_mark_redraw()
 
 
 func _update_status() -> void:
@@ -19730,6 +19927,7 @@ func _restore_log_ratio(ratio: float) -> void:
 	var bar := _log_label.get_v_scroll_bar()
 	if bar != null:
 		bar.value = bar.min_value + ratio * maxf(0.0, bar.max_value - bar.page - bar.min_value)
+	_mark_redraw()
 
 
 func _on_float_band_input(event: InputEvent, panel: PanelContainer) -> void:
@@ -20263,6 +20461,7 @@ func _build_character_menu(bar: HBoxContainer) -> void:
 	_character_menu_popup.add_theme_font_size_override("font_size", _menu_font_size)
 	_menu_buttons.append(button)
 	_menu_popups.append(_character_menu_popup)
+	_wire_popup(_character_menu_popup)
 	_character_menu_popup.about_to_popup.connect(_rebuild_character_menu)
 	_character_menu_popup.id_pressed.connect(_on_character_menu_pressed)
 	_rebuild_character_menu()
@@ -20336,6 +20535,7 @@ func _build_master_magic_menu(bar: HBoxContainer) -> void:
 	var popup := _master_menu_button.get_popup()
 	popup.add_theme_font_size_override("font_size", _menu_font_size)
 	_menu_popups.append(popup)
+	_wire_popup(popup)
 	_master_items.clear()
 	_master_next_id = 1000
 	var xml := _load_config_text("MasterMagicMenu.xml", "")
@@ -20348,6 +20548,7 @@ func _build_master_magic_menu(bar: HBoxContainer) -> void:
 		sub.name = "MasterCat" + str(_master_next_id)
 		sub.add_theme_font_size_override("font_size", _menu_font_size)
 		_menu_popups.append(sub)
+		_wire_popup(sub)
 		# Add to tree before setting item icons: icons set on a
 		# detached PopupMenu did not show in the submenu.
 		popup.add_child(sub)
@@ -20430,8 +20631,7 @@ func _build_neophi_menu_bar() -> void:
 		popup.add_theme_font_size_override("font_size", _menu_font_size)
 		_menu_popups.append(popup)
 		popup.about_to_popup.connect(_refresh_menu_checks)
-		popup.about_to_popup.connect(func() -> void: _menu_popup_open = true)
-		popup.popup_hide.connect(func() -> void: _menu_popup_open = false)
+		_wire_popup(popup)
 		for item_v in menu[1]:
 			var item := String(item_v)
 			if item == "-":
@@ -21595,6 +21795,7 @@ func _show_log_copy_popup() -> void:
 					_send_command(line)
 	)
 	_ui_layer.add_child(popup)
+	_wire_popup(popup)
 	popup.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i(1, 1)))
 
 
@@ -21690,6 +21891,7 @@ func _show_tag_popup() -> void:
 			_history_boundary = 0
 			_last_sent_text = "")
 	_ui_layer.add_child(popup)
+	_wire_popup(popup)
 	popup.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i(1, 1)))
 
 
@@ -25700,7 +25902,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.5")
+	check.call("version", VERSION == "0.2.6")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -26659,6 +26861,34 @@ func _run_test_v012() -> void:
 				<= _map_area_rect().position.x + _map_area_rect().size.x - 7.0))
 	check.call("roof initial setting: plaza and room roofable",
 		plaza_roofed and room_roofed)
+	var roof_1cell := _roof_rectangles({"roofable": {5 * 15 + 5: true},
+		"walls": {}})
+	var roof_1col := _roof_rectangles({"roofable": {
+		2 * 15 + 5: true, 3 * 15 + 5: true, 4 * 15 + 5: true,
+		5 * 15 + 5: true, 6 * 15 + 5: true}, "walls": {}})
+	var roof_3x3 := _roof_rectangles({"roofable": {
+		2 * 15 + 5: true, 2 * 15 + 6: true, 2 * 15 + 7: true,
+		3 * 15 + 5: true, 3 * 15 + 6: true, 3 * 15 + 7: true,
+		4 * 15 + 5: true, 4 * 15 + 6: true, 4 * 15 + 7: true},
+		"walls": {}})
+	check.call("roof needs 3x3 terrain",
+		roof_1cell.is_empty() and roof_1col.is_empty()
+		and roof_3x3.size() == 1)
+	_actors_gliding = true
+	var transition_glide := _transition_active()
+	_actors_gliding = false
+	var saved_shake := _shake_until
+	_shake_until = _time + 1.0
+	var transition_shake := _transition_active()
+	_shake_until = saved_shake
+	_popup_opened()
+	_popup_opened()
+	_popup_closed()
+	var popup_nested := _menu_popup_open and _popup_open_count == 1
+	_popup_closed()
+	check.call("redraw transition and popup counter",
+		transition_glide and transition_shake and popup_nested
+		and not _menu_popup_open and _popup_open_count == 0)
 	_map_w = saved_w
 	_map_h = saved_h
 	_part_grid = saved_parts
