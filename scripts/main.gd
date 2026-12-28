@@ -210,6 +210,7 @@ var _focus := Vector3(0.0, 0.4, 0.0)
 var _graphics_dir := ""
 var _graphics_cli := false
 var _voxel_cache: Dictionary = {}
+var _voxel_saves := 0
 var _walk_actors: Array = []      # {frames: [Node3D, Node3D], phase: float}
 # Smooth walk interpolation (2026-12-28 user request, all
 # graphics): SDF-morph intermediate solids between the two
@@ -352,6 +353,11 @@ var _test_chat := ""
 var _test_done := false
 var _frames_online := 0
 var _palette_cache: Dictionary = {}
+var _terrain_vert_cache: Dictionary = {}
+var _preview_cache: Dictionary = {}
+var _preview_cache_order: Array = []
+var _img_cache: Dictionary = {}
+var _actor_analysis_cache: Dictionary = {}
 var _last_actor_root: Node3D
 var _held_dirs: Array = []       # held movement dirs, press order
 var _held_since_msec := 0
@@ -558,6 +564,9 @@ var _graphic_guidance_shown := false
 var _test_v012 := false
 var _bench_board := ""
 var _bench_void := false
+var _bench_fast := false
+var _bench_area := false
+var _bench_chara := false
 var _stress_7 := 0
 var _show_connect := false
 var _show_register := false
@@ -724,11 +733,15 @@ var _hd2d_enabled := true
 # low-spec pass).  Auto adjusts the 3D render scale from
 # the frame-time EMA; the rest follows the preset table.
 var _quality := "auto"
-var _auto_scale := 0.85
+var _auto_scale := 1.0
 var _last_activity_msec := 0
 var _mapset_style_cache: Dictionary = {}
 var _surf_arrays_cache: Dictionary = {}
 var _frame_ema := 0.0
+var _idle_capped := false
+var _applied_quality_key := ""
+var _applied_surface_tier := -1
+var _applied_shadow_key := ""
 var _quality_adjust_msec := 0
 var _connecting := false
 var _chrome_visible := false
@@ -859,6 +872,12 @@ func _ready() -> void:
 			_bench_board = arg.trim_prefix("--bench-board=")
 		elif arg == "--bench-void":
 			_bench_void = true
+		elif arg == "--bench-fast":
+			_bench_fast = true
+		elif arg == "--bench-area":
+			_bench_area = true
+		elif arg == "--bench-chara":
+			_bench_chara = true
 		elif arg.begins_with("--stress-7"):
 			_stress_7 = int(arg.trim_prefix("--stress-7=")) \
 				if arg.contains("=") else 240
@@ -1167,8 +1186,15 @@ func _process(delta: float) -> void:
 	# report) goes up past 60 (2026-12-24 user request);
 	# vsync still caps the displayed rate at the panel.
 	# 15fps on the idle title; background tabs poll only.
-	var quality_fps: int = int({"high": 120, "auto": 120,
-		"mid": 60, "low": 30}.get(_quality, 120))
+	# Quality stages consolidated (2026-12-28 user
+	# direction): auto/high/low only, differentiated
+	# mainly by frame-rate cap (60/120/30) since pixel
+	# cost differences barely showed on a real GPU;
+	# auto additionally steps render scale/effects from
+	# frame time, which absorbs the old fast-display
+	# cuts, so there is no separate fast-display setting.
+	var quality_fps: int = int({"high": 120, "auto": 60,
+		"low": 30}.get(_quality, 60))
 	# Idle cap (speed pass #3): standing still online drops
 	# to 30fps; movement, camera motion, menus and pending
 	# boards count as activity and restore the preset rate.
@@ -1180,6 +1206,7 @@ func _process(delta: float) -> void:
 		_last_activity_msec = Time.get_ticks_msec()
 	var idle := _online and Time.get_ticks_msec() \
 		- _last_activity_msec > 2000
+	_idle_capped = idle
 	var want_fps := mini(quality_fps, 30) if idle else \
 		(quality_fps if (_menu_popup_open or _online \
 			or _connecting or not _held_moves.is_empty()) else 15)
@@ -1385,6 +1412,10 @@ func _unhandled_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- setup
 
 func _build_environment(style: String = "") -> void:
+	# Fresh env/sun: the change-only quality/shadow caches
+	# must not skip applying to the new nodes.
+	_applied_quality_key = ""
+	_applied_shadow_key = ""
 	for old in [_env_node, _sun, _fill]:
 		if old != null and is_instance_valid(old):
 			old.queue_free()
@@ -2203,7 +2234,7 @@ func _log_entry_bbcode(entry: Dictionary) -> String:
 		body = PhiTags.to_bbcode(PhiTags.tagged_text(raw), fs, _log_tag_colors)
 		# URL linkify only outside already-generated url tags.
 		var url_re := RegEx.new()
-		url_re.compile("(https?://[^\\s<>\"']+)")
+		url_re.compile("(https?://[^\\s<>\"'\\[\\]]+)")
 		body = url_re.sub(body, "[url=$1][color=#5599ff][u]$1[/u][/color][/url]", true)
 	else:
 		body = _log_bbcode(plain)
@@ -2212,7 +2243,13 @@ func _log_entry_bbcode(entry: Dictionary) -> String:
 		out += "[color=%s]%s%s[/color]" % [col, _bb_escape(prefix), body]
 	else:
 		out += _bb_escape(prefix) + body
-	return out
+	# Hard reset per entry: board (BBS) listings carry
+	# colour/underline tags whose closers RichTextLabel
+	# can drop across append boundaries, leaving blue
+	# underlined text that never returns to normal
+	# (2026-12-28 live report).  Unmatched closers are
+	# ignored, matched ones end any leaked state.
+	return out + "[/u][/b][/i][/s][/color][/font_size]"
 
 
 func _flush_log_buffer() -> void:
@@ -2359,6 +2396,7 @@ func _load_json(path: String) -> Dictionary:
 # ---------------------------------------------------------------- town
 
 func _setup_board(sample: Dictionary, mapping: Dictionary) -> void:
+	_terrain_vert_cache.clear()
 	_map_w = int(sample.get("width", 0))
 	_map_h = int(sample.get("height", 0))
 	var cells: Array = sample.get("cells", [])
@@ -3109,8 +3147,11 @@ func _flat_pattern(p: Vector3, x: int, y: int, base_col: Color) -> void:
 func _flat_merged(p: Vector3, yy: float, merged: Array) -> void:
 	if merged.is_empty():
 		return
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# Arrays directly: SurfaceTool set_* per vertex was a
+	# measurable slice of full-board rebuilds (2026-12-28).
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
 	for piece in merged:
 		var off: Vector3 = piece[0]
 		var size: Vector3 = piece[1]
@@ -3123,11 +3164,18 @@ func _flat_merged(p: Vector3, yy: float, merged: Array) -> void:
 		for v in [Vector3(x0, cy, z0), Vector3(x1, cy, z1),
 				Vector3(x1, cy, z0), Vector3(x0, cy, z0),
 				Vector3(x0, cy, z1), Vector3(x1, cy, z1)]:
-			st.set_normal(Vector3.UP)
-			st.set_color(col)
-			st.add_vertex(v)
+			verts.append(v)
+			normals.append(Vector3.UP)
+			colors.append(col)
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var mi := MeshInstance3D.new()
-	mi.mesh = st.commit()
+	mi.mesh = mesh
 	mi.position = p
 	if not _mats.has("__flat"):
 		var mat := StandardMaterial3D.new()
@@ -3172,19 +3220,49 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 			var fz := -0.5 + float(j) / float(n)
 			var wx := float(x + _origin.x) + fx
 			var wy := float(y + _origin.y) + fz
-			var wave := sin(wx * 1.1 + wy * 0.8) * 0.5 \
-				+ sin(wy * 1.6 - wx * 0.6 + 1.7) * 0.35 \
-				+ sin((wx + wy) * 2.6) * 0.15
-			var f := 1.0 + wave * 0.022
-			f += _value_noise(wx, wy, 3.7, 911) * 0.055
-			f += _value_noise(wx, wy, 1.35, 919) * 0.038
-			f += _value_noise(wx, wy, 0.62, 943) * 0.020
-			f *= 1.0 + 0.024 * sin(wx * 7.3 + sin(wy * 5.1) * 2.0) \
-				* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
-			var stain := clampf((_value_noise(wx, wy, 2.3, 929) - 0.16) / 0.55, 0.0, 1.0)
-			stain = stain * stain * (3.0 - 2.0 * stain) * stain_scale
-			var worn := clampf((-_value_noise(wx, wy, 2.9, 937) - 0.30) / 0.55, 0.0, 1.0)
-			worn = worn * worn * (3.0 - 2.0 * worn)
+			# Vertex factors are a pure function of world
+			# position (+ board heights for vh/gradient), and
+			# edge vertices are shared by up to four cells:
+			# cache per board instead of recomputing seven
+			# value-noise calls + five height samples for
+			# every cell on an area change (2026-12-28).
+			var vkey := Vector2i(int(round(wx * 6.0)),
+				int(round(wy * 6.0)))
+			var vc: Array = _terrain_vert_cache.get(vkey, [])
+			if vc.is_empty():
+				var wave := sin(wx * 1.1 + wy * 0.8) * 0.5 \
+					+ sin(wy * 1.6 - wx * 0.6 + 1.7) * 0.35 \
+					+ sin((wx + wy) * 2.6) * 0.15
+				var cf := 1.0 + wave * 0.022
+				cf += _value_noise(wx, wy, 3.7, 911) * 0.055
+				cf += _value_noise(wx, wy, 1.35, 919) * 0.038
+				cf += _value_noise(wx, wy, 0.62, 943) * 0.020
+				cf *= 1.0 + 0.024 * sin(wx * 7.3
+					+ sin(wy * 5.1) * 2.0) \
+					* sin(wy * 6.1 + sin(wx * 4.3) * 2.0)
+				var cstain := clampf((_value_noise(wx, wy, 2.3, 929)
+					- 0.16) / 0.55, 0.0, 1.0)
+				cstain = cstain * cstain * (3.0 - 2.0 * cstain)
+				var cworn := clampf((-_value_noise(wx, wy, 2.9, 937)
+					- 0.30) / 0.55, 0.0, 1.0)
+				cworn = cworn * cworn * (3.0 - 2.0 * cworn)
+				var cvh := _terrain_h_smooth(float(x) + fx,
+					float(y) + fz) \
+					+ _value_noise(wx, wy, 0.55, 941) * 0.0032 \
+					+ _value_noise(wx, wy, 0.23, 947) * 0.0018
+				var cgx := _terrain_h_smooth(float(x) + fx + 0.08,
+					float(y) + fz) \
+					- _terrain_h_smooth(float(x) + fx - 0.08,
+						float(y) + fz)
+				var cgz := _terrain_h_smooth(float(x) + fx,
+					float(y) + fz + 0.08) \
+					- _terrain_h_smooth(float(x) + fx,
+						float(y) + fz - 0.08)
+				vc = [cf, cstain, cworn, cvh, cgx, cgz]
+				_terrain_vert_cache[vkey] = vc
+			var f := float(vc[0])
+			var stain := float(vc[1]) * stain_scale
+			var worn := float(vc[2])
 			var vcol := Color(
 				color.r * f * (1.0 - stain * 0.10 + worn * 0.035),
 				color.g * f * (1.0 - stain * 0.13 + worn * 0.025),
@@ -3201,27 +3279,31 @@ func _terrain_tile(p: Vector3, x: int, y: int, color_in: Color,
 					ncol2 = _adapt_color(ncol2)
 					vcol = vcol.lerp(Color(ncol2.r * f, ncol2.g * f, ncol2.b * f),
 						0.16 if absf(fz) > 0.49 else 0.06)
-			var vh := _terrain_h_smooth(float(x) + fx, float(y) + fz) \
-				+ _value_noise(wx, wy, 0.55, 941) * 0.0032 \
-				+ _value_noise(wx, wy, 0.23, 947) * 0.0018
-			var gx := _terrain_h_smooth(float(x) + fx + 0.08, float(y) + fz) \
-				- _terrain_h_smooth(float(x) + fx - 0.08, float(y) + fz)
-			var gz := _terrain_h_smooth(float(x) + fx, float(y) + fz + 0.08) \
-				- _terrain_h_smooth(float(x) + fx, float(y) + fz - 0.08)
+			var vh := float(vc[3])
+			var gx := float(vc[4])
+			var gz := float(vc[5])
 			verts.append([Vector3(fx, vh, fz),
 				vcol.linear_to_srgb(),
 				Vector3(-gx / 0.16, 1.0, -gz / 0.16).normalized()])
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var tverts := PackedVector3Array()
+	var tnormals := PackedVector3Array()
+	var tcolors := PackedColorArray()
 	for j in n:
 		for i in n:
 			var a := j * (n + 1) + i
 			for idx in [a, a + n + 2, a + 1, a, a + n + 1, a + n + 2]:
-				st.set_normal(verts[idx][2])
-				st.set_color(verts[idx][1])
-				st.add_vertex(verts[idx][0])
+				tverts.append(verts[idx][0])
+				tnormals.append(verts[idx][2])
+				tcolors.append(verts[idx][1])
+	var tarrays: Array = []
+	tarrays.resize(Mesh.ARRAY_MAX)
+	tarrays[Mesh.ARRAY_VERTEX] = tverts
+	tarrays[Mesh.ARRAY_NORMAL] = tnormals
+	tarrays[Mesh.ARRAY_COLOR] = tcolors
+	var tmesh := ArrayMesh.new()
+	tmesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, tarrays)
 	var mi := MeshInstance3D.new()
-	mi.mesh = st.commit()
+	mi.mesh = tmesh
 	mi.position = p
 	if not _mats.has("__terrain"):
 		var mat := StandardMaterial3D.new()
@@ -3456,7 +3538,7 @@ func _detect_buildings() -> void:
 			# a continuous wall on every perimeter side may
 			# carry one (user proposal 2026-12-23: no continuous
 			# wall enclosure, no roof).
-			var door_n := 0
+			var door_cells: Dictionary = {}
 			var edge_touch := false
 			var perim := 0
 			var perim_wall := 0
@@ -3475,19 +3557,30 @@ func _detect_buildings() -> void:
 					var nx3: int = px + int(d3[0])
 					var ny3: int = py + int(d3[1])
 					if _part_at(nx3, ny3) in ["door", "locked_door"]:
-						door_n += 1
-					if not cells.has(ny3 * _map_w + nx3):
+						door_cells[ny3 * _map_w + nx3] = true
+					if nx3 >= 0 and ny3 >= 0 and nx3 < _map_w \
+							and ny3 < _map_h \
+							and not cells.has(ny3 * _map_w + nx3):
 						perim += 1
 						if _part_at(nx3, ny3) in WALL_PARTS:
 							perim_wall += 1
 			var bbox_area := maxi((pmax_x - pmin_x + 1) * (pmax_y - pmin_y + 1), 1)
-			var roofable := key in ["interior", "rooftop"] \
-				and cells.size() >= 4 and cells.size() <= 36 \
-				and door_n >= 1 and door_n <= 2 \
-				and not edge_touch \
-				and floors >= cells.size() * 3 / 4 \
-				and float(cells.size()) / float(bbox_area) >= 0.55 \
-				and perim > 0 and perim_wall == perim
+			# Relaxed 2026-12-28 (roofs never appeared):
+			# door adjacency counted one door several
+			# times, 36-cell cap excluded ordinary
+			# houses, 75% floor excluded furnished
+			# rooms, and any board-edge touch excluded
+			# houses near the window edge.  Plaza
+			# protection stays via unique-door count,
+			# floor dominance and wall perimeter.
+			var roofable := key in ["interior", "rooftop",
+					"atrium"] \
+				and cells.size() >= 4 and cells.size() <= 96 \
+				and door_cells.size() <= 3 \
+				and floors * 5 >= cells.size() * 3 \
+				and float(cells.size()) / float(bbox_area) >= 0.40 \
+				and perim > 0 \
+				and float(perim_wall) >= float(perim) * 0.6
 			for idx in cells:
 				(b[key] as Dictionary)[idx] = true
 				if roofable:
@@ -3495,6 +3588,82 @@ func _detect_buildings() -> void:
 				_cell_building[idx] = best
 				if key in ["interior", "atrium", "rooftop"]:
 					_cell_pocket[idx] = pocket_id
+	# Open rooms (2026-12-28 user: the view rarely contains
+	# a fully enclosed building, so enclosure must not be
+	# required): a floor component reachable from outside
+	# through a gap is still a room when walls ring most
+	# of its perimeter and it has few door openings.
+	# Streets/plazas fail on door count or wall ratio;
+	# outdoor ground is not a floor part, so the component
+	# stops at the doorway gap.
+	var floor_seen: Dictionary = {}
+	for fy in _map_h:
+		for fx in _map_w:
+			var fidx := fy * _map_w + fx
+			if floor_seen.has(fidx) \
+					or not (_part_at(fx, fy) in FLOOR_PARTS) \
+					or not exterior.has(fidx):
+				continue
+			var fcells: Dictionary = {}
+			var fstack: Array = [[fx, fy]]
+			floor_seen[fidx] = true
+			var ftouch: Dictionary = {}
+			var fdoors: Dictionary = {}
+			var fperim := 0
+			var fwall := 0
+			var fmin_x := _map_w
+			var fmax_x := -1
+			var fmin_y := _map_h
+			var fmax_y := -1
+			while not fstack.is_empty():
+				var fcur: Array = fstack.pop_back()
+				fcells[fcur[1] * _map_w + fcur[0]] = true
+				fmin_x = mini(fmin_x, fcur[0])
+				fmax_x = maxi(fmax_x, fcur[0])
+				fmin_y = mini(fmin_y, fcur[1])
+				fmax_y = maxi(fmax_y, fcur[1])
+				for fd in [[1, 0], [-1, 0], [0, 1], [0, -1]]:
+					var fnx: int = fcur[0] + fd[0]
+					var fny: int = fcur[1] + fd[1]
+					if _part_at(fnx, fny) in FLOOR_PARTS \
+							and exterior.has(fny * _map_w + fnx):
+						if not floor_seen.has(fny * _map_w + fnx):
+							floor_seen[fny * _map_w + fnx] = true
+							fstack.append([fnx, fny])
+					else:
+						if fnx < 0 or fny < 0 or fnx >= _map_w \
+								or fny >= _map_h:
+							continue
+						fperim += 1
+						if _part_at(fnx, fny) in WALL_PARTS:
+							fwall += 1
+							var fbid: int = _cell_building[fny * _map_w + fnx]
+							if fbid >= 0:
+								ftouch[fbid] = int(ftouch.get(fbid, 0)) + 1
+							if _part_at(fnx, fny) in ["door", "locked_door"]:
+								fdoors[fny * _map_w + fnx] = true
+			var fbbox := maxi((fmax_x - fmin_x + 1) \
+				* (fmax_y - fmin_y + 1), 1)
+			if fcells.size() < 4 or fcells.size() > 96 \
+					or fdoors.size() > 3 or fperim <= 0 \
+					or float(fwall) < float(fperim) * 0.65 \
+					or float(fcells.size()) / float(fbbox) < 0.40 \
+					or ftouch.is_empty():
+				continue
+			var fbest := -1
+			var fbest_n := -1
+			for fbid2 in ftouch:
+				if int(ftouch[fbid2]) > fbest_n:
+					fbest_n = int(ftouch[fbid2])
+					fbest = int(fbid2)
+			var fb: Dictionary = _buildings[fbest]
+			var fpocket := _pocket_serial
+			_pocket_serial += 1
+			for fidx2 in fcells:
+				(fb["interior"] as Dictionary)[fidx2] = true
+				(fb["roofable"] as Dictionary)[fidx2] = true
+				_cell_building[fidx2] = fbest
+				_cell_pocket[fidx2] = fpocket
 	for b in _buildings:
 		_finish_building(b)
 		print("PHIA building ", b["id"], ": walls=", (b["walls"] as Dictionary).size(),
@@ -3528,6 +3697,7 @@ func _finish_building(b: Dictionary) -> void:
 	var eave_color := ""
 	var roof_specified := false
 	var no_roof := false
+	var no_roof_n := 0
 	# Majority vote, never first-found: dictionary iteration order
 	# changes as the board window moves, and first-found made the
 	# roof colour / style flip while walking (2026-12-23 report).
@@ -3552,7 +3722,7 @@ func _finish_building(b: Dictionary) -> void:
 		# Glass / rock / cliff entries carry no_roof: such a building
 		# never gets a roof in any mode (no glass roof).
 		if opts.get("no_roof", false) == true:
-			no_roof = true
+			no_roof_n += 1
 	for pair2 in [[color_votes, "roof_color"], [style_votes, "roof_style"],
 			[eave_votes, "eave_color"]]:
 		var best_v := ""
@@ -3600,6 +3770,11 @@ func _finish_building(b: Dictionary) -> void:
 		roof_style = "none"
 		roof_specified = false
 		b["roof_specified"] = false
+	# Majority only: one bars/cliff cell in a merged wall
+	# network used to kill every roof in the town
+	# (2026-12-28 report).  A mostly-glass/rock building
+	# still gets no roof.
+	no_roof = no_roof_n * 2 > maxi((b["walls"] as Dictionary).size(), 1)
 	if no_roof:
 		roof_style = "none"
 		roof_specified = false
@@ -7543,8 +7718,29 @@ func _build_roofs() -> void:
 			var roof_h := float(b["roof_h"])
 			if roof_h <= 0.0:
 				roof_h = clampf(span * 0.34, 0.7, 1.5) * float(b["roof_h_scale"])
-			_roof_panels(b, root, rcenter + Vector3(0, wall_h + 0.30, 0),
-				rw + 0.55, rd + 0.55, roof_h, ridge_along_x, col)
+			# Seen-part rule (2026-12-28 user idea): never
+			# roof more than what is visible.  A footprint
+			# cut by the board edge gets its overhang
+			# trimmed at the edge instead of extrapolating
+			# a roof over the unseen continuation.
+			var ov_w := 0.55
+			var ov_d := 0.55
+			var shift := Vector3.ZERO
+			if int(rect["min_x"]) <= 0:
+				ov_w -= 0.275
+				shift.x += 0.1375
+			if int(rect["max_x"]) >= _map_w - 1:
+				ov_w -= 0.275
+				shift.x -= 0.1375
+			if int(rect["min_y"]) <= 0:
+				ov_d -= 0.275
+				shift.z += 0.1375
+			if int(rect["max_y"]) >= _map_h - 1:
+				ov_d -= 0.275
+				shift.z -= 0.1375
+			_roof_panels(b, root,
+				rcenter + shift + Vector3(0, wall_h + 0.30, 0),
+				rw + ov_w, rd + ov_d, roof_h, ridge_along_x, col)
 		var w := float(int(largest["max_x"]) - int(largest["min_x"]) + 1)
 		var dpt := float(int(largest["max_y"]) - int(largest["min_y"]) + 1)
 		var center := (_cell_pos(int(largest["min_x"]), int(largest["min_y"])) \
@@ -10130,6 +10326,60 @@ func _update_view_blends(delta: float) -> void:
 		_apply_view_blend(entry, delta)
 
 
+func _load_graphic_image(path: String) -> Image:
+	# BMP decode cache keyed by path + mtime: the preview
+	# and actor builds reload the same sheet repeatedly.
+	var mtime := FileAccess.get_modified_time(path)
+	var hit: Array = _img_cache.get(path, [])
+	if hit.size() == 2 and int(hit[0]) == mtime:
+		return hit[1]
+	var img := Image.load_from_file(path)
+	if img != null:
+		if _img_cache.size() > 256:
+			_img_cache.clear()
+		_img_cache[path] = [mtime, img]
+	return img
+
+
+const _VOXEL_CACHE_VER := 2
+
+
+func _voxel_mesh_cached(img: Image, path: String, key: String,
+		debu: bool, frame: int, centers: Vector2,
+		enhanced: bool, row: int, view_mode: int) -> ArrayMesh:
+	# Disk cache for the base walk-frame solids, same form
+	# as the morph-step cache: generating one solid is the
+	# dominant cost of an area change with new actors and
+	# of character-viewer switching, and it is a pure
+	# function of the BMP bytes + build parameters.
+	if path == "" or path == "img_override":
+		return _voxel_mesh(img, debu, frame, centers, enhanced,
+			row, view_mode)
+	var md5 := FileAccess.get_md5(path)
+	if md5 == "":
+		return _voxel_mesh(img, debu, frame, centers, enhanced,
+			row, view_mode)
+	var disk := "user://voxel_cache/%s.bin" % (
+		(md5 + "|" + key + "|v%d" % _VOXEL_CACHE_VER).md5_text())
+	var arrays := _morph_disk_load(disk)
+	if arrays.is_empty():
+		arrays = _voxel_arrays(img, debu, frame, centers,
+			enhanced, row, view_mode)
+		DirAccess.make_dir_recursive_absolute("user://voxel_cache")
+		var f := FileAccess.open(disk, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(var_to_bytes(arrays).compress(
+				FileAccess.COMPRESSION_DEFLATE))
+			f.close()
+			_voxel_saves += 1
+			if _voxel_saves % 64 == 0:
+				_prune_disk_cache("user://voxel_cache",
+					256 * 1024 * 1024, 192 * 1024 * 1024)
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
 func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) -> bool:
 	# Graphic rule (2026-12-26 user): a specified graphic with
 	# no BMP is the unknown "?" solid; no graphic setting at
@@ -10191,15 +10441,23 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 	if path == "":
 		return _build_unknown_question(root)
 	root.set_meta("graphic_used", graphic)
-	var img: Image = actor["img_override"] if actor.has("img_override") \
-		else Image.load_from_file(path)
+	var img: Image = actor["img_override"] \
+		if actor.has("img_override") else _load_graphic_image(path)
 	if img == null or img.get_width() < 96 or img.get_height() < 128:
 		push_warning("PHIA: graphic unreadable, unknown ? fallback: " + path)
 		return _build_unknown_question(root)
 	var dir := String(actor.get("dir", "S"))
 	var debu := bool(actor.get("debu", false))
 	var row := int(actor.get("row", -1))
-	var centers := _voxel_centers(img, debu, row)
+	# Sheet analysis (centres, humanoid/dual decision) is a
+	# pure function of the BMP: the preview builds the same
+	# graphic eight times per switch and re-ran it all.
+	var analysis_key := "%s|%s|%d" % [path, str(debu), row] \
+		if path != "img_override" else ""
+	var analysis: Dictionary = _actor_analysis_cache.get(
+		analysis_key, {}) if analysis_key != "" else {}
+	var centers: Vector2 = analysis.get("centers",
+		_voxel_centers(img, debu, row))
 	var frames: Array = []
 	var view_pairs: Array = []
 	# Front->side view switching for EVERY person/monster
@@ -10219,9 +10477,13 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 	# left front/back views as a thin sliver and the back
 	# as a narrow ridge (2026-12-26 live reports: elb_cat
 	# small B/F slivers, right-facing broken, thin back).
-	var dual := row < 0 and (_nonhumanoid_side_mode(img, 0)
-		or _nonhumanoid_side_mode(img, 1)
-		or _side_frame_diff(img, debu) <= 0.42)
+	var dual: bool
+	if analysis.has("dual"):
+		dual = bool(analysis["dual"])
+	else:
+		dual = row < 0 and (_nonhumanoid_side_mode(img, 0)
+			or _nonhumanoid_side_mode(img, 1)
+			or _side_frame_diff(img, debu) <= 0.42)
 	if dual and debu and _humanoid_face(img):
 		# Winged humanoid debu (Alastor_): front and side
 		# silhouettes both span nearly the whole frame, so
@@ -10234,6 +10496,9 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 			_grid_max_width(_sprite_grid(img, 3, true, 0), 32))
 		if fw >= 25 and sw >= 25:
 			dual = false
+	if analysis_key != "" and not analysis.has("dual"):
+		_actor_analysis_cache[analysis_key] = {
+			"centers": centers, "dual": dual}
 	for frame in (1 if row >= 0 or bool(actor.get("single_frame", false)) else 2):
 		var holder := Node3D.new()
 		holder.visible = frame == 0
@@ -10244,7 +10509,9 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 			var key := "%s|inflate2|%s|%d|%s|row%d|view%d" % [graphic, str(debu), frame,
 				"enh" if enhanced else "std", row, view_mode]
 			if not _voxel_cache.has(key):
-				_voxel_cache[key] = _voxel_mesh(img, debu, frame, centers, enhanced, row, view_mode)
+				_voxel_cache[key] = _voxel_mesh_cached(img, path,
+					key, debu, frame, centers, enhanced, row,
+					view_mode)
 			var mi := MeshInstance3D.new()
 			mi.mesh = _voxel_cache[key]
 			mi.material_override = _voxel_material_enhanced() if enhanced else _voxel_material()
@@ -12908,8 +13175,6 @@ func _surface_tier() -> int:
 	# 2 no surface textures (2026-12-27 speed pass #4).
 	if _quality == "low":
 		return 2
-	if _quality == "mid":
-		return 1
 	if _quality == "auto":
 		var t := _auto_tier()
 		return 2 if t >= 3 else (1 if t >= 2 else 0)
@@ -13012,7 +13277,7 @@ func _seg_tier() -> int:
 	# Primitive segment tier by quality (speed pass #4).
 	if _quality == "low" or (_quality == "auto" and _auto_tier() >= 3):
 		return 2
-	if _quality == "mid" or (_quality == "auto" and _auto_tier() >= 2):
+	if _quality == "auto" and _auto_tier() >= 2:
 		return 1
 	return 0
 
@@ -13836,32 +14101,44 @@ func _chip_wall_design(img: Image, idx: int, sheet_low: String) -> String:
 		return "plain"
 	var cx := (idx % 16) * 32
 	var cy := (idx / 16) * 48
+	# Raw-byte scan: get_pixel + Color per pixel over all
+	# 32 chips was a large slice of the ~180ms cold-sheet
+	# palette cost paid on every area change (2026-12-28).
+	var data := img.get_data()
+	var iw := img.get_width()
+	var bpp := 4 if img.get_format() == Image.FORMAT_RGBA8 else 3
 	var lum_grid: Array = []
-	var px: Array = []
+	var px_n := 0
+	var lum_sum := 0.0
+	var lum_sq := 0.0
+	var col_sum := Vector3.ZERO
+	var dark_px := 0
 	for yy in 48:
-		var row: Array = []
+		var row := PackedFloat32Array()
+		row.resize(32)
 		for xx in 32:
-			if img.get_pixel(cx + xx + 512, cy + yy).r > 0.5:
-				var c := img.get_pixel(cx + xx, cy + yy)
-				row.append(c.get_luminance())
-				px.append(c)
+			var mo := ((cy + yy) * iw + cx + xx + 512) * bpp
+			if data[mo] > 127:
+				var o := ((cy + yy) * iw + cx + xx) * bpp
+				var c := Color(data[o] / 255.0, data[o + 1] / 255.0,
+					data[o + 2] / 255.0)
+				var lum := c.get_luminance()
+				row[xx] = lum
+				px_n += 1
+				lum_sum += lum
+				lum_sq += lum * lum
+				col_sum += Vector3(c.r, c.g, c.b)
+				if lum < 0.35:
+					dark_px += 1
 			else:
-				row.append(-1.0)
+				row[xx] = -1.0
 		lum_grid.append(row)
-	if px.is_empty():
+	if px_n == 0:
 		return "plain"
-	var mean := 0.0
-	var mean_col := Color(0, 0, 0)
-	for c_v in px:
-		mean += (c_v as Color).get_luminance()
-		mean_col += c_v
-	mean /= float(px.size())
-	mean_col /= float(px.size())
-	var var_sum := 0.0
-	for c_v in px:
-		var d := (c_v as Color).get_luminance() - mean
-		var_sum += d * d
-	var sd := sqrt(var_sum / float(px.size()))
+	var mean := lum_sum / float(px_n)
+	var mean_col := Color(col_sum.x / px_n, col_sum.y / px_n,
+		col_sum.z / px_n)
+	var sd := sqrt(maxf(lum_sq / float(px_n) - mean * mean, 0.0))
 	# Body rows: rows mostly covered, first 32 of them (the
 	# visible chip; below that is the hidden strip).
 	var rows: Array = []
@@ -13933,11 +14210,7 @@ func _chip_wall_design(img: Image, idx: int, sheet_low: String) -> String:
 	# Sparse dark speckle on a bright ground (dirt / snow
 	# dots) is plain ground: the dot rows are not mortar
 	# lines, however many rows contain a dot.
-	var dark_px := 0
-	for c_v in px:
-		if (c_v as Color).get_luminance() < 0.35:
-			dark_px += 1
-	if mean > 0.75 and float(dark_px) / float(maxi(px.size(), 1)) < 0.15:
+	if mean > 0.75 and float(dark_px) / float(maxi(px_n, 1)) < 0.15:
 		return "plain"
 	if mean_col.g > mean_col.r + 0.08 and mean_col.g > mean_col.b + 0.08 \
 			and he_r > 0.10:
@@ -13962,6 +14235,240 @@ func _all_chip_designs(img: Image, sheet_low: String) -> Array:
 	for idx in 32:
 		out.append(_chip_wall_design(img, idx, sheet_low))
 	return out
+
+
+const _PALETTE_CACHE_VER := 1
+
+
+func _palette_disk_path(path: String) -> String:
+	var md5 := FileAccess.get_md5(path)
+	if md5 == "":
+		return ""
+	return "user://palette_cache/%s_v%d.json" % [
+		md5, _PALETTE_CACHE_VER]
+
+
+func _palette_disk_load(disk: String) -> Dictionary:
+	if disk == "" or not FileAccess.file_exists(disk):
+		return {}
+	var parsed: Variant = JSON.parse_string(
+		FileAccess.get_file_as_string(disk))
+	if parsed is Dictionary and (parsed as Dictionary).has("_sheet"):
+		return parsed
+	return {}
+
+
+func _palette_disk_save(disk: String, pal: Dictionary) -> void:
+	if disk == "":
+		return
+	DirAccess.make_dir_recursive_absolute("user://palette_cache")
+	var f := FileAccess.open(disk, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(pal))
+		f.close()
+
+
+func _sample_palette_pixels(img: Image, sheet: String) -> Dictionary:
+	# Raw-byte sampling (2026-12-28 area-change hitch): the
+	# old form called get_pixel twice per pixel, built a
+	# Color + html string per pixel and sorted every pixel
+	# of every chip -- ~180ms per cold sheet on the VM, up
+	# to five sheets on a gate transfer.  Distinct-colour
+	# counts give the same mean / luminance quantiles /
+	# accent / sheet profile exactly.
+	var pal := {}
+	var data := img.get_data()
+	var iw := img.get_width()
+	var bpp := 4 if img.get_format() == Image.FORMAT_RGBA8 else 3
+	var sheet_counts := {}
+	for idx in 32:
+		var cx := (idx % 16) * 32
+		var cy := (idx / 16) * 48
+		var counts := {}
+		var n := 0
+		var min_x := 32
+		var max_x := -1
+		for yy in range(cy, cy + 48):
+			var row_o := yy * iw * bpp
+			for xx in range(cx, cx + 32):
+				if data[row_o + (xx + 512) * bpp] > 127:
+					min_x = mini(min_x, xx - cx)
+					max_x = maxi(max_x, xx - cx)
+					var o := row_o + xx * bpp
+					var k := (data[o] << 16) | (data[o + 1] << 8) \
+						| data[o + 2]
+					counts[k] = int(counts.get(k, 0)) + 1
+					sheet_counts[k] = int(sheet_counts.get(k, 0)) + 1
+					n += 1
+		if n == 0:
+			continue
+		var mean_col := Color(0, 0, 0)
+		var lum_pairs: Array = []
+		var accent := [0.5, 0.5, 0.5]
+		var accent_score := -1.0
+		for k_v in counts:
+			var k := int(k_v)
+			var cnt := int(counts[k])
+			var c := Color(((k >> 16) & 255) / 255.0,
+				((k >> 8) & 255) / 255.0, (k & 255) / 255.0)
+			mean_col += c * float(cnt)
+			lum_pairs.append([c.get_luminance(), cnt])
+			var score := c.s * minf(float(cnt), 220.0)
+			if c.v > 0.18 and score > accent_score:
+				accent_score = score
+				accent = [c.r, c.g, c.b]
+		mean_col /= float(n)
+		lum_pairs.sort_custom(func(a: Array, b: Array) -> bool:
+			return float(a[0]) < float(b[0]))
+		var lum_at := func(frac: float) -> float:
+			var target := clampi(int(float(n) * frac), 0, n - 1)
+			var acc := 0
+			for pair_v in lum_pairs:
+				acc += int((pair_v as Array)[1])
+				if acc > target:
+					return float((pair_v as Array)[0])
+			return float((lum_pairs[-1] as Array)[0])
+		var mean_lum := maxf(mean_col.get_luminance(), 0.02)
+		var dark_f := clampf(float(lum_at.call(0.18)) / mean_lum,
+			0.45, 0.85)
+		var light_f := clampf(float(lum_at.call(0.82)) / mean_lum,
+			1.08, 1.45)
+		var scaled := func(f: float) -> Array:
+			return [minf(mean_col.r * f, 1.0),
+				minf(mean_col.g * f, 1.0), minf(mean_col.b * f, 1.0)]
+		pal["sheet%d" % idx] = {
+			"base": [mean_col.r, mean_col.g, mean_col.b],
+			"dark": scaled.call(dark_f),
+			"light": scaled.call(light_f),
+			"accent": accent,
+			"cover": float(n) / 1536.0,
+			"bw": max_x - min_x + 1}
+	# Category id -> sheet index (terrain byte chain).
+	var chip_index := {0: 0, 17: 1, 18: 2, 13: 3, 15: 4, 16: 4,
+		1: 5, 14: 6, 2: 7, 3: 8, 10: 9, 5: 10, 6: 11, 7: 12,
+		4: 13, 19: 14, 20: 15, 22: 16, 28: 16, 27: 0, 31: 0,
+		32: 17, 25: 31, 21: 0, 8: 8, 9: 7, 11: 0, 12: 0,
+		23: 0, 24: 0, 26: 4, 29: 0, 30: 11}
+	for cid in chip_index:
+		var key := "sheet%d" % int(chip_index[cid])
+		if pal.has(key):
+			pal[str(cid)] = pal[key]
+	if pal.has("17"):
+		pal["ground"] = pal["17"]
+	# Rail-fence colour from chip 9 itself (see the long note
+	# this replaced: exclude ground colours, cluster the rest,
+	# pale frame wins, dark cluster is the outline).
+	var gbase_arr: Array = (pal.get("sheet0", {}) as Dictionary).get(
+		"base", [0.8, 0.8, 0.6])
+	var gacc_arr: Array = (pal.get("sheet0", {}) as Dictionary).get(
+		"accent", [0.5, 0.8, 0.3])
+	var gbase := Color(float(gbase_arr[0]), float(gbase_arr[1]),
+		float(gbase_arr[2]))
+	var gacc := Color(float(gacc_arr[0]), float(gacc_arr[1]),
+		float(gacc_arr[2]))
+	var fclusters := {}
+	for yy in 48:
+		var row_o := yy * iw * bpp
+		for xx in range(288, 320):
+			if data[row_o + (xx + 512) * bpp] <= 127:
+				continue
+			var o := row_o + xx * bpp
+			var c := Color(data[o] / 255.0, data[o + 1] / 255.0,
+				data[o + 2] / 255.0)
+			var dg := Vector3(c.r - gbase.r, c.g - gbase.g,
+				c.b - gbase.b).length()
+			var da := Vector3(c.r - gacc.r, c.g - gacc.g,
+				c.b - gacc.b).length()
+			if dg < 0.18 or da < 0.18:
+				continue
+			var q := Color(floorf(c.r * 8.0) / 8.0 + 0.0625,
+				floorf(c.g * 8.0) / 8.0 + 0.0625,
+				floorf(c.b * 8.0) / 8.0 + 0.0625)
+			var qk := q.to_html()
+			var ent: Dictionary = fclusters.get(qk, {"n": 0, "c": q})
+			ent["n"] = int(ent["n"]) + 1
+			fclusters[qk] = ent
+	var fence_col := Color(0.92, 0.92, 0.90)
+	var fence_score := -1.0
+	var outline_col := Color(0.30, 0.30, 0.30)
+	var outline_n := -1
+	for qk in fclusters:
+		var ent2: Dictionary = fclusters[qk]
+		var qc: Color = ent2["c"]
+		var score := float(ent2["n"]) * (0.35 + qc.get_luminance())
+		if score > fence_score:
+			fence_score = score
+			fence_col = qc
+		if qc.get_luminance() < 0.45 and int(ent2["n"]) > outline_n:
+			outline_n = int(ent2["n"])
+			outline_col = qc
+	pal["fence"] = {"base": [fence_col.r, fence_col.g, fence_col.b],
+		"dark": [outline_col.r, outline_col.g, outline_col.b],
+		"light": [minf(fence_col.r * 1.06, 1.0),
+			minf(fence_col.g * 1.06, 1.0),
+			minf(fence_col.b * 1.06, 1.0)],
+		"accent": [outline_col.r, outline_col.g, outline_col.b]}
+	# Sheet design profile from the actual pixels, weighted
+	# by distinct-colour counts (same values as per-pixel).
+	var sheet_n := 0
+	var achromatic := 0
+	var sat_pairs: Array = []
+	var sat_n := 0
+	var hue_bins := {}
+	var hue_total := 0
+	for k_v in sheet_counts:
+		var k := int(k_v)
+		var cnt := int(sheet_counts[k])
+		sheet_n += cnt
+		var c := Color(((k >> 16) & 255) / 255.0,
+			((k >> 8) & 255) / 255.0, (k & 255) / 255.0)
+		if maxf(c.r, maxf(c.g, c.b)) \
+				- minf(c.r, minf(c.g, c.b)) < 0.08:
+			achromatic += cnt
+		if c.v > 0.16:
+			sat_pairs.append([c.s, cnt])
+			sat_n += cnt
+			if c.s > 0.35:
+				var bin := int(c.h * 12.0) % 12
+				hue_bins[bin] = int(hue_bins.get(bin, 0)) + cnt
+				hue_total += cnt
+	if sheet_n > 0:
+		sat_pairs.sort_custom(func(a: Array, b: Array) -> bool:
+			return float(a[0]) < float(b[0]))
+		var med_sat := 0.0
+		if sat_n > 0:
+			var target := sat_n / 2
+			var acc := 0
+			for pair_v in sat_pairs:
+				acc += int((pair_v as Array)[1])
+				if acc > target:
+					med_sat = float((pair_v as Array)[0])
+					break
+		var dom_bin := -1
+		var dom_n := 0
+		for bin in hue_bins:
+			if int(hue_bins[bin]) > dom_n:
+				dom_n = int(hue_bins[bin])
+				dom_bin = int(bin)
+		var wall_base: Array = (pal.get("sheet7", {}) as Dictionary).get(
+			"base", [0.5, 0.5, 0.5])
+		var wall_col := Color(float(wall_base[0]),
+			float(wall_base[1]), float(wall_base[2]))
+		pal["_sheet"] = {
+			"mono": float(achromatic) / float(sheet_n) > 0.97,
+			"sat_scale": clampf(med_sat / 0.32, 0.45, 1.15),
+			"dom_hue": (float(dom_bin) + 0.5) / 12.0
+				if dom_bin >= 0 else -1.0,
+			"dom_share": float(dom_n) / float(maxi(hue_total, 1)),
+			"panel": wall_col.get_luminance() < 0.24
+				and wall_col.s > 0.30,
+			"wall_design": _chip_wall_design(img, 7,
+				sheet.to_lower()),
+			"metal_design": _chip_wall_design(img, 8,
+				sheet.to_lower()),
+			"designs": _all_chip_designs(img, sheet.to_lower()),
+		}
+	return pal
 
 
 func _sample_palette(sheet: String) -> Dictionary:
@@ -14009,9 +14516,12 @@ func _sample_palette(sheet: String) -> Dictionary:
 	# character): scan candidates, prefer chip folders, and
 	# require the 1024-wide chip-sheet shape.
 	var path := ""
+	var img: Image = null
 	# Same chip-folder-first order as before, but through the
 	# shared filename index instead of listing every folder
-	# for every new sheet a gate transfer brings in.
+	# for every new sheet a gate transfer brings in.  The
+	# probe image is kept: loading the BMP twice per cold
+	# sheet was part of the area-change hitch (2026-12-28).
 	var cand_paths: Array = []
 	for entry_v in _graphic_paths(sheet):
 		var cand := String((entry_v as Array)[1])
@@ -14024,174 +14534,31 @@ func _sample_palette(sheet: String) -> Dictionary:
 		var probe := Image.new()
 		if probe.load(cand) == OK and probe.get_width() >= 1024:
 			path = cand
+			img = probe
 			break
 	if path == "":
 		path = _find_graphic(sheet)
-	if path != "":
-		var img := Image.new()
-		if img.load(path) == OK and img.get_width() >= 1024:
-			var sheet_px: Array = []
-			for idx in 32:
-				var cx := (idx % 16) * 32
-				var cy := (idx / 16) * 48
-				var px: Array = []
-				var counts := {}
-				var min_x := 32
-				var max_x := -1
-				for yy in range(cy, cy + 48):
-					for xx in range(cx, cx + 32):
-						if img.get_pixel(xx + 512, yy).r > 0.5:
-							min_x = mini(min_x, xx - cx)
-							max_x = maxi(max_x, xx - cx)
-							var c := img.get_pixel(xx, yy)
-							px.append(c)
-							sheet_px.append(c)
-							var k := c.to_html()
-							counts[k] = int(counts.get(k, 0)) + 1
-				if px.is_empty():
-					continue
-				var sorted_px := px.duplicate()
-				sorted_px.sort_custom(func(a: Color, b: Color) -> bool:
-					return a.get_luminance() < b.get_luminance())
-				# Base is the chip's mean colour (its overall tone
-				# side by side with the BMP); the luminance-median
-				# pixel landed on mortar, outline or highlight and
-				# shifted the hue.  Dark/light keep the base hue,
-				# scaled by the chip's own luminance spread, instead
-				# of picking extreme pixels of another colour.
-				var mean_col := Color(0, 0, 0)
-				for c_v in px:
-					mean_col += c_v
-				mean_col /= float(px.size())
-				var lum_at := func(frac: float) -> float:
-					var c: Color = sorted_px[clampi(
-						int(sorted_px.size() * frac), 0, sorted_px.size() - 1)]
-					return c.get_luminance()
-				var mean_lum := maxf(mean_col.get_luminance(), 0.02)
-				var dark_f := clampf(float(lum_at.call(0.18)) / mean_lum, 0.45, 0.85)
-				var light_f := clampf(float(lum_at.call(0.82)) / mean_lum, 1.08, 1.45)
-				var scaled := func(f: float) -> Array:
-					return [minf(mean_col.r * f, 1.0),
-						minf(mean_col.g * f, 1.0), minf(mean_col.b * f, 1.0)]
-				# Accent: the most saturated colour that actually
-				# covers part of the chip (door orbs, circle glow).
-				var accent := [0.5, 0.5, 0.5]
-				var accent_score := -1.0
-				for k in counts:
-					var c := Color.html(String(k))
-					var score := c.s * minf(float(counts[k]), 220.0)
-					if c.v > 0.18 and score > accent_score:
-						accent_score = score
-						accent = [c.r, c.g, c.b]
-				pal["sheet%d" % idx] = {"base": [mean_col.r, mean_col.g, mean_col.b],
-					"dark": scaled.call(dark_f), "light": scaled.call(light_f),
-					"accent": accent,
-					"cover": float(px.size()) / 1536.0,
-					"bw": max_x - min_x + 1}
-			# Category id -> sheet index (terrain byte chain).
-			var chip_index := {0: 0, 17: 1, 18: 2, 13: 3, 15: 4, 16: 4,
-				1: 5, 14: 6, 2: 7, 3: 8, 10: 9, 5: 10, 6: 11, 7: 12,
-				4: 13, 19: 14, 20: 15, 22: 16, 28: 16, 27: 0, 31: 0,
-				32: 17, 25: 31, 21: 0, 8: 8, 9: 7, 11: 0, 12: 0,
-				23: 0, 24: 0, 26: 4, 29: 0, 30: 11}
-			for cid in chip_index:
-				var key := "sheet%d" % int(chip_index[cid])
-				if pal.has(key):
-					pal[str(cid)] = pal[key]
-			if pal.has("17"):
-				pal["ground"] = pal["17"]
-			# Rail-fence colour from chip 9 itself.  That chip is
-			# a framed fence (white/light rails and posts on
-			# default) with plain ground showing through the
-			# openings, so the chip mean mixes fence + ground
-			# speckle and read as a green/white shelf
-			# (2026-12-23 live report).  Exclude colours close
-			# to chip 0's ground (base and speckle accent),
-			# cluster the rest, and take the cluster that covers
-			# the frame: count weighted toward lighter colours,
-			# so the pale frame wins over its dark outline while
-			# a black frame (2syoku, ground white) still wins
-			# over the excluded ground.  Accent keeps the most
-			# common dark cluster as the outline/shadow colour.
-			var gbase_arr: Array = (pal.get("sheet0", {}) as Dictionary).get("base", [0.8, 0.8, 0.6])
-			var gacc_arr: Array = (pal.get("sheet0", {}) as Dictionary).get("accent", [0.5, 0.8, 0.3])
-			var gbase := Color(float(gbase_arr[0]), float(gbase_arr[1]), float(gbase_arr[2]))
-			var gacc := Color(float(gacc_arr[0]), float(gacc_arr[1]), float(gacc_arr[2]))
-			var fclusters := {}
-			for yy in 48:
-				for xx in range(288, 320):
-					if img.get_pixel(xx + 512, yy).r <= 0.5:
-						continue
-					var c := img.get_pixel(xx, yy)
-					var dg := Vector3(c.r - gbase.r, c.g - gbase.g, c.b - gbase.b).length()
-					var da := Vector3(c.r - gacc.r, c.g - gacc.g, c.b - gacc.b).length()
-					if dg < 0.18 or da < 0.18:
-						continue
-					var q := Color(floorf(c.r * 8.0) / 8.0 + 0.0625,
-						floorf(c.g * 8.0) / 8.0 + 0.0625,
-						floorf(c.b * 8.0) / 8.0 + 0.0625)
-					var qk := q.to_html()
-					var ent: Dictionary = fclusters.get(qk, {"n": 0, "c": q})
-					ent["n"] = int(ent["n"]) + 1
-					fclusters[qk] = ent
-			var fence_col := Color(0.92, 0.92, 0.90)
-			var fence_score := -1.0
-			var outline_col := Color(0.30, 0.30, 0.30)
-			var outline_n := -1
-			for qk in fclusters:
-				var ent2: Dictionary = fclusters[qk]
-				var qc: Color = ent2["c"]
-				var score := float(ent2["n"]) * (0.35 + qc.get_luminance())
-				if score > fence_score:
-					fence_score = score
-					fence_col = qc
-				if qc.get_luminance() < 0.45 and int(ent2["n"]) > outline_n:
-					outline_n = int(ent2["n"])
-					outline_col = qc
-			pal["fence"] = {"base": [fence_col.r, fence_col.g, fence_col.b],
-				"dark": [outline_col.r, outline_col.g, outline_col.b],
-				"light": [minf(fence_col.r * 1.06, 1.0),
-					minf(fence_col.g * 1.06, 1.0), minf(fence_col.b * 1.06, 1.0)],
-				"accent": [outline_col.r, outline_col.g, outline_col.b]}
-			# Sheet design profile from the actual pixels.
-			if not sheet_px.is_empty():
-				var achromatic := 0
-				var sats: Array = []
-				var hue_bins := {}
-				var hue_total := 0
-				for c_v in sheet_px:
-					var c: Color = c_v
-					if maxf(c.r, maxf(c.g, c.b)) - minf(c.r, minf(c.g, c.b)) < 0.08:
-						achromatic += 1
-					if c.v > 0.16:
-						sats.append(c.s)
-						if c.s > 0.35:
-							var bin := int(c.h * 12.0) % 12
-							hue_bins[bin] = int(hue_bins.get(bin, 0)) + 1
-							hue_total += 1
-				sats.sort()
-				var med_sat := float(sats[sats.size() / 2]) if not sats.is_empty() else 0.0
-				var dom_bin := -1
-				var dom_n := 0
-				for bin in hue_bins:
-					if int(hue_bins[bin]) > dom_n:
-						dom_n = int(hue_bins[bin])
-						dom_bin = int(bin)
-				var wall_base: Array = (pal.get("sheet7", {}) as Dictionary).get("base", [0.5, 0.5, 0.5])
-				var wall_col := Color(float(wall_base[0]), float(wall_base[1]), float(wall_base[2]))
-				pal["_sheet"] = {
-					"mono": float(achromatic) / float(sheet_px.size()) > 0.97,
-					"sat_scale": clampf(med_sat / 0.32, 0.45, 1.15),
-					"dom_hue": (float(dom_bin) + 0.5) / 12.0 if dom_bin >= 0 else -1.0,
-					"dom_share": float(dom_n) / float(maxi(hue_total, 1)),
-					# Dark saturated wall chip = panel/circuit wall
-					# (cyber), not brick courses.
-					"panel": wall_col.get_luminance() < 0.24 and wall_col.s > 0.30,
-					# Wall face design per wall chip, from its pixels.
-					"wall_design": _chip_wall_design(img, 7, sheet.to_lower()),
-					"metal_design": _chip_wall_design(img, 8, sheet.to_lower()),
-					"designs": _all_chip_designs(img, sheet.to_lower()),
-				}
+		if path != "":
+			img = Image.new()
+			if img.load(path) != OK or img.get_width() < 1024:
+				img = null
+	if path != "" and img != null:
+		# Disk cache: a sampled palette is a pure function of
+		# the BMP bytes, so an area change to a sheet seen in
+		# any earlier session must not re-sample it.  Keyed
+		# by file MD5 + sampling version; JSON round-trips
+		# the palette shape (arrays / strings / bools).
+		var disk := _palette_disk_path(path)
+		# Darkness borrows Base's designs after sampling, so
+		# its pre-adjustment palette must not round-trip.
+		var cached := _palette_disk_load(disk) \
+			if sheet.to_lower() != "darkness" else {}
+		if not cached.is_empty():
+			_palette_cache[sheet] = cached
+			return cached
+		pal = _sample_palette_pixels(img, sheet)
+		if not pal.is_empty() and sheet.to_lower() != "darkness":
+			_palette_disk_save(disk, pal)
 	if sheet.to_lower() == "darkness" and pal.has("_sheet"):
 		# Shapes/designs are Base's; only the colours are
 		# Darkness's own sampled dark blue.
@@ -15627,10 +15994,18 @@ func _count_nodes(n: Node) -> int:
 
 func _update_fast_mode() -> void:
 	# Simplified display while moving fast (user fallback plan
-	# 2026-12-22): enter after 6 steps within 1s (the 60ms repeat
-	# pace), leave after 1.5s without a step (hysteresis, so the
-	# switch does not flicker). Terrain reading and character
-	# position are never dropped; only shadows and fog go.
+	# 2026-12-22): enter only on sustained movement (6 steps
+	# within 1s, the held-key repeat pace), leave after 2.5s
+	# without a step.  The shipped threshold had drifted to
+	# 2 steps -- and, because _perf_dt_max never resets, to
+	# a single step after any 45ms frame ever -- with an
+	# 800ms exit, so every short walk toggled render scale,
+	# shadows, glow, fog and HD-2D off and back on; on a
+	# real GPU those switches (render-target resize, shader
+	# variant changes) cost more than the pixel work they
+	# save, and turning fast display off moved faster
+	# (2026-12-28 live report).  Terrain reading and
+	# character position are never dropped either way.
 	var now := Time.get_ticks_msec()
 	if _fast_forced == 1:
 		if not _fast_mode:
@@ -15640,13 +16015,14 @@ func _update_fast_mode() -> void:
 		if _fast_mode:
 			_set_fast(false)
 		return
-	if not _fast_mode and (_step_times.size() >= 2 or (_online and _perf_dt_max > 0.045 and _step_times.size() >= 1)):
+	while not _step_times.is_empty() \
+			and now - int(_step_times[0]) > 1000:
+		_step_times.pop_front()
+	if not _fast_mode and _step_times.size() >= 6:
 		_set_fast(true)
-	elif _fast_mode and now - _last_step_msec > 800:
+	elif _fast_mode and now - _last_step_msec > 2500:
 		_step_times.clear()
 		_set_fast(false)
-
-
 func _set_fast(on: bool) -> void:
 	# Quality/speed coexistence (2026-12-23 user question): keep
 	# every model, texture and normal map, and cut only the
@@ -16665,7 +17041,9 @@ func _load_config(path: String = "") -> bool:
 	_shadow_enabled = bool(cfg.get_value("phia", "shadow", true))
 	_hd2d_enabled = bool(cfg.get_value("phia", "hd2d", true))
 	_quality = String(cfg.get_value("phia", "quality", "auto"))
-	if not (_quality in ["auto", "high", "mid", "low"]):
+	if _quality == "mid":
+		_quality = "auto"  # stage removed 2026-12-28
+	if not (_quality in ["auto", "high", "low"]):
 		_quality = "auto"
 	_log_delete_tag = bool(cfg.get_value("phia", "log_delete_tag", false))
 	_log_save_time = bool(cfg.get_value("phia", "log_save_time", true))
@@ -18264,27 +18642,34 @@ func _apply_shadow() -> void:
 	# pinhole (orthogonal, max distance ~0, caster mask 0) so the
 	# shadow pass has essentially no casters to draw and the
 	# OFF / fast-display performance benefit is kept.
-	if _sun != null and is_instance_valid(_sun):
-		var on := _shadow_enabled and not _fast_mode \
-			and _quality != "low"
-		_sun.shadow_enabled = true
-		_sun.shadow_opacity = 1.0 if on else 0.0
-		_sun.shadow_blur = (1.5 if _hd2d_effective() else 1.6) \
-			if on else 0.0
-		# Shadow pass is a full extra draw of the board
-		# (speed pass #2): two splits at high/auto, one
-		# orthogonal cascade at mid / auto tier 2+, off at low.
-		var ortho := _quality == "mid" \
-			or (_quality == "auto" and _auto_tier() >= 2)
-		_sun.directional_shadow_mode = \
-			DirectionalLight3D.SHADOW_ORTHOGONAL \
-			if (not on or ortho) \
-			else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-		_sun.directional_shadow_max_distance = \
-			(34.0 if ortho else 40.0) if on else 0.01
-		_sun.shadow_caster_mask = 0xFFFFFFFF if on else 0
-
-
+	# Change-only, like _apply_quality: re-assigning shadow
+	# mode/distance/mask and the atlas size on every toggle
+	# reallocated the shadow atlas for no change.
+	if _sun == null or not is_instance_valid(_sun):
+		return
+	var on := _shadow_enabled and not _fast_cuts() \
+		and _quality != "low"
+	var ortho := _quality == "auto" and _auto_tier() >= 2
+	var key := "%s|%s|%s" % [str(on), str(ortho),
+		str(_hd2d_effective())]
+	if key == _applied_shadow_key:
+		return
+	_applied_shadow_key = key
+	RenderingServer.directional_shadow_atlas_set_size(2048, false)
+	_sun.shadow_enabled = true
+	_sun.shadow_opacity = 1.0 if on else 0.0
+	_sun.shadow_blur = (1.5 if _hd2d_effective() else 1.6) \
+		if on else 0.0
+	# Shadow pass is a full extra draw of the board
+	# (speed pass #2): two splits at high/auto, one
+	# orthogonal cascade at mid / auto tier 2+, off at low.
+	_sun.directional_shadow_mode = \
+		DirectionalLight3D.SHADOW_ORTHOGONAL \
+		if (not on or ortho) \
+		else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	_sun.directional_shadow_max_distance = \
+		(34.0 if ortho else 40.0) if on else 0.01
+	_sun.shadow_caster_mask = 0xFFFFFFFF if on else 0
 func _cycle_fast() -> void:
 	_fast_forced = {-1: 1, 1: 0, 0: -1}.get(_fast_forced, -1)
 	_log("高速表示: " + ["自動", "常時", "切"][
@@ -18323,6 +18708,15 @@ func _reload_graphics() -> void:
 	_graphic_index.clear()
 	_candidates_cache.clear()
 	_palette_cache.clear()
+	for pv in _preview_cache.values():
+		var proot: Node = (pv as Dictionary).get("root")
+		if proot != null and is_instance_valid(proot) \
+				and proot.get_parent() == null:
+			proot.free()
+	_preview_cache.clear()
+	_preview_cache_order.clear()
+	_img_cache.clear()
+	_actor_analysis_cache.clear()
 	_part_cache.clear()
 	_voxel_cache.clear()
 	_morph_stats_cache.clear()
@@ -18572,6 +18966,12 @@ func _v012_init() -> void:
 	_apply_float_fonts()
 	if _stress_7 > 0:
 		_run_stress_7()
+	elif _bench_area:
+		_run_bench_area()
+	elif _bench_chara:
+		_run_bench_chara()
+	elif _bench_fast:
+		_run_bench_fast()
 	elif _bench_void:
 		_run_bench_void()
 	elif _bench_board != "":
@@ -20619,7 +21019,7 @@ func _log_bbcode(text: String) -> String:
 		fs = 16
 	var out := PhiTags.to_bbcode(PhiTags.tagged_text(text), fs, _log_tag_colors)
 	var url_re := RegEx.new()
-	url_re.compile("(https?://[^\\s<>\"']+)")
+	url_re.compile("(https?://[^\\s<>\"'\\[\\]]+)")
 	return url_re.sub(out, "[url=$1][color=#5599ff][u]$1[/u][/color][/url]", true)
 
 
@@ -21871,7 +22271,7 @@ func _feed_v012_server_line(raw: String, plain: String) -> void:
 		_priv_history.append(plain)
 	_maybe_bubble(plain)
 	var url_re := RegEx.new()
-	url_re.compile("https?://[^\\s<>\"']+")
+	url_re.compile("https?://[^\\s<>\"'\\[\\]]+")
 	for m in url_re.search_all(plain):
 		var url := m.get_string().trim_suffix(".,;:!?)]}")
 		if _image_refs.size() < 100 and url not in _image_refs:
@@ -23052,8 +23452,6 @@ func _morph_divisions() -> int:
 	match _quality:
 		"high":
 			return 8
-		"mid":
-			return 4
 		"low":
 			return 1
 		_:
@@ -23265,15 +23663,20 @@ func _morph_disk_save(path: String, arrays: Array) -> void:
 
 
 func _morph_prune_cache() -> void:
-	# Cap the disk cache; oldest steps go first.  Runs on the
-	# worker after a generating job, never on the main thread.
-	var da := DirAccess.open("user://morph_cache")
+	_prune_disk_cache("user://morph_cache",
+		384 * 1024 * 1024, 320 * 1024 * 1024)
+
+
+func _prune_disk_cache(dir: String, cap: int,
+		floor_bytes: int) -> void:
+	# Cap a disk cache; oldest entries go first.
+	var da := DirAccess.open(dir)
 	if da == null:
 		return
 	var files: Array = []
 	var total := 0
 	for name in da.get_files():
-		var path := "user://morph_cache/" + name
+		var path := dir + "/" + name
 		var f := FileAccess.open(path, FileAccess.READ)
 		if f == null:
 			continue
@@ -23281,11 +23684,11 @@ func _morph_prune_cache() -> void:
 		f.close()
 		total += size
 		files.append([FileAccess.get_modified_time(path), path, size])
-	if total <= 384 * 1024 * 1024:
+	if total <= cap:
 		return
 	files.sort()
 	for entry_v in files:
-		if total <= 320 * 1024 * 1024:
+		if total <= floor_bytes:
 			break
 		var entry: Array = entry_v
 		if DirAccess.remove_absolute(String(entry[1])) == OK:
@@ -23872,6 +24275,19 @@ func _morph_movie_frame(fi: int) -> void:
 
 
 func _build_chara_preview(graphic: String) -> Dictionary:
+	# LRU holder cache: building eight voxel solids per
+	# switch was the viewer hitch; switching back to a
+	# graphic already built must be instant.  The viewer
+	# detaches instead of freeing, eviction frees here.
+	if _preview_cache.has(graphic):
+		var cached: Dictionary = _preview_cache[graphic]
+		if is_instance_valid(cached.get("root")):
+			_preview_cache_order.erase(graphic)
+			_preview_cache_order.append(graphic)
+			return cached
+		# Holder was freed with the viewer window; rebuild.
+		_preview_cache.erase(graphic)
+		_preview_cache_order.erase(graphic)
 	var holder := Node3D.new()
 	var pairs: Array = []
 	var dirs := [["B", 180.0], ["R", 90.0], ["F", 0.0], ["L", -90.0]]
@@ -23948,7 +24364,18 @@ func _build_chara_preview(graphic: String) -> Dictionary:
 	holder.add_child(ground)
 	_box(holder, Vector3(0, 1.48, -0.9), Vector3(7.4, 0.12, 1.7),
 		Color(0.36, 0.38, 0.36))
-	return {"root": holder, "frames": pairs}
+	var built := {"root": holder, "frames": pairs}
+	_preview_cache[graphic] = built
+	_preview_cache_order.append(graphic)
+	while _preview_cache_order.size() > 24:
+		var evict := String(_preview_cache_order.pop_front())
+		var old: Dictionary = _preview_cache.get(evict, {})
+		_preview_cache.erase(evict)
+		var old_root: Node = old.get("root")
+		if old_root != null and is_instance_valid(old_root) \
+				and old_root.get_parent() == null:
+			old_root.free()
+	return built
 
 
 func _build_chip_preview(sheet: String) -> Dictionary:
@@ -24182,6 +24609,104 @@ func _show_image_list() -> void:
 
 # ------------------------------------------------------------ v0.1.2 self test
 
+func _run_bench_area() -> void:
+	# Area / gate change cost (2026-12-28 live report: heavy
+	# when the map area changes, gate transfer included; chip
+	# processing suspected).  Same 21x15 board, sheet swapped
+	# per step: cold palette + full cell rebuild, then warm
+	# repeats, then a gate size sequence 7x7 -> 11x11 -> 21x15.
+	await get_tree().process_frame
+	_online = true
+	_self_name = "Bench"
+	_quality = "auto"
+	_clear_world()
+	_origin = Vector2i.ZERO
+	var sheets := ["default", "Castle", "Mansion", "Field",
+		"default", "Castle", "cyber", "Snow_field"]
+	for sheet in sheets:
+		_mapset = sheet
+		_mapset_defines.clear()
+		_board_sig = ""
+		var pal0 := Time.get_ticks_usec()
+		var pal := _sample_palette(sheet.to_lower())
+		var pal_ms := float(Time.get_ticks_usec() - pal0) / 1000.0
+		var ev := _bench_fast_event(0)
+		var prof_before := _prof.duplicate()
+		var t0 := Time.get_ticks_usec()
+		_apply_map(ev)
+		var ms := float(Time.get_ticks_usec() - t0) / 1000.0
+		var prof_str := ""
+		for key in ["setup", "cells", "build", "merge", "sig",
+				"roofs", "objects", "edges", "built_cells"]:
+			prof_str += " %s=%.0f" % [key,
+				float(_prof.get(key, 0.0))
+				- float(prof_before.get(key, 0.0))]
+		print("PHIA bench-area sheet=%s palette=%.1fms apply=%.1fms pal_entries=%d nodes=%d%s" % [
+			sheet, pal_ms, ms, pal.size(), _count_nodes(self),
+			prof_str])
+		await get_tree().process_frame
+	# Gate sequence on a warm sheet: size upgrades after transfer.
+	_mapset = "default"
+	for dims in [Vector2i(7, 7), Vector2i(11, 11), Vector2i(21, 15),
+			Vector2i(7, 7), Vector2i(21, 15)]:
+		var cells: Array = []
+		for y in dims.y:
+			for x in dims.x:
+				var chip := 0x20
+				var r := absi((x * 73856093) ^ (y * 19349663) ^ 31337) % 100
+				if r < 10:
+					chip = 0x23
+				elif r < 22:
+					chip = 0x54
+				elif r < 55:
+					chip = 0x3A
+				cells.append({"chip": chip, "attr": 0})
+		var ev2 := {"type": "map", "w": dims.x, "h": dims.y,
+			"cells": cells,
+			"chars": [{"x": dims.x / 2, "y": dims.y / 2,
+				"name": "Bench", "gra": "LANU_Oyaji", "dir": "F",
+				"layer": 12, "default": 1, "gigant": "",
+				"status": 0, "cn": 0}],
+			"pos": {"x": 100 + dims.x / 2, "y": 100 + dims.y / 2},
+			"selfCell": {"x": dims.x / 2, "y": dims.y / 2}}
+		_board_sig = ""
+		var t1 := Time.get_ticks_usec()
+		_apply_map(ev2)
+		print("PHIA bench-area gate %dx%d apply=%.1fms nodes=%d" % [
+			dims.x, dims.y,
+			float(Time.get_ticks_usec() - t1) / 1000.0,
+			_count_nodes(self)])
+		await get_tree().process_frame
+	get_tree().quit()
+
+
+func _run_bench_chara() -> void:
+	# Character-graphic viewer switching cost (2026-12-28 live
+	# report): build the preview for a spread of graphics,
+	# cold then warm (same graphic again), plus the filter
+	# list rebuild the viewer does per keystroke.
+	await get_tree().process_frame
+	var names := ["LANU_Oyaji", "elb_cat", "konbu_cockatiel",
+		"LANU_WolfK", "LANU_Vknight", "t_goddess", "obje",
+		"LANU_Oyaji", "elb_cat"]
+	for gname in names:
+		var t0 := Time.get_ticks_usec()
+		var built := _build_chara_preview(gname)
+		var ms := float(Time.get_ticks_usec() - t0) / 1000.0
+		var root: Node = built.get("root")
+		print("PHIA bench-chara graphic=%s build=%.1fms nodes=%d" % [
+			gname, ms, _count_nodes(root) if root != null else 0])
+		if root != null and root.get_parent() != null:
+			root.get_parent().remove_child(root)
+		await get_tree().process_frame
+	var scan0 := Time.get_ticks_usec()
+	var scanned := _scan_chara_graphics()
+	print("PHIA bench-chara scan=%.1fms names=%d" % [
+		float(Time.get_ticks_usec() - scan0) / 1000.0,
+		scanned.size()])
+	get_tree().quit()
+
+
 func _run_bench_void() -> void:
 	# Out-of-view style cost: 21x15 board, visible room in the
 	# middle, the rest '?' (indoor/dungeon shape).  Frame time
@@ -24231,6 +24756,102 @@ func _run_bench_void() -> void:
 			RenderingServer.get_rendering_info(
 				RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME),
 			_count_nodes(self)])
+	get_tree().quit()
+
+
+func _bench_fast_event(step: int) -> Dictionary:
+	var w := 21
+	var h := 15
+	var cells: Array = []
+	for y in h:
+		for x in w:
+			var ax := x + step
+			var chip := 0x20
+			var r := absi((ax * 73856093) ^ (y * 19349663) ^ 31337) % 100
+			if y == h / 2:
+				chip = 0x20
+			elif r < 10:
+				chip = 0x23
+			elif r < 18:
+				chip = 0x54
+			elif r < 22:
+				chip = 0x5F
+			elif r < 55:
+				chip = 0x3A
+			cells.append({"chip": chip, "attr": 0})
+	return {"type": "map", "w": w, "h": h, "cells": cells,
+		"chars": [{"x": w / 2, "y": h / 2, "name": "Bench",
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": step + w / 2, "y": h / 2},
+		"selfCell": {"x": w / 2, "y": h / 2}}
+
+
+func _run_bench_fast() -> void:
+	# Fast-display / quality-preset cost on one board
+	# (2026-12-28 live report: turning fast display OFF
+	# moves faster, and quality high vs low barely
+	# differs): steady frame, walking apply, and the
+	# toggle itself, per quality x fast combination.
+	await get_tree().process_frame
+	_online = true
+	_self_name = "Bench"
+	_mapset = "default"
+	_clear_world()
+	_origin = Vector2i.ZERO
+	_apply_map(_bench_fast_event(0))
+	var step := 0
+	for combo in [["high", 0], ["high", 1], ["low", 0],
+			["low", 1], ["auto", 0], ["auto", 1]]:
+		_quality = String(combo[0])
+		_fast_forced = int(combo[1])
+		_set_fast(_fast_forced == 1)
+		for i in 3:
+			_last_activity_msec = Time.get_ticks_msec()
+			await RenderingServer.frame_post_draw
+		var ft0 := Time.get_ticks_usec()
+		var frames := 10
+		for i in frames:
+			_last_activity_msec = Time.get_ticks_msec()
+			await RenderingServer.frame_post_draw
+		var frame_ms := float(Time.get_ticks_usec() - ft0) \
+			/ 1000.0 / frames
+		var at0 := Time.get_ticks_usec()
+		for i in 10:
+			step += 1
+			_apply_map(_bench_fast_event(step))
+			_last_activity_msec = Time.get_ticks_msec()
+			await RenderingServer.frame_post_draw
+		var walk_ms := float(Time.get_ticks_usec() - at0) \
+			/ 1000.0 / 10.0
+		print("PHIA bench-fast quality=%s fast=%s frame=%.1fms walk_step=%.1fms scale=%.2f draw_calls=%d prims=%d" % [
+			_quality, str(_fast_mode), frame_ms, walk_ms,
+			get_viewport().scaling_3d_scale,
+			RenderingServer.get_rendering_info(
+				RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
+			RenderingServer.get_rendering_info(
+				RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)])
+	# Toggle cost itself: CPU in _set_fast plus the first
+	# frame after it (render-target resize / shader variant
+	# changes land there), quality auto = the live default.
+	_quality = "auto"
+	_fast_forced = 0
+	_set_fast(false)
+	for i in 3:
+		await RenderingServer.frame_post_draw
+	for rep in 3:
+		for on in [true, false]:
+			var t0 := Time.get_ticks_usec()
+			_set_fast(on)
+			var cpu_ms := float(Time.get_ticks_usec() - t0) / 1000.0
+			var f0 := Time.get_ticks_usec()
+			_last_activity_msec = Time.get_ticks_msec()
+			await RenderingServer.frame_post_draw
+			var first_ms := float(Time.get_ticks_usec() - f0) / 1000.0
+			print("PHIA bench-fast toggle rep=%d to=%s cpu=%.2fms first_frame=%.1fms" % [
+				rep, str(on), cpu_ms, first_ms])
+			for i in 2:
+				await RenderingServer.frame_post_draw
 	get_tree().quit()
 
 
@@ -24499,7 +25120,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.2")
+	check.call("version", VERSION == "0.2.3")
 	check.call("sample town built in cli mode", _map_w == 21 and _map_h == 15)
 	check.call("cloud shader fade uniform",
 		_cloud_mat(Color(0.3, 0.6, 1.0)).shader.code.contains(
@@ -25154,13 +25775,13 @@ func _run_test_v012() -> void:
 		and _hd2d_overlay != null and _hd2d_overlay.visible
 		and _hd2d_holder != null and _hd2d_holder.visible
 		and absf(get_viewport().scaling_3d_scale - 1.0) < 0.01)
-	_quality = "mid"
+	_quality = "auto"
+	_auto_scale = 0.85
 	_apply_quality()
-	check.call("hd2d mid no blur overlay", _hd2d_effective()
+	check.call("hd2d auto tier1 no blur overlay", _hd2d_effective()
 		and not _hd2d_overlay.visible
-		and absf(get_viewport().scaling_3d_scale - 0.75) < 0.01
-		and _sun.directional_shadow_mode
-			== DirectionalLight3D.SHADOW_ORTHOGONAL)
+		and absf(get_viewport().scaling_3d_scale - 0.85) < 0.01)
+	_auto_scale = 1.0
 	_quality = "low"
 	_apply_quality()
 	check.call("hd2d low off + scale + shadow off",
@@ -25170,10 +25791,37 @@ func _run_test_v012() -> void:
 		and Engine.physics_ticks_per_second == 60)
 	_quality = "high"
 	_set_fast(true)
-	check.call("hd2d fast display suppresses",
-		not _hd2d_effective() and not _hd2d_overlay.visible
-		and absf(get_viewport().scaling_3d_scale - 0.5) < 0.01)
+	check.call("hd2d stays on in fast display",
+		_hd2d_effective() and _hd2d_overlay.visible
+		and absf(get_viewport().scaling_3d_scale - 1.0) < 0.01)
 	_set_fast(false)
+	# Fast-display hysteresis (2026-12-28 live report: off
+	# moved faster): a short walk must not toggle it, a
+	# sustained held walk must, and it must stay on through
+	# a brief pause instead of toggling every burst.
+	var saved_forced := _fast_forced
+	var saved_steps := _step_times.duplicate()
+	var saved_last_step := _last_step_msec
+	_fast_forced = -1
+	var now_ms := Time.get_ticks_msec()
+	_step_times = [now_ms - 100, now_ms]
+	_last_step_msec = now_ms
+	_update_fast_mode()
+	check.call("fast display short walk stays off",
+		not _fast_mode)
+	_step_times = [now_ms - 500, now_ms - 400, now_ms - 300,
+		now_ms - 200, now_ms - 100, now_ms]
+	_update_fast_mode()
+	check.call("fast display sustained walk enters", _fast_mode)
+	_last_step_msec = now_ms - 1000
+	_update_fast_mode()
+	check.call("fast display brief pause stays on", _fast_mode)
+	_last_step_msec = now_ms - 3000
+	_update_fast_mode()
+	check.call("fast display long pause exits", not _fast_mode)
+	_fast_forced = saved_forced
+	_step_times = saved_steps
+	_last_step_msec = saved_last_step
 	_hd2d_enabled = false
 	_apply_quality()
 	check.call("hd2d menu off", not _hd2d_effective()
@@ -25190,8 +25838,6 @@ func _run_test_v012() -> void:
 	# assignment and low-quality restore to the toggle.
 	_quality = "high"
 	check.call("morph divisions high", _morph_divisions() == 8)
-	_quality = "mid"
-	check.call("morph divisions mid", _morph_divisions() == 4)
 	_quality = "low"
 	check.call("morph divisions low toggle", _morph_divisions() == 1)
 	_quality = "auto"
@@ -26978,7 +27624,13 @@ func _auto_tier() -> int:
 
 
 func _hd2d_effective() -> bool:
-	return _hd2d_enabled and not _fast_mode and _quality != "low" \
+	# Fast display no longer switches HD-2D off: the whole
+	# look (blur band, vignette, warm grade, rim, shafts,
+	# glow) popping off on every sustained walk and back on
+	# 2.5s after stopping read as flicker (2026-12-28 live
+	# report).  HD-2D measured +11% frame cost on the VM;
+	# fast display still cuts render scale, shadows and fog.
+	return _hd2d_enabled and _quality != "low" \
 		and not (_quality == "auto" and _auto_tier() >= 3)
 
 
@@ -26991,20 +27643,33 @@ func _toggle_hd2d() -> void:
 
 
 func _cycle_quality() -> void:
-	_quality = {"auto": "high", "high": "mid", "mid": "low",
+	_quality = {"auto": "high", "high": "low",
 		"low": "auto"}.get(_quality, "auto")
-	_auto_scale = 0.85
-	_log("画質: " + {"auto": "自動", "high": "高", "mid": "中",
-		"low": "低"}[_quality])
+	_auto_scale = 1.0
+	_frame_ema = 0.0
+	_log("画質: " + {"auto": "自動（60fps上限・自動調整）",
+		"high": "高（120fps上限）",
+		"low": "低（30fps上限）"}[_quality])
 	_apply_quality()
 	_save_config()
 	_refresh_menu_checks()
 
 
+func _fast_cuts() -> bool:
+	# Abolished 2026-12-28: fast display and quality
+	# overlapped, so the dynamic cuts moved into the
+	# auto quality tier (frame-time EMA) and sustained
+	# walking no longer toggles scale/shadow/fog/HD-2D
+	# by itself -- that toggling was the flicker and
+	# lag.  _fast_mode remains only as an internal
+	# sustained-walk signal (automap/roof deferral).
+	return false
+
+
 func _quality_scale() -> float:
-	var base: float = {"high": 1.0, "mid": 0.75, "low": 0.5}.get(
+	var base: float = {"high": 1.0, "low": 0.5}.get(
 		_quality, _auto_scale)
-	return minf(base, 0.5) if _fast_mode else base
+	return minf(base, 0.5) if _fast_cuts() else base
 
 
 func _apply_quality() -> void:
@@ -27012,36 +27677,78 @@ func _apply_quality() -> void:
 	# pass): render scale, glow/fog, shadow tier (in
 	# _apply_shadow), HD-2D strength, physics rate.  Fast
 	# display still cuts scale/glow/fog/shadow/HD-2D while
-	# moving, on top of the preset.
-	Engine.physics_ticks_per_second = 60 if _quality == "low" else 120
-	RenderingServer.directional_shadow_atlas_set_size(2048, false)
-	get_viewport().scaling_3d_scale = _quality_scale()
+	# moving, on top of the preset.  Assignments are
+	# change-only: this runs on every fast-display toggle
+	# and auto-tier step, and re-assigning the same scale,
+	# glow/fog flags and every shared material's textures
+	# (the surface tier does not even depend on fast
+	# display) invalidated render targets and materials
+	# for no change (2026-12-28 fast-display report).
+	var phys := 60 if _quality == "low" else 120
+	if Engine.physics_ticks_per_second != phys:
+		Engine.physics_ticks_per_second = phys
+	var scale := _quality_scale()
+	if absf(get_viewport().scaling_3d_scale - scale) > 0.001:
+		get_viewport().scaling_3d_scale = scale
 	var tier := _auto_tier()
 	var hd2d_on := _hd2d_effective()
 	if hd2d_on and _hd2d_holder == null:
 		_build_hd2d()
-	_apply_hd2d(1.0 if hd2d_on else 0.0,
-		_quality != "mid" and tier < 1,
-		0.25 if tier >= 2 else (0.5 if _quality == "mid"
-			or tier >= 1 else 1.0))
-	if _env_node != null and is_instance_valid(_env_node):
-		var env := _env_node.environment
-		env.glow_enabled = not _fast_mode and _quality != "low" \
-			and _quality != "mid" and tier < 1
-		env.fog_enabled = not _fast_mode and _quality != "low" \
-			and tier < 3
+	var overlay_on := tier < 1
+	var particle_ratio := 0.25 if tier >= 2 else (0.5 \
+		if tier >= 1 else 1.0)
+	# Glow is part of the HD-2D look: keep it with HD-2D
+	# during fast display, or the bloom popping is the
+	# same flicker as the overlay popping.
+	var glow_on := _quality != "low" and tier < 1
+	var fog_on := not _fast_cuts() and _quality != "low" \
+		and tier < 3
+	var key := "%s|%s|%s|%s|%s|%s" % [str(hd2d_on),
+		str(overlay_on), str(particle_ratio), str(glow_on),
+		str(fog_on), _quality]
+	if key != _applied_quality_key:
+		_applied_quality_key = key
+		_apply_hd2d(1.0 if hd2d_on else 0.0, overlay_on,
+			particle_ratio)
+		if _env_node != null and is_instance_valid(_env_node):
+			var env := _env_node.environment
+			if env.glow_enabled != glow_on:
+				env.glow_enabled = glow_on
+			if env.fog_enabled != fog_on:
+				env.fog_enabled = fog_on
 	_apply_shadow()
-	_apply_surface_tier_all()
-
-
+	var stier := _surface_tier()
+	if stier != _applied_surface_tier:
+		_applied_surface_tier = stier
+		_apply_surface_tier_all()
 func _update_auto_quality(delta: float) -> void:
 	# Auto preset: step the 3D render scale from the frame
 	# time EMA (target ~60fps, hysteresis by 1s dwell and
 	# separate up/down thresholds so it does not hunt).
+	# Never judge from capped or cut frames: the idle 30fps
+	# cap makes delta 33ms standing still, which stepped
+	# the tier down to minimum while idle, and fast-display
+	# frames are artificially cheap, which stepped it up
+	# only to fall again on exit -- each step re-applied
+	# quality and toggled effects (2026-12-28 report).
 	if _quality != "auto" or delta <= 0.0:
 		return
-	_frame_ema = delta if _frame_ema <= 0.0 \
-		else lerpf(_frame_ema, delta, 0.05)
+	if _idle_capped:
+		_frame_ema = 0.0
+		_quality_adjust_msec = Time.get_ticks_msec()
+		return
+	# Clamp the sample: one board-rebuild hitch frame
+	# (area switch, gate) is CPU work render scale cannot
+	# fix, and unclamped it dragged the tier down to
+	# coarse for seconds after every switch.  The up
+	# threshold must be reachable at a 60Hz vsync
+	# (delta floor 16.7ms): the old 11ms meant auto could
+	# only ever step down on a 60Hz display, and starting
+	# at 0.85/tier1 (no blur, no glow) it read as low
+	# quality permanently (2026-12-28 live report).
+	var sample := minf(delta, 0.025)
+	_frame_ema = sample if _frame_ema <= 0.0 \
+		else lerpf(_frame_ema, sample, 0.05)
 	var now := Time.get_ticks_msec()
 	if now - _quality_adjust_msec < 1000:
 		return
@@ -27049,9 +27756,10 @@ func _update_auto_quality(delta: float) -> void:
 	var idx := steps.find(_auto_scale)
 	if idx < 0:
 		idx = 0
-	if _frame_ema > 0.019 and idx < steps.size() - 1:
+	if _frame_ema > 0.021 and idx < steps.size() - 1:
 		idx += 1
-	elif _frame_ema < 0.011 and idx > 0:
+	elif _frame_ema < 0.0172 and idx > 0 \
+			and now - _quality_adjust_msec >= 3000:
 		idx -= 1
 	else:
 		return

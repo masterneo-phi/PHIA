@@ -22,6 +22,8 @@ var _info: Label = null
 var _assets: GameAssets = null
 var _names: Array[String] = []
 var _shown: Array[String] = []
+var _filter_timer: Timer = null
+var _pending_filter := ""
 
 
 class SheetView:
@@ -101,7 +103,7 @@ func setup(assets: GameAssets, names: Array) -> void:
 	_names.clear()
 	for name in names:
 		_names.append(str(name))
-	_apply_filter("")
+	_apply_filter_now("")
 
 
 func show_viewer() -> void:
@@ -115,6 +117,21 @@ func show_viewer() -> void:
 
 
 func _apply_filter(text: String) -> void:
+	# Debounce: rebuilding the 1300-row list and building
+	# the first match's 3D preview on every keystroke made
+	# typing in the filter feel stuck (2026-12-28 report).
+	_pending_filter = text
+	if _filter_timer == null:
+		_filter_timer = Timer.new()
+		_filter_timer.wait_time = 0.15
+		_filter_timer.one_shot = true
+		_filter_timer.timeout.connect(func() -> void:
+			_apply_filter_now(_pending_filter))
+		add_child(_filter_timer)
+	_filter_timer.start()
+
+
+func _apply_filter_now(text: String) -> void:
 	_shown.clear()
 	var needle := text.strip_edges().to_lower()
 	for name in _names:
@@ -136,7 +153,10 @@ func _show_chara(chara_name: String) -> void:
 	if _info != null:
 		_info.text = "%s　上段: 小　下段: 大　B / R / F / L" % chara_name
 	if _preview_root != null and is_instance_valid(_preview_root):
-		_preview_root.queue_free()
+		# Detach, do not free: the builder caches preview
+		# holders per graphic, so switching back is instant.
+		if _preview_root.get_parent() != null:
+			_preview_root.get_parent().remove_child(_preview_root)
 		_preview_root = null
 	_frame_pairs = []
 	if builder.is_valid() and _viewport != null:

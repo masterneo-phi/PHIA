@@ -66,7 +66,35 @@ static func to_bbcode(text: String, base_size: int, colors: Dictionary = {}) -> 
 				continue
 			out += _bbcode_for_tag(lower, base_size, stack, colors)
 			continue
+		# Literal BBCode written on boards ([u]http://...
+		# [/color][/u]) is intended formatting, not text:
+		# pass known tags through with stack tracking so
+		# they render and always close at entry end
+		# (2026-12-28 live report: tags shown verbatim and
+		# the URL linkifier swallowed [/color][/u] into
+		# the link, leaking colour/underline onward).
+		if text[i] == "[":
+			var bb_re := RegEx.new()
+			bb_re.compile("^\\[/?(u|b|i|s|color(=[^\\]]*)?)\\]")
+			var m := bb_re.search(text.substr(i))
+			if m != null:
+				var tag := m.get_string(0).to_lower()
+				i += m.get_string(0).length()
+				if tag.begins_with("[/"):
+					var closer := tag
+					var at := stack.rfind(closer)
+					if at >= 0:
+						stack.remove_at(at)
+						out += closer
+				else:
+					var name := tag.substr(1).split("=")[0].trim_suffix("]")
+					stack.append("[/" + name + "]")
+					out += tag
+				continue
 		var next := text.find("/*", i)
+		var next_bb := text.find("[", i + 1)
+		if next_bb >= 0 and (next < 0 or next_bb < next):
+			next = next_bb
 		if next < 0:
 			next = n
 		out += _escape_bb(text.substr(i, next - i))
