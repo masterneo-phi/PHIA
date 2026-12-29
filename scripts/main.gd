@@ -225,7 +225,7 @@ var _walk_actors: Array = []      # {frames: [Node3D, Node3D], phase: float}
 # v3: stronger corner rounding (2026-12-28 live report:
 # graphics read square, the rounding had become invisible);
 # cached steps from v2 are the old square solids.
-const MORPH_CACHE_VERSION := 4
+const MORPH_CACHE_VERSION := 6  # bumped 2026-12-30: pink-only collar arc
 var _morph_queue: Array = []
 var _morph_queued: Dictionary = {}
 var _morph_results: Array = []
@@ -523,6 +523,7 @@ var _fx_image: TextureRect
 var _fx_until := 0.0
 var _fx_text_until := 0.0
 var _fx_img_until := 0.0
+var _fx_img_tex_size := Vector2.ZERO
 var _fx_dark_state: Dictionary = {}
 var _fx_wipe_state: Dictionary = {}
 var _fx_glow_started := 0.0
@@ -599,6 +600,7 @@ var _show_paths := false
 var _show_chip := false
 var _chip_batch_dir := ""
 var _audit_graphics_path := ""
+var _audit_collar_path := ""
 var _show_chara := false
 var _chara_sample_path := ""
 var _front_sample := false
@@ -1000,6 +1002,8 @@ func _ready() -> void:
 			_show_chip = true
 		elif arg.begins_with("--audit-graphics="):
 			_audit_graphics_path = arg.trim_prefix("--audit-graphics=")
+		elif arg.begins_with("--audit-collar="):
+			_audit_collar_path = arg.trim_prefix("--audit-collar=")
 		elif arg.begins_with("--chip-batch="):
 			_chip_batch_dir = arg.trim_prefix("--chip-batch=")
 			_show_chip = true
@@ -1181,7 +1185,10 @@ func _ready() -> void:
 		_on_connect_pressed()
 		if _test_tabs:
 			_run_test_tabs()
-	if _audit_graphics_path != "":
+	if _audit_collar_path != "":
+		_run_audit_collar(_audit_collar_path)
+		get_tree().quit()
+	elif _audit_graphics_path != "":
 		_run_audit_graphics(_audit_graphics_path)
 		get_tree().quit()
 	elif _hd2d_sample_dir != "" or _hd2d_movie_dir != "":
@@ -1367,6 +1374,7 @@ func _ondemand_render_ok() -> bool:
 		or _stress_7 > 0 or _shot_path != "" or _explicit_map \
 		or _test_features or _chara_sample_path != "" \
 		or _chip_batch_dir != "" or _audit_graphics_path != "" \
+		or _audit_collar_path != "" \
 		or _morph_sample_path != "" or _morph_movie_dir != "" \
 		or _hd2d_sample_dir != "" or _hd2d_movie_dir != "" \
 		or _occl_shot_path != "")
@@ -2681,6 +2689,15 @@ var _log_appended_since_rebuild := 0
 
 
 func _append_log_entry_segments(entry: Dictionary) -> void:
+	# FX img L (spec: L = log screen, M = map centre;
+	# 2026-12-30 user decision to follow the spec): the
+	# picture itself is the log entry, like NeoPHI's
+	# _append_log_image.  It is not gated by the inline
+	# log-image setting, matching NeoPHI.
+	var fx_key := String(entry.get("fx_img", ""))
+	if fx_key != "" and _log_img_textures.has(fx_key):
+		_append_log_image_inline(fx_key)
+		return
 	# NeoPHI inline log images: /*img=URL*/ tags render as
 	# images inside the log line once fetched (same-host only,
 	# PHIA rule); until then / when disabled / on failure the
@@ -2754,6 +2771,8 @@ func _append_log_image_inline(url: String, want_w: int = 0,
 func _ensure_log_image(url: String) -> void:
 	# Fetch an inline log image: same host as the game server
 	# only, 2MB cap, 15s timeout, no redirects, max 4 at once.
+	if url.begins_with("fximg:"):
+		return  # FX img L texture, already in _log_img_textures
 	if not _log_image_enabled:
 		return
 	if _log_img_textures.has(url) or _log_img_failed.has(url) \
@@ -11354,7 +11373,7 @@ func _load_graphic_image(path: String) -> Image:
 	return img
 
 
-const _VOXEL_CACHE_VER := 3
+const _VOXEL_CACHE_VER := 7  # bumped 2026-12-30: pink-only collar arc (was erasing fur/flame/orange)
 
 
 func _voxel_mesh_cached(img: Image, path: String, key: String,
@@ -12861,6 +12880,19 @@ func _voxel_mesh(img: Image, debu: bool, frame: int, centers: Vector2, enhanced:
 	return mesh
 
 
+func _is_pink_accent(c: Color) -> bool:
+	# Pink collar/ear colour (elb_cat 255,127,127 / 255,191,191):
+	# strong red with green and blue both present and close.
+	# Brown fur, orange patches/fins and flame manes are
+	# red-dominant too but have almost no blue, and the
+	# collar-arc recolour below must not erase them
+	# (2026-12-30 all-graphics audit: LANU_Beast fur,
+	# LANU_BeastMm flame, fish and mike orange all fired
+	# the old red-dominant test).
+	return c.r > 0.8 and c.g > 0.35 and c.b > 0.35 \
+		and absf(c.g - c.b) < 0.12 and c.r > c.g + 0.2
+
+
 func _voxel_arrays(img: Image, debu: bool, frame: int, centers: Vector2, enhanced: bool = false, row: int = -1, view_mode: int = 0) -> Array:
 	# Pure computation (no scene / shared state), so the
 	# morph worker thread can build intermediate solids and
@@ -12915,28 +12947,37 @@ func _voxel_arrays(img: Image, debu: bool, frame: int, centers: Vector2, enhance
 			for y in range(eye_bot + 1, h):
 				for x in range(eye_lo, eye_hi + 1):
 					var c1: Variant = grid_f[y * w + x]
-					if c1 != null and (c1 as Color).r > 0.25 \
-							and (c1 as Color).r > (c1 as Color).g + 0.15:
+					if c1 != null and _is_pink_accent(c1 as Color):
 						accent_below += 1
 			if accent_below >= 4:
-				# Recolour the whole horizontal accent run
-				# (the arc), not just the eye span: the span
-				# cut left red dots at both ends of the band
-				# (2026-12-28 live report).  Short runs are
-				# ear pink and stay.
+				# Recolour the horizontal accent runs (the
+				# arc), not just the eye span: the span cut
+				# left red dots at both ends of the band
+				# (2026-12-28 live report).  The elb_cat arc
+				# is two 3px runs with a gap, so a >=6 run
+				# test never fired and the pink band stayed
+				# on the forehead (2026-12-30 live report:
+				# collar garble not fixed).  A row carrying
+				# >=6 accent px in runs of >=3 is the arc;
+				# 1px ear pink runs stay.
 				for y in range(0, eye_top - 1):
+					var row_acc := 0
+					for ax in w:
+						var ca: Variant = grid_f[y * w + ax]
+						if ca != null and _is_pink_accent(ca as Color):
+							row_acc += 1
+					if row_acc < 6:
+						continue
 					var run_lo := -1
 					for x in range(0, w + 1):
 						var is_acc := false
 						if x < w:
 							var c2: Variant = grid_f[y * w + x]
-							is_acc = c2 != null \
-								and (c2 as Color).r > 0.25 \
-								and (c2 as Color).r > (c2 as Color).g + 0.15
+							is_acc = c2 != null and _is_pink_accent(c2 as Color)
 						if is_acc and run_lo < 0:
 							run_lo = x
 						elif not is_acc and run_lo >= 0:
-							if x - run_lo >= 6:
+							if x - run_lo >= 3:
 								for rx in range(run_lo, x):
 									grid_f[y * w + rx] = Color(0.08, 0.08, 0.08)
 							run_lo = -1
@@ -13531,6 +13572,24 @@ func _voxel_arrays(img: Image, debu: bool, frame: int, centers: Vector2, enhance
 			# never from the black outline at the edge.
 			col_side_f.append(_interior_sample(flat_f, w, x, y))
 			col_side_b.append(_interior_sample(flat_b, w, w - 1 - x, y))
+	# Back accent bands (elb_cat back collar) sit under the
+	# head bulge: from the 45-degree back view only fragments
+	# peek out as red dots (2026-12-30 live report).  Dilate
+	# saturated back accents two rows down over dark fur so
+	# the band reads as a band below the bulge.
+	var col_b_src := col_b.duplicate()
+	for y in h:
+		for x in w:
+			var bc: Color = col_b_src[y * w + x]
+			if bc.r <= 0.5 or bc.r <= bc.g + 0.2:
+				continue
+			for dy in [0, 1, 2]:
+				for dx in [-1, 0, 1]:
+					var bx: int = x + int(dx)
+					if y + dy < h and bx >= 0 and bx < w:
+						var below: Color = col_b_src[(y + dy) * w + bx]
+						if below.get_luminance() < 0.55:
+							col_b[(y + dy) * w + bx] = bc
 	var col_side_r: Array = []
 	var col_side_l: Array = []
 	if side_mode:
@@ -19571,7 +19630,7 @@ func _fx_request_image(where: String, img_name: String,
 	if FileAccess.file_exists(path):
 		var bytes := FileAccess.get_file_as_bytes(path)
 		if _fnv1a_hex(bytes) == hash_str:
-			_fx_show_image(where, bytes, dur)
+			_fx_show_image(where, bytes, dur, img_name)
 			return
 	_fx_img_wait[img_name] = {"where": where, "dur": dur}
 	if _net != null:
@@ -19604,7 +19663,8 @@ func _fx_finish_image(img_name: String) -> void:
 	if _fx_img_wait.has(img_name):
 		var wait: Dictionary = _fx_img_wait[img_name]
 		_fx_img_wait.erase(img_name)
-		_fx_show_image(String(wait["where"]), bytes, int(wait["dur"]))
+		_fx_show_image(String(wait["where"]), bytes,
+			int(wait["dur"]), img_name)
 
 
 func _board_screen_rect() -> Rect2:
@@ -19646,6 +19706,8 @@ func _update_fx_overlays() -> void:
 	if _fx_img_until > 0.0 and _time > _fx_img_until:
 		_fx_image.visible = false
 		_fx_img_until = 0.0
+	elif _fx_image.visible:
+		_fx_place_image()
 	# Dark (NeoPHI: steady fades in over 0.25s, mode 1 blinks).
 	if not _fx_dark_state.is_empty():
 		var duntil := float(_fx_dark_state.get("until", 0.0))
@@ -19725,7 +19787,59 @@ func _update_fx_overlays() -> void:
 			_fx_rect.move_to_front()
 
 
-func _fx_show_image(where: String, bytes: PackedByteArray, dur: int) -> void:
+func _fx_image_fit_rect(tsize: Vector2) -> Rect2:
+	# Main-map picture area (img M only; img L goes to the
+	# log screen per spec): the board rect minus the Log/Chat
+	# float windows.  Fitting to the whole board bbox put the
+	# picture under/over the Log Window (2026-12-29/30 live
+	# reports), so shrink to the free part of the board
+	# and centre there, like NeoPHI's drawn_map_rect fit.
+	var free := _board_screen_rect()
+	for panel_v in [_log_panel, _chat_panel]:
+		if panel_v == null or not is_instance_valid(panel_v):
+			continue
+		var panel := panel_v as Control
+		if not panel.visible:
+			continue
+		var pr := Rect2(panel.position, panel.size)
+		if not free.intersects(pr):
+			continue
+		# Keep the larger free strip (left of a right-side
+		# float, or above a bottom float).
+		var left_w := pr.position.x - free.position.x - 8.0
+		var top_h := pr.position.y - free.position.y - 8.0
+		if left_w >= free.size.x * 0.38 and left_w >= top_h:
+			free.size.x = left_w
+		elif top_h >= free.size.y * 0.38:
+			free.size.y = top_h
+	if tsize.x <= 0.0 or tsize.y <= 0.0 or free.size.x <= 0.0 \
+			or free.size.y <= 0.0:
+		return Rect2(free.get_center(), Vector2.ZERO)
+	var scale := minf(free.size.x / tsize.x, free.size.y / tsize.y)
+	var fitted := tsize * scale
+	return Rect2(free.get_center() - fitted * 0.5, fitted)
+
+
+func _fx_place_image() -> void:
+	if _fx_image == null or not _fx_image.visible:
+		return
+	var fit := _fx_image_fit_rect(_fx_img_tex_size)
+	if Rect2(_fx_image.position, _fx_image.size).is_equal_approx(fit) \
+			and (_log_panel == null
+				or _fx_image.get_index() < _log_panel.get_index()):
+		return
+	_fx_image.position = fit.position
+	_fx_image.size = fit.size
+	# Above the board, below the Log/Chat floats and menu:
+	# never on top of the Log Window.
+	_fx_image.move_to_front()
+	for node_v in [_log_panel, _chat_panel, _menu_bar_panel]:
+		if node_v != null and is_instance_valid(node_v):
+			(node_v as Control).move_to_front()
+
+
+func _fx_show_image(where: String, bytes: PackedByteArray,
+		dur: int, img_name: String = "") -> void:
 	var img := Image.new()
 	if img.load_bmp_from_buffer(bytes) != OK:
 		return
@@ -19737,35 +19851,63 @@ func _fx_show_image(where: String, bytes: PackedByteArray, dur: int) -> void:
 			if px.r8 == 0 and px.g8 == 128 and px.b8 == 128:
 				img.set_pixel(x, y, Color(0, 0, 0, 0))
 	var tex := ImageTexture.create_from_image(img)
+	# Spec (phiswt.man action 66, 2026-12-30 user decision
+	# "仕様通りにしよう（ログ画面でだす）"): M shows at the
+	# map centre for its duration, L shows in the log screen.
+	# Murder Club portraits/clues are sent as img L on
+	# purpose, so they belong in the log like NeoPHI; the
+	# the both-on-the-map exception is undone.
 	if where == "L":
-		# NeoPHI: FX log images go inline in the log, not a panel.
-		_flush_log_buffer()
-		if _log_label != null:
-			var key := "fximg:%d" % Time.get_ticks_msec()
-			_log_img_textures[key] = tex
-			_append_log_image_inline(key)
-			_log_label.append_text("\n")
-			_mark_redraw()
-	else:
-		# Main map screen (NeoPHI): fit into the board rect,
-		# aspect kept, centred; front of the log window.
-		var mrect := _board_screen_rect()
-		var tsize := Vector2(tex.get_size())
-		var fit := mrect
-		if tsize.x > 0.0 and tsize.y > 0.0:
-			var scale := minf(mrect.size.x / tsize.x,
-				mrect.size.y / tsize.y)
-			fit = Rect2(mrect.get_center()
-				- tsize * scale * 0.5, tsize * scale)
-		_fx_image.position = fit.position
-		_fx_image.size = fit.size
-		_fx_image.texture = tex
-		_fx_image.visible = true
-		_fx_image.move_to_front()
-		_fx_img_until = _time + float(dur) / 1000.0 \
-			if dur > 0 else 0.0
-		_fx_refresh_until()
-		_mark_redraw()
+		var key := "fximg:" + img_name
+		_log_img_textures[key] = tex
+		_append_fx_log_image(key)
+		return
+	_fx_img_tex_size = Vector2(tex.get_size())
+	_fx_image.texture = tex
+	_fx_image.visible = true
+	_fx_place_image()
+	_fx_img_until = _time + float(dur) / 1000.0 \
+		if dur > 0 else 0.0
+	_fx_refresh_until()
+	_mark_redraw()
+
+
+func _append_fx_log_image(key: String) -> void:
+	# img L: record the picture as a log entry so it keeps
+	# its place in the log order, survives a log rebuild and
+	# tab switch, and copies/saves as its [画像: ...] text.
+	# NeoPHI appends it straight to the log view; PHIA's log
+	# is entry-based, so the entry carries the texture key.
+	_mark_redraw()
+	var dt := Time.get_time_dict_from_system()
+	var plain := "[画像: " + key + "]"
+	var entry := {
+		"channel": "log",
+		"prefix": "",
+		"plain": plain,
+		"raw": "/*img=" + key + "*/",
+		"display": plain,
+		"time": "%02d:%02d" % [int(dt.hour), int(dt.minute)],
+		"save_time": "%02d:%02d:%02d" % [int(dt.hour),
+			int(dt.minute), int(dt.second)],
+		"imgs": [key],
+		"fx_img": key,
+	}
+	_log_entries.append(entry)
+	_log_lines.append(plain)
+	while _log_entries.size() > 2000:
+		_log_entries.pop_front()
+		_log_lines.pop_front()
+	if _log_label != null:
+		if _log_pending_items.is_empty():
+			var bar := _log_label.get_v_scroll_bar()
+			_log_pending_was_bottom = true
+			if bar != null and bar.max_value > bar.page:
+				_log_pending_was_bottom = bar.value \
+					>= bar.max_value - bar.page - 36.0
+		_log_pending_items.append(entry)
+	if _log_autosave:
+		_autosave_log_entry(entry)
 
 
 func _apply_disp_magic(event: Dictionary) -> void:
@@ -27953,13 +28095,75 @@ func _run_stress_7() -> void:
 		_vis_fades.size()])
 	get_tree().quit()
 
+func _run_audit_collar(path: String) -> void:
+	# Collar-arc audit (2026-12-30 user: check other
+	# graphics for the same garble / reverted fixes before
+	# release): every non-humanoid graphic (the only class
+	# the arc recolour touches), debu and small, both walk
+	# frames, front solid only.  pink_fore must be 0 after
+	# the recolour; red_fore shows fur/flame/orange that
+	# must NOT be erased.  Written row by row so a timeout
+	# still leaves a usable CSV.
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string("graphic,debu,frame,pink_fore,red_fore,verts\n")
+	f.flush()
+	var graphics := _scan_chara_graphics()
+	var done := 0
+	var nonhum := 0
+	for entry_v in graphics:
+		var gname := String((entry_v as Array)[0])
+		var gpath := _find_graphic(gname)
+		if gpath == "":
+			continue
+		var img := Image.load_from_file(gpath)
+		if img == null or img.get_width() < 96 \
+				or img.get_height() < 128:
+			continue
+		done += 1
+		if not (_nonhumanoid_side_mode(img, 0)
+				or _nonhumanoid_side_mode(img, 1)):
+			continue
+		nonhum += 1
+		for debu in [true, false]:
+			for frame in 2:
+				var mesh := _voxel_mesh(img, debu, frame,
+					_voxel_centers(img, debu), true, -1, 1)
+				var pink_fore := 0
+				var red_fore := 0
+				var verts := 0
+				if mesh != null and mesh.get_surface_count() > 0:
+					var marr := mesh.surface_get_arrays(0)
+					var mv: PackedVector3Array = marr[Mesh.ARRAY_VERTEX]
+					var mc: PackedColorArray = marr[Mesh.ARRAY_COLOR]
+					verts = mv.size()
+					for vi in mv.size():
+						if absf(mv[vi].x) < 0.18 and mv[vi].y > 0.66 \
+								and mv[vi].z > 0.05:
+							if _is_pink_accent(mc[vi]):
+								pink_fore += 1
+							if mc[vi].r > 0.6 \
+									and mc[vi].r > mc[vi].g + 0.2:
+								red_fore += 1
+				f.store_string("%s,%d,%d,%d,%d,%d\n" % [gname,
+					1 if debu else 0, frame, pink_fore, red_fore, verts])
+				f.flush()
+		if done % 200 == 0:
+			print("PHIA audit collar ", done, "/", graphics.size(),
+				" nonhuman=", nonhum)
+	f.close()
+	print("PHIA audit collar saved: ", path, " scanned=", done,
+		" nonhuman=", nonhum)
+
+
 func _run_audit_graphics(path: String) -> void:
 	# Full-set mesh audit (2026-12-26 user: full check
 	# however long it takes): every bundled graphic, debu
 	# and small, both walk frames, front and side solids.
 	# CSV of AABB sizes + vertex counts; outliers (empty,
 	# sliver, frame jump) are judged from the CSV.
-	var lines: Array = ["graphic,debu,frame,view,x,y,z,verts,nonhuman,side_diff"]
+	var lines: Array = ["graphic,debu,frame,view,x,y,z,verts,nonhuman,side_diff,pink_fore,red_fore"]
 	var graphics := _scan_chara_graphics()
 	var done := 0
 	for entry_v in graphics:
@@ -27969,7 +28173,7 @@ func _run_audit_graphics(path: String) -> void:
 			continue
 		var img := Image.load_from_file(gpath)
 		if img == null or img.get_width() < 96 or img.get_height() < 128:
-			lines.append("%s,skip,0,0,0,0,0,0,0,0" % gname)
+			lines.append("%s,skip,0,0,0,0,0,0,0,0,0,0" % gname)
 			continue
 		var nonhuman := _nonhumanoid_side_mode(img, 0) \
 			or _nonhumanoid_side_mode(img, 1)
@@ -27981,12 +28185,32 @@ func _run_audit_graphics(path: String) -> void:
 						_voxel_centers(img, debu), true, -1, view_mode)
 					var size := mesh.get_aabb().size if mesh != null else Vector3.ZERO
 					var verts := 0
+					var pink_fore := 0
+					var red_fore := 0
 					if mesh != null and mesh.get_surface_count() > 0:
-						verts = (mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
-					lines.append("%s,%d,%d,%d,%.3f,%.3f,%.3f,%d,%d,%.3f" % [
+						var marr := mesh.surface_get_arrays(0)
+						var mv: PackedVector3Array = marr[Mesh.ARRAY_VERTEX]
+						var mc: PackedColorArray = marr[Mesh.ARRAY_COLOR]
+						verts = mv.size()
+						# Collar-arc garble probe (elb_cat test
+						# generalised): pink / red-dominant
+						# vertices in the centre above eye
+						# height on the front solid.
+						if view_mode == 1:
+							for vi in mv.size():
+								if absf(mv[vi].x) < 0.18 \
+										and mv[vi].y > 0.66 \
+										and mv[vi].z > 0.05:
+									if _is_pink_accent(mc[vi]):
+										pink_fore += 1
+									if mc[vi].r > 0.6 \
+											and mc[vi].r > mc[vi].g + 0.2:
+										red_fore += 1
+					lines.append("%s,%d,%d,%d,%.3f,%.3f,%.3f,%d,%d,%.3f,%d,%d" % [
 						gname, 1 if debu else 0, frame, view_mode,
 						size.x, size.y, size.z, verts,
-						1 if nonhuman else 0, sdiff])
+						1 if nonhuman else 0, sdiff,
+						pink_fore, red_fore])
 		done += 1
 		if done % 100 == 0:
 			print("PHIA audit graphics ", done, "/", graphics.size())
@@ -29105,11 +29329,30 @@ func _run_test_v012() -> void:
 			else:
 				fx_bmp_audit.encode_u8(off, 128)
 				fx_bmp_audit.encode_u8(off + 1, 128)
-	_fx_show_image("M", fx_bmp_audit, 5000)
+	# Spec split (2026-12-30): L goes to the log screen as
+	# a log entry (no map overlay), M goes to the map centre
+	# overlay fitted inside the board, clear of the Log
+	# Window, with the teal background colorkeyed out.
+	_fx_image.visible = false
+	var fx_log_before := _log_entries.size()
+	_fx_show_image("L", fx_bmp_audit, 5000, "audit_portrait")
+	var fx_log_ok: bool = not _fx_image.visible \
+		and _log_entries.size() == fx_log_before + 1 \
+		and String((_log_entries.back() as Dictionary) \
+			.get("fx_img", "")) == "fximg:audit_portrait" \
+		and _log_img_textures.has("fximg:audit_portrait") \
+		and (_log_img_textures["fximg:audit_portrait"] \
+			as ImageTexture).get_image().get_pixel(2, 2).a < 0.1
+	_fx_show_image("M", fx_bmp_audit, 5000, "audit_scene")
 	var brect := _board_screen_rect()
-	var fx_img_ok: bool = _fx_image.visible \
-		and brect.grow(2.0).encloses(Rect2(
-			_fx_image.position, _fx_image.size)) \
+	var fx_img_rect := Rect2(_fx_image.position, _fx_image.size)
+	var fx_img_ok: bool = fx_log_ok and _fx_image.visible \
+		and brect.grow(2.0).encloses(fx_img_rect) \
+		and (_log_panel == null
+			or not fx_img_rect.intersects(
+				Rect2(_log_panel.position, _log_panel.size))) \
+		and (_log_panel == null
+			or _fx_image.get_index() < _log_panel.get_index()) \
 		and (_fx_image.texture as ImageTexture).get_image() \
 			.get_pixel(2, 2).a < 0.1
 	# Text expiry must not kill the picture (separate clocks).
@@ -29124,7 +29367,7 @@ func _run_test_v012() -> void:
 	check.call("fx audit dark hold and clear", fx_dark_ok)
 	check.call("fx audit wipe pattern and dir", fx_wipe_ok)
 	check.call("fx audit glow", fx_glow_ok)
-	check.call("fx audit main image fit and colorkey", fx_img_ok)
+	check.call("fx audit img L log / M map fit and colorkey", fx_img_ok)
 	check.call("fx audit separate expiries", fx_sep_ok)
 	# Restore the pre-audit config path and file bytes.
 	_config_file_path = audit_saved_path
@@ -29923,6 +30166,31 @@ func _run_test_v012() -> void:
 						pink_fore += 1
 				check.call("elb_cat collar not on face f%d pink=%d"
 					% [cframe, pink_fore], pink_fore == 0)
+	# Collar-arc recolour is pink-only (2026-12-30 audit):
+	# brown fur / orange patches / flame must not be erased
+	# as if they were elb_cat's pink collar arc.
+	check.call("pink accent scope",
+		_is_pink_accent(Color(1, 0.5, 0.5))
+		and not _is_pink_accent(Color(0.4, 0.27, 0))
+		and not _is_pink_accent(Color(1, 0.51, 0))
+		and not _is_pink_accent(Color(1, 0.96, 0.38)))
+	for keep_name in ["LANU_BeastMm", "fish", "mike"]:
+		var kpath := _find_graphic(keep_name)
+		if kpath != "":
+			var kimg := Image.load_from_file(kpath)
+			var kmesh := _voxel_mesh(kimg, true, 0,
+				_voxel_centers(kimg, true), true, -1, 1)
+			var karr := kmesh.surface_get_arrays(0)
+			var kv: PackedVector3Array = karr[Mesh.ARRAY_VERTEX]
+			var kc: PackedColorArray = karr[Mesh.ARRAY_COLOR]
+			var keep_fore := 0
+			for vi in kv.size():
+				if absf(kv[vi].x) < 0.30 and kv[vi].y > 0.66 \
+						and kv[vi].z > 0.05 and kc[vi].r > 0.5 \
+						and kc[vi].r > kc[vi].b + 0.3:
+					keep_fore += 1
+			check.call("accent kept on head %s n=%d" % [keep_name, keep_fore],
+				keep_fore > 0)
 	for face_case in [["LANU_Oyaji", true], ["elb_cat", false],
 			["konbu_cockatiel", false], ["LANU_WolfK", false]]:
 		var fpath := _find_graphic(String(face_case[0]))
