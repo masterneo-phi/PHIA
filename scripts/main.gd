@@ -516,9 +516,17 @@ var _automap_cells: Dictionary = {}
 var _automap_world := ""
 var _compass_label: Label
 var _fx_rect: ColorRect
+var _fx_dark_rect: ColorRect
+var _fx_glow_rect: ColorRect
 var _fx_label: Label
 var _fx_image: TextureRect
 var _fx_until := 0.0
+var _fx_text_until := 0.0
+var _fx_img_until := 0.0
+var _fx_dark_state: Dictionary = {}
+var _fx_wipe_state: Dictionary = {}
+var _fx_glow_started := 0.0
+var _fx_glow_dur := 0.0
 var _shake_until := 0.0
 var _shake_amp := 0.0
 var _bgm_player: AudioStreamPlayer
@@ -603,6 +611,7 @@ var _hd2d_sample_dir := ""
 var _hd2d_movie_dir := ""
 var _hd2d_holder: Node3D = null
 var _hd2d_overlay: ColorRect = null
+var _hd2d_layer: CanvasLayer = null
 var _hd2d_rim: DirectionalLight3D = null
 var _morph_holder: Node3D = null
 var _morph_entries: Array = []
@@ -1595,11 +1604,7 @@ func _process(delta: float) -> void:
 	if absf(_yaw - float(get_meta("compass_yaw", 9999.0))) > 0.05:
 		set_meta("compass_yaw", _yaw)
 		_update_compass()
-	if _fx_rect != null and _fx_until > 0.0 and _time > _fx_until:
-		_fx_rect.visible = false
-		_fx_label.visible = false
-		_fx_image.visible = false
-		_fx_until = 0.0
+	_update_fx_overlays()
 	if _online:
 		_frames_online += 1
 		_run_test_walk()
@@ -2231,9 +2236,18 @@ func _build_ui() -> void:
 	_fx_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_fx_rect.visible = false
 	_ui_layer.add_child(_fx_rect)
+	_fx_dark_rect = ColorRect.new()
+	_fx_dark_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_fx_dark_rect.color = Color(0, 0, 0, 0)
+	_fx_dark_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fx_dark_rect.visible = false
+	_ui_layer.add_child(_fx_dark_rect)
+	_fx_glow_rect = ColorRect.new()
+	_fx_glow_rect.color = Color(1, 0.95, 0.8, 0)
+	_fx_glow_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fx_glow_rect.visible = false
+	_ui_layer.add_child(_fx_glow_rect)
 	_fx_image = TextureRect.new()
-	_fx_image.position = Vector2(340, 90)
-	_fx_image.size = Vector2(600, 450)
 	_fx_image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_fx_image.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_fx_image.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -5149,6 +5163,10 @@ func _set_void_style(style: String) -> void:
 		return
 	_void_style = style
 	_board_sig = ""
+	# Standing still sends no new map, so repaint the board
+	# already on screen or the old void style stays until
+	# the next step (settings audit 2026-12-29).
+	_reapply_last_map()
 	_log("視界外の表示: " + {"black": "黒", "trans": "透過黒",
 		"hatch": "網掛け（黒と灰色）",
 		"hatchtrans": "網掛け半透明（黒と灰色）"}[style])
@@ -14816,11 +14834,20 @@ func _clear_transient_overlays(keep_fx: bool = false) -> void:
 	if not keep_fx:
 		if _fx_rect != null:
 			_fx_rect.visible = false
+		if _fx_dark_rect != null:
+			_fx_dark_rect.visible = false
+		if _fx_glow_rect != null:
+			_fx_glow_rect.visible = false
 		if _fx_label != null:
 			_fx_label.visible = false
 		if _fx_image != null:
 			_fx_image.visible = false
 		_fx_until = 0.0
+		_fx_text_until = 0.0
+		_fx_img_until = 0.0
+		_fx_dark_state = {}
+		_fx_wipe_state = {}
+		_fx_glow_dur = 0.0
 
 
 func _on_net_closed(force: bool = false) -> void:
@@ -15804,8 +15831,14 @@ func _clear_world() -> void:
 	# requests are direct children too, and freeing them here
 	# left freed references that crashed on reconnect
 	# (2026-12-23 live report: disconnect -> reconnect fell).
+	# HD-2D holder/rim/overlay layer are service nodes too:
+	# freeing them here left the menu ON with the display
+	# OFF after connecting (first login clears the world),
+	# and the dangling refs + unchanged quality key meant
+	# _apply_quality never rebuilt them (2026-12-29 report).
 	var keep: Array = [_camera, _env_node, _sun, _fill, _ui_layer,
-		_loading_layer,
+		_loading_layer, _hd2d_holder, _hd2d_rim, _hd2d_layer,
+		_sound_engine,
 		_bgm_player, _image_http, _http, _update_http,
 		# Tool windows are direct children too.  Freeing them
 		# on login / tab switch left dangling references in
@@ -18433,6 +18466,18 @@ func _load_config(path: String = "") -> bool:
 	_automap_enabled = bool(cfg.get_value("phia", "automap", true))
 	if cfg.has_section_key("Map", "SmoothMapScroll"):
 		_smooth_scroll = bool(cfg.get_value("Map", "SmoothMapScroll", true))
+	# Mirror-only keys: saved into phia.ini under NeoPHI
+	# section names, but _load_neophi_ini_common reads them
+	# from NeoPHI.ini only, so map align / skin / BGM
+	# deactivate reset on every restart (settings audit
+	# 2026-12-29).  Read them back from this file too.
+	if cfg.has_section_key("Map", "MapAlign"):
+		_map_align = clampi(int(cfg.get_value("Map", "MapAlign", 0)), 0, 2)
+	if cfg.has_section_key("Skin", "SkinName"):
+		_skin_name = String(cfg.get_value("Skin", "SkinName", _skin_name))
+	if cfg.has_section_key("Sound", "PlayBgmDeactivate"):
+		_bgm_deactivate = bool(cfg.get_value("Sound",
+			"PlayBgmDeactivate", false))
 	if cfg.has_section_key("phia", "search_hint_name"):
 		_search_hint_name = bool(cfg.get_value("phia", "search_hint_name", true))
 	_log_image_enabled = bool(cfg.get_value("phia", "log_image", true))
@@ -18693,6 +18738,43 @@ func _apply_config_to_ui() -> void:
 		_port_edit.text = String(_config["port"])
 	if _automap_panel != null:
 		_automap_panel.visible = _automap_enabled
+
+
+func _apply_loaded_config() -> void:
+	# Apply every runtime setting after a config (re)load.
+	# Startup loads before the UI exists and applies in its
+	# own sequence; choosing a config file at runtime used
+	# to call only _apply_config_to_ui, so HD-2D / shadow /
+	# roof / void / camera-fix / render mode / BGM / SE /
+	# log-scroll etc. kept the old values on screen while
+	# the menu checks showed the new ones (settings audit
+	# 2026-12-29).
+	_apply_config_to_ui()
+	_apply_quality()
+	_update_roofs(10.0)
+	_board_sig = ""
+	_reapply_last_map()
+	if _camera_fixed:
+		_yaw_target = 0.0
+		_pitch = BASE_PITCH
+	_refresh_camera_guide()
+	if _log_label != null:
+		_log_label.scroll_following = _log_scroll
+	_refresh_log_images()
+	_ensure_assets_sound()
+	if _sound_engine != null and is_instance_valid(_sound_engine):
+		_sound_engine.se_enabled = _se_enabled
+		_sound_engine.bgm_enabled = _bgm_enabled
+	if not _bgm_enabled:
+		_stop_bgm()
+	else:
+		_refresh_bgm()
+	_update_master_magic_visibility()
+	_layout_neophi_chrome()
+	_refresh_connection_chrome()
+	_refresh_menu_checks()
+	_refresh_toolbar_states()
+	_mark_redraw()
 
 
 func _panel(pos: Vector2, width: float) -> Array:
@@ -19294,6 +19376,9 @@ func _bgm_gate_tick() -> void:
 			_bgm_gate_paused = true
 	elif _bgm_gate_paused:
 		_bgm_gate_paused = false
+		if not _bgm_enabled:
+			_stop_bgm()
+			return
 		var want := _bgm_override if _bgm_override != "" else _bgm_area
 		if want != "" and want == _bgm_current and _bgm_player != null \
 				and _bgm_player.stream != null:
@@ -19332,42 +19417,115 @@ func _apply_fx(event: Dictionary) -> void:
 	match kind:
 		"text":
 			if parts.size() >= 4:
+				# NeoPHI: pos slot C/L/R/T/B on the map rect,
+				# size is % of 32px, shrink to fit map width.
 				_fx_label.text = " ".join(parts.slice(3))
+				var mrect := _board_screen_rect()
+				var nominal := maxi(8, int(32.0
+					* float(parts[1]) / 100.0))
+				var font := _fx_label.get_theme_default_font()
+				if font != null:
+					var tw := font.get_string_size(_fx_label.text,
+						HORIZONTAL_ALIGNMENT_LEFT, -1, nominal).x
+					if tw > mrect.size.x and tw > 0.0:
+						nominal = maxi(8, int(nominal
+							* mrect.size.x / tw))
 				_fx_label.add_theme_font_size_override(
-					"font_size", clampi(int(parts[1]), 14, 72))
+					"font_size", nominal)
+				var lh := float(nominal) * 1.6
+				match parts[0]:
+					"T":
+						_fx_label.position = Vector2(
+							mrect.position.x, mrect.position.y + 8.0)
+						_fx_label.horizontal_alignment = \
+							HORIZONTAL_ALIGNMENT_CENTER
+					"B":
+						_fx_label.position = Vector2(mrect.position.x,
+							mrect.end.y - lh - 8.0)
+						_fx_label.horizontal_alignment = \
+							HORIZONTAL_ALIGNMENT_CENTER
+					"L":
+						_fx_label.position = Vector2(
+							mrect.position.x + 8.0,
+							mrect.get_center().y - lh * 0.5)
+						_fx_label.horizontal_alignment = \
+							HORIZONTAL_ALIGNMENT_LEFT
+					"R":
+						_fx_label.position = Vector2(
+							mrect.position.x,
+							mrect.get_center().y - lh * 0.5)
+						_fx_label.horizontal_alignment = \
+							HORIZONTAL_ALIGNMENT_RIGHT
+					_:
+						_fx_label.position = Vector2(mrect.position.x,
+							mrect.get_center().y - lh * 0.5)
+						_fx_label.horizontal_alignment = \
+							HORIZONTAL_ALIGNMENT_CENTER
+				_fx_label.size = Vector2(mrect.size.x, lh)
 				_fx_label.visible = true
-				_fx_until = _time + maxf(float(parts[2]) / 1000.0, 0.5)
+				_fx_label.move_to_front()
+				var tdur := float(parts[2]) / 1000.0
+				_fx_text_until = _time + tdur if tdur > 0.0 else 0.0
+				_fx_refresh_until()
 		"textoff":
 			_fx_label.visible = false
+			_fx_text_until = 0.0
 		"dark":
 			if parts.size() >= 3:
-				var level := clampf(float(parts[0]) / 100.0, 0.0, 1.0)
-				_fx_rect.color = Color(0, 0, 0, level)
-				_fx_rect.visible = true
-				_fx_until = _time + maxf(float(parts[1]) / 1000.0, 0.5)
+				# NeoPHI: level 0 + dur 0 clears; dur 0 holds
+				# until cleared; mode 1 blinks (1s period).
+				if int(parts[0]) <= 0 and int(parts[1]) == 0:
+					_fx_dark_state = {}
+				else:
+					_fx_dark_state = {"level": int(parts[0]),
+						"mode": int(parts[2]), "started": _time,
+						"until": _time + float(parts[1]) / 1000.0
+							if int(parts[1]) > 0 else 0.0}
+				_update_fx_overlays()
+				_fx_refresh_until()
 		"wipe":
-			_fx_rect.color = Color(0, 0, 0, 1)
-			_fx_rect.visible = true
-			_fx_until = _time + 0.45
+			# NeoPHI: pattern L/R/O/S/C animated over 0.5s;
+			# "on" holds covered until an "off" wipe opens it.
+			_fx_wipe_state = {"pattern": parts[0]
+					if parts.size() >= 1 else "C",
+				"dir": parts[1] if parts.size() >= 2 else "on",
+				"started": _time}
+			_update_fx_overlays()
+			_fx_refresh_until()
 		"shake":
 			if parts.size() >= 2:
 				_shake_amp = clampf(float(parts[0]) / 100.0, 0.02, 0.5)
 				_shake_until = _time + maxf(float(parts[1]) / 1000.0, 0.2)
 		"glow":
-			_fx_rect.color = Color(1, 0.95, 0.75, 0.35)
-			_fx_rect.visible = true
-			_fx_until = _time + maxf(float(args) / 1000.0, 0.3)
+			_fx_glow_started = _time
+			_fx_glow_dur = maxf(float(args) / 1000.0, 0.01)
+			_update_fx_overlays()
+			_fx_refresh_until()
 		"clear":
 			_fx_rect.visible = false
+			_fx_dark_rect.visible = false
+			_fx_glow_rect.visible = false
 			_fx_label.visible = false
 			_fx_image.visible = false
 			_fx_until = 0.0
+			_fx_text_until = 0.0
+			_fx_img_until = 0.0
+			_fx_dark_state = {}
+			_fx_wipe_state = {}
+			_fx_glow_dur = 0.0
 		"se":
 			if parts.size() >= 1:
-				var count := clampi(int(parts[1]), 1, 10) \
+				var count := clampi(int(parts[1]), 1, 100) \
 					if parts.size() >= 2 else 1
-				for i in count:
-					_play_se_file("sound/se/" + parts[0] + ".wav")
+				var interval := clampi(int(parts[2]), 100, 60000) \
+					if parts.size() >= 3 else 1000
+				_play_se_file("sound/se/" + parts[0] + ".wav")
+				for i in range(1, count):
+					var se_name := parts[0]
+					get_tree().create_timer(
+						float(interval * i) / 1000.0).timeout.connect(
+						func() -> void:
+							_play_se_file("sound/se/" + se_name + ".wav"))
 		"bgm":
 			if args.strip_edges() == "off":
 				_bgm_override = ""
@@ -19449,10 +19607,135 @@ func _fx_finish_image(img_name: String) -> void:
 		_fx_show_image(String(wait["where"]), bytes, int(wait["dur"]))
 
 
+func _board_screen_rect() -> Rect2:
+	# NeoPHI drawn_map_rect equivalent: the board rectangle
+	# projected on screen (mask quad bbox), so FX pictures
+	# and text sit on the main map screen, not fixed coords
+	# overlapping the log window (2026-12-29 user report).
+	var quad := _map_mask_quad()
+	if quad.size() == 4:
+		var r := Rect2(quad[0], Vector2.ZERO)
+		for pt in quad:
+			r = r.expand(pt)
+		if r.size.x > 10.0 and r.size.y > 10.0:
+			return r
+	return _map_area_rect()
+
+
+func _fx_refresh_until() -> void:
+	_fx_until = maxf(_fx_text_until, _fx_img_until)
+	if not _fx_dark_state.is_empty():
+		_fx_until = maxf(_fx_until,
+			float(_fx_dark_state.get("until", 0.0)))
+	if _fx_glow_dur > 0.0:
+		_fx_until = maxf(_fx_until, _fx_glow_started + _fx_glow_dur)
+	if not _fx_wipe_state.is_empty():
+		_fx_until = maxf(_fx_until,
+			float(_fx_wipe_state.get("started", 0.0)) + 0.5)
+	if _fx_until <= _time:
+		# Held states (dur 0) still need redraws while visible.
+		_fx_until = _time + 0.5
+
+
+func _update_fx_overlays() -> void:
+	if _fx_rect == null:
+		return
+	if _fx_text_until > 0.0 and _time > _fx_text_until:
+		_fx_label.visible = false
+		_fx_text_until = 0.0
+	if _fx_img_until > 0.0 and _time > _fx_img_until:
+		_fx_image.visible = false
+		_fx_img_until = 0.0
+	# Dark (NeoPHI: steady fades in over 0.25s, mode 1 blinks).
+	if not _fx_dark_state.is_empty():
+		var duntil := float(_fx_dark_state.get("until", 0.0))
+		if duntil > 0.0 and _time > duntil:
+			_fx_dark_state = {}
+			_fx_dark_rect.visible = false
+		else:
+			var lv := clampf(
+				float(int(_fx_dark_state.get("level", 0))) / 100.0,
+				0.0, 1.0)
+			var a := lv
+			if int(_fx_dark_state.get("mode", 0)) == 1:
+				a = lv * (0.5 + 0.5 * sin(
+					(_time - float(_fx_dark_state["started"])) * TAU))
+			else:
+				a *= clampf((_time
+					- float(_fx_dark_state["started"])) / 0.25, 0.0, 1.0)
+			_fx_dark_rect.color = Color(0, 0, 0, clampf(a, 0.0, 1.0))
+			_fx_dark_rect.visible = true
+	else:
+		_fx_dark_rect.visible = false
+	# Glow (NeoPHI: sin fade over the duration, map-centred).
+	if _fx_glow_dur > 0.0:
+		var t := (_time - _fx_glow_started) / _fx_glow_dur
+		if t >= 1.0:
+			_fx_glow_dur = 0.0
+			_fx_glow_rect.visible = false
+		else:
+			var mrect := _board_screen_rect()
+			var side := maxf(mrect.size.x, mrect.size.y) * 1.5
+			_fx_glow_rect.position = mrect.get_center() \
+				- Vector2(side, side) * 0.5
+			_fx_glow_rect.size = Vector2(side, side)
+			_fx_glow_rect.color = Color(1, 0.95, 0.8,
+				sin(PI * clampf(t, 0.0, 1.0)) * 0.5)
+			_fx_glow_rect.visible = true
+	# Wipe (NeoPHI patterns, 0.5s; on holds, off opens).
+	if not _fx_wipe_state.is_empty():
+		var p := clampf((_time
+			- float(_fx_wipe_state.get("started", 0.0))) / 0.5, 0.0, 1.0)
+		var dir := String(_fx_wipe_state.get("dir", "on"))
+		var c := p if dir == "on" else 1.0 - p
+		if dir == "off" and p >= 1.0:
+			_fx_wipe_state = {}
+			_fx_rect.visible = false
+		elif c <= 0.0:
+			_fx_rect.visible = false
+		else:
+			var vp := get_viewport().get_visible_rect().size
+			var pattern := String(_fx_wipe_state.get("pattern", "C"))
+			match pattern:
+				"L":
+					_fx_rect.position = Vector2.ZERO
+					_fx_rect.size = Vector2(vp.x * c, vp.y)
+				"R":
+					_fx_rect.position = Vector2(vp.x * (1.0 - c), 0)
+					_fx_rect.size = Vector2(vp.x * c, vp.y)
+				"O":
+					# Outside-in approximated by a centred
+					# frame growing to full cover.
+					var hole := (1.0 - c) * maxf(vp.x, vp.y) * 1.42
+					_fx_rect.position = Vector2(
+						(vp.x - hole) * 0.5, (vp.y - hole) * 0.5)
+					_fx_rect.size = Vector2(hole, hole)
+					_fx_rect.color = Color(0, 0, 0,
+						clampf(c * 1.5, 0.0, 1.0))
+				_:
+					# C/S: centre-out cover.
+					var side2 := vp.length() * c
+					_fx_rect.position = vp * 0.5 \
+						- Vector2(side2, side2) * 0.5
+					_fx_rect.size = Vector2(side2, side2)
+			if pattern != "O":
+				_fx_rect.color = Color(0, 0, 0, 1)
+			_fx_rect.set_anchors_preset(Control.PRESET_TOP_LEFT)
+			_fx_rect.visible = true
+			_fx_rect.move_to_front()
+
+
 func _fx_show_image(where: String, bytes: PackedByteArray, dur: int) -> void:
 	var img := Image.new()
 	if img.load_bmp_from_buffer(bytes) != OK:
 		return
+	# NeoPHI colorkeys the teal background of FX BMPs.
+	img.convert(Image.FORMAT_RGBA8)
+	for y in img.get_height():
+		for x in img.get_width():
+			var px := img.get_pixel(x, y)
+			if px.r8 == 0 and px.g8 == 128 and px.b8 == 128:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
 	var tex := ImageTexture.create_from_image(img)
 	if where == "L":
 		# NeoPHI: FX log images go inline in the log, not a panel.
@@ -19464,9 +19747,24 @@ func _fx_show_image(where: String, bytes: PackedByteArray, dur: int) -> void:
 			_log_label.append_text("\n")
 			_mark_redraw()
 	else:
+		# Main map screen (NeoPHI): fit into the board rect,
+		# aspect kept, centred; front of the log window.
+		var mrect := _board_screen_rect()
+		var tsize := Vector2(tex.get_size())
+		var fit := mrect
+		if tsize.x > 0.0 and tsize.y > 0.0:
+			var scale := minf(mrect.size.x / tsize.x,
+				mrect.size.y / tsize.y)
+			fit = Rect2(mrect.get_center()
+				- tsize * scale * 0.5, tsize * scale)
+		_fx_image.position = fit.position
+		_fx_image.size = fit.size
 		_fx_image.texture = tex
 		_fx_image.visible = true
-		_fx_until = _time + maxf(float(dur) / 1000.0, 1.0)
+		_fx_image.move_to_front()
+		_fx_img_until = _time + float(dur) / 1000.0 \
+			if dur > 0 else 0.0
+		_fx_refresh_until()
 		_mark_redraw()
 
 
@@ -19685,7 +19983,7 @@ func _ensure_assets_sound() -> void:
 		_assets.philly_roots = _asset_bases()
 		_assets.graphic_finder = func(nm: String) -> String: return _find_graphic(nm)
 		_assets.image_loader = func(path: String) -> Image: return _load_bmp_image(path, true)
-	if _sound_engine == null:
+	if _sound_engine == null or not is_instance_valid(_sound_engine):
 		_sound_engine = PhiSoundEngine.new()
 		add_child(_sound_engine)
 		_sound_engine.setup(_sound_roots())
@@ -22660,12 +22958,22 @@ func _do_action(action: String) -> void:
 		"bgm-toggle":
 			_bgm_enabled = not _bgm_enabled
 			_bgm_missing = ""
-			_refresh_bgm()
+			if _sound_engine != null \
+					and is_instance_valid(_sound_engine):
+				_sound_engine.bgm_enabled = _bgm_enabled
+			if not _bgm_enabled:
+				# Stop now, not via the gate tick: while
+				# suspended _refresh_bgm only arms the gate,
+				# which then unpaused a disabled BGM.
+				_stop_bgm()
+			else:
+				_refresh_bgm()
 			_refresh_toolbar_states()
 			_save_config()
 		"se-toggle":
 			_se_enabled = not _se_enabled
-			if _sound_engine != null:
+			if _sound_engine != null \
+					and is_instance_valid(_sound_engine):
 				_sound_engine.se_enabled = _se_enabled
 			_save_config()
 		"master-magic-toggle":
@@ -28460,6 +28768,18 @@ func _run_test_v012() -> void:
 		_hd2d_effective() and _hd2d_overlay.visible
 		and absf(get_viewport().scaling_3d_scale - 1.0) < 0.01)
 	_set_fast(false)
+	# First login clears the world: HD-2D service nodes must
+	# survive it, or the menu stays ON while the display is
+	# OFF after connecting (2026-12-29 live report).
+	_clear_world()
+	_apply_quality()
+	check.call("hd2d survives world clear on connect",
+		_hd2d_effective() and is_instance_valid(_hd2d_holder)
+		and _hd2d_holder.visible
+		and is_instance_valid(_hd2d_overlay)
+		and _hd2d_overlay.visible
+		and is_instance_valid(_hd2d_rim)
+		and _hd2d_rim.light_energy > 0.0)
 	# Fast-display hysteresis (2026-12-28 live report: off
 	# moved faster): a short walk must not toggle it, a
 	# sustained held walk must, and it must stay on through
@@ -28524,6 +28844,346 @@ func _run_test_v012() -> void:
 	check.call("render mode default full", String(empty_cfg.get_value("phia", "render_mode", "full")) == "full")
 	_render_mode = saved_render_mode
 	_mark_redraw()
+	# Settings audit (2026-12-29 user direction): every
+	# toggle flips and flips back with its menu check, and
+	# a save -> scramble -> load -> apply round trip keeps
+	# every saved setting and its applied state.  The real
+	# config file is backed up and restored byte for byte.
+	var audit_cfg_path := "user://phia_settings_audit.ini"
+	var audit_default_path := _default_config_path()
+	var audit_default_existed := FileAccess.file_exists(audit_default_path)
+	var audit_default_bytes := FileAccess.get_file_as_bytes(audit_default_path) \
+		if audit_default_existed else PackedByteArray()
+	var audit_saved_path := _config_file_path
+	_config_file_path = audit_cfg_path
+	var audit_toggle_ok := true
+	for audit_action in ["Loud", "LogScrollStop", "AutoMap",
+			"DispMagic", "LogImage", "PlayBGM", "PlaySE",
+			"MasterMagicAlways", "LogAutoSave", "LogSaveHtml",
+			"LogDeleteFilter", "CameraFix", "Roof",
+			"VoidHatchTrans", "Shadow", "HD2D", "SmoothScroll"]:
+		var audit_before := _menu_check_state(audit_action)
+		_do_action(audit_action)
+		var audit_mid := _menu_check_state(audit_action)
+		_do_action(audit_action)
+		var audit_after := _menu_check_state(audit_action)
+		if audit_before < 0 or audit_mid == audit_before \
+				or audit_after != audit_before:
+			audit_toggle_ok = false
+			print("PHIA settings audit toggle FAIL: ", audit_action,
+				" ", audit_before, "->", audit_mid, "->", audit_after)
+	check.call("settings audit all toggles flip and back",
+		audit_toggle_ok)
+	_do_action("RenderEco")
+	var audit_render_ok := not _render_full() \
+		and _menu_check_state("RenderEco") == 1
+	_do_action("RenderFull")
+	audit_render_ok = audit_render_ok and _render_full() \
+		and _menu_check_state("RenderFull") == 1
+	_do_action("MapAlignLeft")
+	audit_render_ok = audit_render_ok and _map_align == 1 \
+		and _menu_check_state("MapAlignLeft") == 1
+	_do_action("MapAlignRight")
+	audit_render_ok = audit_render_ok and _map_align == 2
+	_do_action("MapAlignCenter")
+	audit_render_ok = audit_render_ok and _map_align == 0
+	check.call("settings audit render mode and map align",
+		audit_render_ok)
+	# Distinctive values, save, scramble, load, apply.
+	_view_size = 121
+	_tod_enabled = false
+	_bgm_enabled = false
+	_bgm_deactivate = true
+	_se_enabled = false
+	_automap_enabled = false
+	_smooth_scroll = false
+	_search_hint_name = false
+	_log_image_enabled = false
+	_disp_magic_enabled = false
+	_log_time = false
+	_log_scroll = false
+	_log_html = false
+	_log_filter_on = false
+	_log_autosave = true
+	_master_always = true
+	_move_repeat_ms = 123
+	_move_repeat_start_ms = 456
+	_log_font_manual = 17
+	_chat_font_manual = 19
+	_automap_size_px = 384
+	_shadow_enabled = false
+	_hd2d_enabled = false
+	_render_mode = "eco"
+	_log_delete_tag = true
+	_log_save_time = false
+	_map_zoom_mode = 1
+	_map_zoom_fixed = 5
+	_alt_g_word = "yo"
+	_party_ctrl = false
+	_loud_asterisk = 2
+	_func_magic_fix = true
+	_roof_mode = "auto"
+	_void_style = "trans"
+	_camera_fixed = true
+	_fast_forced = 0
+	_menu_font_size = 22
+	_palette_icon_size = 40
+	_window_width = 1400
+	_window_height = 900
+	_toolbar_cols = 3
+	_map_align = 2
+	_skin_name = "AuditSkin"
+	# _save_config captures the actual window size.
+	var audit_win := get_window().size
+	_save_config()
+	_view_size = 315
+	_tod_enabled = true
+	_bgm_enabled = true
+	_bgm_deactivate = false
+	_se_enabled = true
+	_automap_enabled = true
+	_smooth_scroll = true
+	_search_hint_name = true
+	_log_image_enabled = true
+	_disp_magic_enabled = true
+	_log_time = true
+	_log_scroll = true
+	_log_html = true
+	_log_filter_on = true
+	_log_autosave = false
+	_master_always = false
+	_move_repeat_ms = 60
+	_move_repeat_start_ms = 200
+	_log_font_manual = 0
+	_chat_font_manual = 0
+	_automap_size_px = 256
+	_shadow_enabled = true
+	_hd2d_enabled = true
+	_render_mode = "full"
+	_log_delete_tag = false
+	_log_save_time = true
+	_map_zoom_mode = 0
+	_map_zoom_fixed = 3
+	_alt_g_word = "hi"
+	_party_ctrl = true
+	_loud_asterisk = 0
+	_func_magic_fix = false
+	_roof_mode = "eaves"
+	_void_style = "hatchtrans"
+	_camera_fixed = false
+	_fast_forced = -1
+	_menu_font_size = 20
+	_palette_icon_size = 0
+	_window_width = 1280
+	_window_height = 1024
+	_toolbar_cols = 0
+	_map_align = 0
+	_skin_name = "Mine"
+	var audit_loaded := _load_config(audit_cfg_path)
+	_apply_loaded_config()
+	var audit_roundtrip_ok := audit_loaded \
+		and _view_size == 121 and not _tod_enabled \
+		and not _bgm_enabled and _bgm_deactivate \
+		and not _se_enabled and not _automap_enabled \
+		and not _smooth_scroll and not _search_hint_name \
+		and not _log_image_enabled and not _disp_magic_enabled \
+		and not _log_time and not _log_scroll \
+		and not _log_html and not _log_filter_on \
+		and _log_autosave and _master_always \
+		and _move_repeat_ms == 123 \
+		and _move_repeat_start_ms == 456 \
+		and _log_font_manual == 17 and _chat_font_manual == 19 \
+		and _automap_size_px == 384 and not _shadow_enabled \
+		and not _hd2d_enabled and _render_mode == "eco" \
+		and _log_delete_tag and not _log_save_time \
+		and _map_zoom_mode == 1 and _map_zoom_fixed == 5 \
+		and _alt_g_word == "yo" and not _party_ctrl \
+		and _loud_asterisk == 2 and _func_magic_fix \
+		and _roof_mode == "auto" and _void_style == "trans" \
+		and _camera_fixed and _fast_forced == 0 \
+		and _menu_font_size == 22 and _palette_icon_size == 40 \
+		and _window_width == audit_win.x \
+		and _window_height == audit_win.y \
+		and _toolbar_cols == 3 and _map_align == 2 \
+		and _skin_name == "AuditSkin"
+	if not audit_roundtrip_ok:
+		print("PHIA settings audit roundtrip state: view=", _view_size,
+			" bgm=", _bgm_enabled, " se=", _se_enabled,
+			" automap=", _automap_enabled, " smooth=", _smooth_scroll,
+			" shadow=", _shadow_enabled, " hd2d=", _hd2d_enabled,
+			" render=", _render_mode, " roof=", _roof_mode,
+			" void=", _void_style, " camfix=", _camera_fixed,
+			" align=", _map_align, " skin=", _skin_name,
+			" menu_font=", _menu_font_size,
+			" palette=", _palette_icon_size,
+			" win=", _window_width, "x", _window_height)
+	check.call("settings audit save load roundtrip",
+		audit_roundtrip_ok)
+	var audit_applied_ok := _hd2d_overlay != null \
+		and not _hd2d_overlay.visible \
+		and (_sun == null or _sun.shadow_opacity == 0.0) \
+		and _log_label != null \
+		and not _log_label.scroll_following \
+		and _sound_engine != null \
+		and is_instance_valid(_sound_engine) \
+		and not _sound_engine.se_enabled \
+		and not _sound_engine.bgm_enabled \
+		and _menu_check_state("HD2D") == 0 \
+		and _menu_check_state("Shadow") == 0 \
+		and _menu_check_state("Roof") == 1 \
+		and _menu_check_state("VoidHatchTrans") == 0 \
+		and _menu_check_state("CameraFix") == 1 \
+		and _menu_check_state("RenderEco") == 1 \
+		and absf(_yaw_target) < 0.001
+	check.call("settings audit loaded values applied",
+		audit_applied_ok)
+	# Connect-time world clear must keep every service node
+	# a setting depends on (HD-2D, SE engine, loading, UI).
+	_ensure_assets_sound()
+	_clear_world()
+	check.call("settings audit service nodes survive clear",
+		is_instance_valid(_sound_engine)
+		and is_instance_valid(_hd2d_holder)
+		and is_instance_valid(_hd2d_overlay)
+		and is_instance_valid(_loading_layer)
+		and is_instance_valid(_ui_layer)
+		and is_instance_valid(_bgm_player))
+
+	# FX display audit (2026-12-29): NeoPHI parity for text
+	# slot/size, dark hold/blink/clear, wipe pattern/dir,
+	# glow, main-map image fit and separate expiries.
+	var fx_saved_time := _time
+	var fx_saved_dims := Vector2i(_map_w_now, _map_h_now)
+	_map_w_now = 11
+	_map_h_now = 11
+	_apply_fx({"kind": "text", "args": "T 200 5000 CHAPTER"})
+	var fx_text_ok: bool = _fx_label.visible \
+		and _fx_label.get_theme_font_size("font_size") >= 60 \
+		and absf(_fx_label.position.y
+			- (_board_screen_rect().position.y + 8.0)) < 2.0
+	_apply_fx({"kind": "dark", "args": "60 0 0"})
+	var fx_dark_ok: bool = _fx_dark_rect.visible
+	_time += 10.0
+	_update_fx_overlays()
+	fx_dark_ok = fx_dark_ok and _fx_dark_rect.visible \
+		and _fx_dark_rect.color.a > 0.5
+	_apply_fx({"kind": "dark", "args": "0 0 0"})
+	fx_dark_ok = fx_dark_ok and not _fx_dark_rect.visible
+	_apply_fx({"kind": "wipe", "args": "L on"})
+	_time += 0.25
+	_update_fx_overlays()
+	var fx_wipe_ok: bool = _fx_rect.visible \
+		and _fx_rect.size.x > 100.0 \
+		and _fx_rect.size.x < get_viewport() \
+			.get_visible_rect().size.x
+	_apply_fx({"kind": "wipe", "args": "L off"})
+	_time += 0.6
+	_update_fx_overlays()
+	fx_wipe_ok = fx_wipe_ok and not _fx_rect.visible
+	_apply_fx({"kind": "glow", "args": "1000"})
+	_time += 0.5
+	_update_fx_overlays()
+	var fx_glow_ok: bool = _fx_glow_rect.visible \
+		and _fx_glow_rect.color.a > 0.2
+	# Minimal 64x48 24bpp BMP, teal bg + red centre.
+	var fx_bmp_audit := PackedByteArray()
+	fx_bmp_audit.resize(54 + 64 * 48 * 3)
+	fx_bmp_audit.encode_u8(0, 0x42)
+	fx_bmp_audit.encode_u8(1, 0x4D)
+	fx_bmp_audit.encode_u32(2, fx_bmp_audit.size())
+	fx_bmp_audit.encode_u32(10, 54)
+	fx_bmp_audit.encode_u32(14, 40)
+	fx_bmp_audit.encode_s32(18, 64)
+	fx_bmp_audit.encode_s32(22, 48)
+	fx_bmp_audit.encode_u16(26, 1)
+	fx_bmp_audit.encode_u16(28, 24)
+	for fy in 48:
+		for fx2 in 64:
+			var off := 54 + (fy * 64 + fx2) * 3
+			if fx2 >= 16 and fx2 < 48 and fy >= 12 and fy < 36:
+				fx_bmp_audit.encode_u8(off + 2, 255)
+			else:
+				fx_bmp_audit.encode_u8(off, 128)
+				fx_bmp_audit.encode_u8(off + 1, 128)
+	_fx_show_image("M", fx_bmp_audit, 5000)
+	var brect := _board_screen_rect()
+	var fx_img_ok: bool = _fx_image.visible \
+		and brect.grow(2.0).encloses(Rect2(
+			_fx_image.position, _fx_image.size)) \
+		and (_fx_image.texture as ImageTexture).get_image() \
+			.get_pixel(2, 2).a < 0.1
+	# Text expiry must not kill the picture (separate clocks).
+	_time += 6.0
+	_update_fx_overlays()
+	var fx_sep_ok: bool = not _fx_label.visible
+	_apply_fx({"kind": "clear", "args": ""})
+	_time = fx_saved_time
+	_map_w_now = fx_saved_dims.x
+	_map_h_now = fx_saved_dims.y
+	check.call("fx audit text slot and size", fx_text_ok)
+	check.call("fx audit dark hold and clear", fx_dark_ok)
+	check.call("fx audit wipe pattern and dir", fx_wipe_ok)
+	check.call("fx audit glow", fx_glow_ok)
+	check.call("fx audit main image fit and colorkey", fx_img_ok)
+	check.call("fx audit separate expiries", fx_sep_ok)
+	# Restore the pre-audit config path and file bytes.
+	_config_file_path = audit_saved_path
+	DirAccess.remove_absolute(
+		ProjectSettings.globalize_path(audit_cfg_path))
+	if audit_default_existed:
+		var audit_restore := FileAccess.open(
+			audit_default_path, FileAccess.WRITE)
+		if audit_restore != null:
+			audit_restore.store_buffer(audit_default_bytes)
+			audit_restore.close()
+	elif FileAccess.file_exists(audit_default_path):
+		DirAccess.remove_absolute(_global_path(audit_default_path))
+	# Back to the scrambled (default-like) values so later
+	# checks see the state they expect.
+	_view_size = 315
+	_tod_enabled = true
+	_bgm_enabled = true
+	_bgm_deactivate = false
+	_se_enabled = true
+	_automap_enabled = true
+	_smooth_scroll = true
+	_search_hint_name = true
+	_log_image_enabled = true
+	_disp_magic_enabled = true
+	_log_time = true
+	_log_scroll = true
+	_log_html = true
+	_log_filter_on = true
+	_log_autosave = false
+	_master_always = false
+	_move_repeat_ms = 60
+	_move_repeat_start_ms = 200
+	_log_font_manual = 0
+	_chat_font_manual = 0
+	_automap_size_px = 256
+	_shadow_enabled = true
+	_hd2d_enabled = true
+	_render_mode = saved_render_mode
+	_log_delete_tag = false
+	_log_save_time = true
+	_map_zoom_mode = 0
+	_map_zoom_fixed = 3
+	_alt_g_word = "hi"
+	_party_ctrl = true
+	_loud_asterisk = 0
+	_func_magic_fix = false
+	_roof_mode = "eaves"
+	_void_style = "hatchtrans"
+	_camera_fixed = false
+	_fast_forced = -1
+	_menu_font_size = 20
+	_palette_icon_size = 0
+	_window_width = 1280
+	_window_height = 1024
+	_toolbar_cols = 0
+	_map_align = 0
+	_skin_name = "Mine"
+	_apply_loaded_config()
 	# Smooth walk interpolation (2026-12-28): divisions by
 	# quality, reduced-fraction step sharing, identical-frame
 	# guard, lazy worker generation + disk cache, walk step
@@ -30259,7 +30919,7 @@ func _choose_config_load() -> void:
 		["*.ini ; 設定ファイル", "* ; すべてのファイル"],
 		func(path: String) -> void:
 			if _load_config(path):
-				_apply_config_to_ui()
+				_apply_loaded_config()
 				_place_log_chat()
 				_apply_float_fonts()
 				_save_config()
@@ -30625,8 +31285,14 @@ func _apply_quality() -> void:
 		get_viewport().scaling_3d_scale = scale
 	var tier := 0
 	var hd2d_on := _hd2d_effective()
-	if hd2d_on and _hd2d_holder == null:
+	if hd2d_on and (_hd2d_holder == null \
+			or not is_instance_valid(_hd2d_holder) \
+			or _hd2d_overlay == null \
+			or not is_instance_valid(_hd2d_overlay)):
 		_build_hd2d()
+		# Fresh nodes start hidden; the change-only key
+		# below must not skip applying to them.
+		_applied_quality_key = ""
 	var overlay_on := tier < 1
 	var particle_ratio := 0.25 if tier >= 2 else (0.5 \
 		if tier >= 1 else 1.0)
@@ -30664,8 +31330,14 @@ func _update_auto_quality(_delta: float) -> void:
 	return
 
 func _build_hd2d() -> void:
-	if _hd2d_holder != null:
+	if _hd2d_holder != null and is_instance_valid(_hd2d_holder) \
+			and _hd2d_overlay != null \
+			and is_instance_valid(_hd2d_overlay):
 		return
+	_hd2d_holder = null
+	_hd2d_overlay = null
+	_hd2d_rim = null
+	_hd2d_layer = null
 	_hd2d_holder = Node3D.new()
 	add_child(_hd2d_holder)
 	# Warm rim/back light from the north so roofs and heads get
@@ -30738,10 +31410,10 @@ void fragment() {
 	# Own canvas layer under the UI layer (1): the blur pass
 	# covers the 3D board only, menus/log/name plates stay
 	# sharp.
-	var overlay_layer := CanvasLayer.new()
-	overlay_layer.layer = 0
-	add_child(overlay_layer)
-	overlay_layer.add_child(_hd2d_overlay)
+	_hd2d_layer = CanvasLayer.new()
+	_hd2d_layer.layer = 0
+	add_child(_hd2d_layer)
+	_hd2d_layer.add_child(_hd2d_overlay)
 
 
 func _hd2d_particles(amount: int, size: float, col: Color,
