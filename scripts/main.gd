@@ -20985,8 +20985,13 @@ func _sync_loading_state() -> void:
 	# Post-startup processing states.  Synchronous board
 	# rebuilds cannot animate while they run, so the bar is
 	# shown from the connecting / transfer wait and kept
-	# through the first board and any deferred far-cell
-	# rebuild; between those frames it animates.
+	# through the first board; between those frames it
+	# animates.  A deferred far-cell rebuild is NOT shown:
+	# in eco render mode it is pending on nearly every step
+	# while walking, so the bar stayed up permanently and
+	# read as a constant "eco rendering" notice (2026-12-29
+	# live report).  It is routine per-step work that
+	# finishes next frame, not a wait the user is stuck in.
 	if _loading_preview:
 		pass # --show-loading visual check: keep the bar up
 	elif not _register_state.is_empty():
@@ -20995,8 +21000,6 @@ func _sync_loading_state() -> void:
 		_show_loading("処理中… 接続しています。マップを読み込んでいます", -1.0, false)
 	elif _loading_first_board and (_online or not _pending_map.is_empty()):
 		_show_loading("処理中… マップを描画しています", -1.0, false)
-	elif not _deferred_rebuild.is_empty():
-		_show_loading("処理中… マップを読み込んでいます", -1.0, false)
 	elif _loading_panel != null and _loading_panel.visible \
 			and not _loading_blocking:
 		_hide_loading()
@@ -27725,6 +27728,24 @@ func _run_test_v012() -> void:
 		and _loading_bar.value <= 82.0)
 	_hide_loading()
 	check.call("loading bar hides", not _loading_panel.visible)
+	# Eco deferred far-cell rebuild is routine per-step work:
+	# it must not keep the loading bar up while walking.
+	var eco_saved_deferred := _deferred_rebuild
+	var eco_saved_first_board := _loading_first_board
+	var eco_saved_connecting := _connecting
+	var eco_saved_register := _register_state
+	_deferred_rebuild = {"event": {}, "w": 21, "h": 15,
+		"cells": [], "objects": []}
+	_loading_first_board = false
+	_connecting = false
+	_register_state = {}
+	_sync_loading_state()
+	check.call("eco deferred rebuild shows no loading bar",
+		not _loading_panel.visible)
+	_deferred_rebuild = eco_saved_deferred
+	_loading_first_board = eco_saved_first_board
+	_connecting = eco_saved_connecting
+	_register_state = eco_saved_register
 	check.call("clear colour is splash navy not grey",
 		clear_col.b > clear_col.r + 0.05 and clear_col.r < 0.15)
 	var plain_entry := _log_entry_bbcode({"channel": "log",
