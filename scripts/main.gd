@@ -405,6 +405,7 @@ var _graphic_cache: Dictionary = {}
 var _graphic_index: Dictionary = {}  # lower bmp name -> [[dir_idx, path], ...]
 var _pending_map: Dictionary = {}  # latest map event, applied once per frame
 var _deferred_rebuild: Dictionary = {}  # far cells deferred to next frame (low-spec latency)
+var _deferred_cell_keys: Dictionary = {}  # abs keys whose cell is not built yet this pass
 var _rebuild_budget_ms := 12.0  # per-frame board build budget before deferring far cells
 var _reapply_pending := false
 var _tab_save_dirty := false
@@ -662,6 +663,24 @@ var _title_overlay: Control
 # the half-built UI meanwhile (2026-12-28 startup report).
 var _startup_complete := false
 var _title_logo: TextureRect
+# Loading indicator (2026-12-29 live report: at startup it was
+# unclear whether the client had frozen).  A separate top layer
+# so it stays visible over the title, menus and map while heavy
+# synchronous work runs between presented frames.  Startup uses
+# determinate steps and blocks input; connecting / transfer /
+# deferred board rebuild use an indeterminate bar and do not
+# block (the user may still disconnect or answer dialogs).
+var _loading_layer: CanvasLayer
+var _loading_panel: PanelContainer
+var _loading_blocker: ColorRect
+var _loading_label: Label
+var _loading_bar: ProgressBar
+var _loading_ratio := -1.0
+var _loading_text := ""
+var _loading_blocking := false
+var _loading_since_msec := 0
+var _loading_first_board := false
+var _loading_preview := false
 var _explicit_map := false
 var _roof_cli := false
 var _list_lines_v012: Array = []
@@ -784,6 +803,17 @@ var _quality_adjust_msec := 0
 # dominates), so the quality stages that only changed the
 # frame-rate cap are removed and this replaces them.
 var _redraw_dirty := true
+# Render mode (2026-12-29 user direction): "eco" is the
+# current on-demand redraw + deferred far-cell build +
+# 60fps cap for low-spec PCs; "full" is for high-spec PCs
+# and draws every frame at up to 120fps with no build
+# deferral, so nothing waits for a heartbeat and no far
+# cell is ever a frame behind.  Display-menu radio items,
+# saved in phia.ini [phia] render_mode.  Default is full
+# (2026-12-29 user direction); eco remains selectable in
+# the Display menu for low-spec PCs.  A saved eco choice
+# is still honoured.
+var _render_mode := "full"
 var _last_redraw_msec := 0
 var _render_this_frame := true
 var _redraw_count := 0
@@ -951,6 +981,8 @@ func _ready() -> void:
 				if arg.contains("=") else 240
 		elif arg == "--show-connect":
 			_show_connect = true
+		elif arg == "--show-loading":
+			_loading_preview = true
 		elif arg == "--show-register":
 			_show_register = true
 		elif arg == "--show-paths":
@@ -1003,6 +1035,8 @@ func _ready() -> void:
 	if DisplayServer.get_name() != "headless":
 		DisplayServer.window_set_vsync_mode(
 			DisplayServer.VSYNC_MAILBOX)
+	_build_loading_overlay()
+	await _loading_step("起動中… 設定を読み込んでいます", 0.04)
 	_config_file_path = _initial_config_path()
 	_apply_default_paths()
 	_load_config(_config_file_path)
@@ -1016,6 +1050,10 @@ func _ready() -> void:
 		elif arg2.begins_with("--fast="):
 			var fv2 := arg2.trim_prefix("--fast=")
 			_fast_forced = 1 if fv2 == "on" else (0 if fv2 == "off" else -1)
+		elif arg2.begins_with("--render-mode="):
+			var rm := arg2.trim_prefix("--render-mode=")
+			if rm in ["full", "eco"]:
+				_render_mode = rm
 	# Sample town / catalog / real-map fixtures are dev/test
 	# only and excluded from the distribution export
 	# (2026-12-28 user instructions "配布からははずして"
@@ -1029,15 +1067,24 @@ func _ready() -> void:
 		or _hd2d_sample_dir != "" or _hd2d_movie_dir != ""
 	var sample := _load_json(_map_path) \
 		if need_town and FileAccess.file_exists(_map_path) else {}
+	await _loading_step("起動中… 画面を準備しています", 0.10)
 	_build_environment(String(sample.get("style", "")))
 	_build_camera()
 	await _build_ui()
+	await _loading_step("起動中… 設定を反映しています", 0.82)
 	_apply_config_to_ui()
 	_apply_quality()
 	_v012_init()
 	_refresh_connection_chrome()
+	# Pay the first-board caches (grain textures, chip/object
+	# tables) inside startup, behind the loading bar, instead
+	# of deferred after it: on a first launch the grain build
+	# took ~1s and read as a freeze either way.
+	await _loading_step("起動中… マップ素材を準備しています", 0.90)
+	_prewarm_login_caches()
+	await _loading_step("起動中… 完了しています", 1.0)
 	_startup_complete = true
-	call_deferred("_prewarm_login_caches")
+	_hide_loading()
 	if _test_features:
 		_chrome_visible = true
 		_refresh_connection_chrome()
@@ -1045,6 +1092,8 @@ func _ready() -> void:
 			_automap_panel.visible = _automap_enabled
 	if _no_ui and _ui_layer != null:
 		_ui_layer.visible = false
+	if _loading_preview:
+		_show_loading("処理中… 接続しています。マップを読み込んでいます", -1.0, false)
 	if _show_connect:
 		_show_connect_dialog(-1)
 	if _show_register:
@@ -1314,7 +1363,35 @@ func _ondemand_render_ok() -> bool:
 		or _occl_shot_path != "")
 
 
+func _render_full() -> bool:
+	return _render_mode == "full"
+
+
+func _set_render_mode(mode: String) -> void:
+	if mode not in ["full", "eco"]:
+		return
+	var changed := mode != _render_mode
+	_render_mode = mode
+	_mark_redraw()
+	if changed:
+		_log("描画モード: " + ("フル描画（高性能PC向け・毎フレーム描画）" \
+			if mode == "full" else "省力描画（必要なときだけ描き直し）"))
+	_save_config()
+	_refresh_menu_checks()
+
+
 func _decide_render() -> void:
+	if _render_full() and _startup_complete:
+		# Full draw: present every frame; visual updates
+		# gated on _render_this_frame run at frame rate.
+		_render_this_frame = true
+		_redraw_dirty = false
+		_last_redraw_msec = Time.get_ticks_msec()
+		_redraw_count += 1
+		RenderingServer.viewport_set_update_mode(
+			get_tree().root.get_viewport_rid(),
+			RenderingServer.VIEWPORT_UPDATE_ALWAYS)
+		return
 	if not _ondemand_render_ok():
 		_render_this_frame = true
 		RenderingServer.viewport_set_update_mode(
@@ -1333,6 +1410,7 @@ func _decide_render() -> void:
 	# (FX cleared, camera landed, fade complete) waited for
 	# the next heartbeat.
 	var active := _redraw_dirty or _connecting or _menu_popup_open \
+			or (_loading_panel != null and _loading_panel.visible) \
 		or not _held_moves.is_empty() \
 		or not _mouse_move_queue.is_empty() or _dragging \
 		or transition or _prev_transition_active
@@ -1413,7 +1491,9 @@ func _trace_key_event(k: InputEventKey, kind: String) -> void:
 func _process(delta: float) -> void:
 	_ime_guard_poll()
 	if not _startup_complete:
+		_update_loading_animation()
 		return
+	_sync_loading_state()
 	if _pin_bottom_pending:
 		_pin_bottom_pending = false
 		_pin_log_bottom()
@@ -1425,11 +1505,14 @@ func _process(delta: float) -> void:
 		_pending_map = {}
 		_reapply_pending = false
 		_apply_map(pending)
-	elif _reapply_pending:
-		_reapply_pending = false
-		_do_reapply_last_map()
+		if _deferred_rebuild.is_empty():
+			_loading_first_board = false
 	elif not _deferred_rebuild.is_empty():
 		# Far cells deferred by the build budget: finish them
+		# before a sheet-define reapply, which clears the
+		# deferred pass and re-defers; a define flood at
+		# login could otherwise starve the outer board and
+		# leave the full area undrawn (2026-12-29 report).
 		# this frame (already-built cells are diff-reused, so
 		# each pass makes progress and input/rendering got a
 		# frame in between instead of waiting out one long
@@ -1439,6 +1522,11 @@ func _process(delta: float) -> void:
 		_rebuild_board(deferred["event"], int(deferred["w"]),
 			int(deferred["h"]), deferred["cells"],
 			deferred["objects"])
+		if _deferred_rebuild.is_empty():
+			_loading_first_board = false
+	elif _reapply_pending:
+		_reapply_pending = false
+		_do_reapply_last_map()
 	if _tab_save_dirty and Time.get_ticks_msec() - _tab_save_msec >= 250:
 		_save_active_tab()
 	# Mouse-click movement steps are queued one at a time at
@@ -1456,8 +1544,11 @@ func _process(delta: float) -> void:
 	# same at 30 and 120fps (2026-12-28/29 live reports),
 	# so they are removed; on-demand redraw above is what
 	# actually cuts the rendering work.
-	var want_fps := 60 if (_menu_popup_open or _online \
-		or _connecting or not _held_moves.is_empty()) else 15
+	var want_fps := (120 if _render_full() else 60) \
+		if (_menu_popup_open or _online \
+			or _connecting or not _held_moves.is_empty() \
+			or (_loading_panel != null and _loading_panel.visible)) \
+		else (60 if _render_full() else 15)
 	if Engine.max_fps != want_fps:
 		Engine.max_fps = want_fps
 	_refresh_mouse_cursor()
@@ -1471,7 +1562,7 @@ func _process(delta: float) -> void:
 		_update_fast_mode()
 		_update_auto_quality(delta)
 	if _automap_image_pending and _automap_enabled \
-			and Time.get_ticks_msec() - _automap_image_msec >= (700 if _fast_mode else 200):
+			and Time.get_ticks_msec() - _automap_image_msec >= (700 if _fast_mode and not _render_full() else 200):
 		_automap_image_pending = false
 		_automap_image_msec = Time.get_ticks_msec()
 		_update_automap_image()
@@ -2097,9 +2188,11 @@ func _build_ui() -> void:
 	# follow; _refresh_connection_chrome restores the
 	# title-under-floats/menu order at the end of startup.
 	_build_title_overlay()
+	await _loading_step("起動中… タイトルを表示しています", 0.16)
 	if DisplayServer.get_name() != "headless":
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
+	await _loading_step("起動中… 壁紙とマップ枠を読み込んでいます", 0.24)
 	_build_map_mask()
 	_fx_overlay = preload("res://scripts/fx_overlay.gd").new()
 	_ui_layer.add_child(_fx_overlay)
@@ -2126,6 +2219,7 @@ func _build_ui() -> void:
 	status_band.position = Vector2(16, 104)
 	status_band.visible = false
 	_ui_layer.add_child(status_band)
+	await _loading_step("起動中… ログとチャットを準備しています", 0.38)
 	_build_log_chat_windows()
 	_compass_label = Label.new()
 	_compass_label.position = Vector2(1130, 380)
@@ -2171,9 +2265,12 @@ func _build_ui() -> void:
 	_image_http.download_chunk_size = 65536
 	_image_http.request_completed.connect(_on_image_http_completed)
 	add_child(_image_http)
+	await _loading_step("起動中… メニューを準備しています", 0.54)
 	_build_menu_bar()
+	await _loading_step("起動中… 接続画面を準備しています", 0.64)
 	_build_connect_panel()
 	_build_feature_panels()
+	await _loading_step("起動中… キャラクターを読み込んでいます", 0.74)
 	_refresh_presets(false)
 	_refresh_characters()
 	_restore_tab_session()
@@ -10428,7 +10525,7 @@ func _add_name_plate(root: Node3D, text: String, hover_only: bool = false) -> vo
 func _update_name_plates() -> void:
 	if not _map_overlays_allowed():
 		if not _name_plates.is_empty():
-			_clear_transient_overlays()
+			_clear_transient_overlays(true)
 		return
 	var kept: Array = []
 	for entry_v in _name_plates:
@@ -14666,6 +14763,7 @@ func _on_connect_pressed() -> void:
 	_status_label.text = "connecting %s:%d ..." % [host, port]
 	_connect_btn.text = "接続"
 	_connecting = true
+	_loading_first_board = true
 	_chrome_visible = true
 	_refresh_connection_chrome()
 	_log_message("system", "%s:%d に接続します..." % [host, port])
@@ -14693,7 +14791,7 @@ func _map_overlays_allowed() -> bool:
 		or _explicit_map or _test_features
 
 
-func _clear_transient_overlays() -> void:
+func _clear_transient_overlays(keep_fx: bool = false) -> void:
 	for speaker in _bubbles:
 		for item_v in (_bubbles[speaker] as Dictionary).get("stack", []):
 			var node: Variant = (item_v as Dictionary).get("node")
@@ -14711,13 +14809,18 @@ func _clear_transient_overlays() -> void:
 			if node_v != null and is_instance_valid(node_v):
 				(node_v as Node3D).visible = false
 	_zzz_frames.clear()
-	if _fx_rect != null:
-		_fx_rect.visible = false
-	if _fx_label != null:
-		_fx_label.visible = false
-	if _fx_image != null:
-		_fx_image.visible = false
-	_fx_until = 0.0
+	# Board clears (gate / jump redraw) and bubble/plate
+	# guards must not kill a main-map FX picture: Murder
+	# Club scene pictures vanished the moment the board
+	# was cleared under them (2026-12-29 live report).
+	if not keep_fx:
+		if _fx_rect != null:
+			_fx_rect.visible = false
+		if _fx_label != null:
+			_fx_label.visible = false
+		if _fx_image != null:
+			_fx_image.visible = false
+		_fx_until = 0.0
 
 
 func _on_net_closed(force: bool = false) -> void:
@@ -14734,6 +14837,8 @@ func _on_net_closed(force: bool = false) -> void:
 	var was_online := _online or _connecting
 	_online = false
 	_connecting = false
+	_loading_first_board = false
+	_loading_first_board = false
 	# Back to the full-screen title (menu + tabs stay).  Without
 	# this _chrome_visible stayed true and the map-area floats
 	# and overlays survived the disconnect.
@@ -15016,6 +15121,7 @@ func _on_net_event(event: Dictionary) -> void:
 			_bgm_busy_until = Time.get_ticks_msec() + BGM_SETTLE_MSEC
 			_online = false
 			_connecting = true
+			_loading_first_board = true
 			_login_announced_name = ""
 			_bigmap_attempts = 0
 			_bigmap_pending_since = 0
@@ -15699,6 +15805,7 @@ func _clear_world() -> void:
 	# left freed references that crashed on reconnect
 	# (2026-12-23 live report: disconnect -> reconnect fell).
 	var keep: Array = [_camera, _env_node, _sun, _fill, _ui_layer,
+		_loading_layer,
 		_bgm_player, _image_http, _http, _update_http,
 		# Tool windows are direct children too.  Freeing them
 		# on login / tab switch left dangling references in
@@ -16409,9 +16516,39 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 				(n as Node).free()
 		_slab_nodes.clear()
 		_slab_dims = Vector2i(w, h)
-		_slab_nodes.append(_no_fade(_box(self, Vector3(0, -0.62, 0),
-			Vector3(w - 0.04, 0.55, h - 0.04), Color.BLACK)))
+		var slab := _box(self, Vector3(0, -0.62, 0),
+			Vector3(w - 0.04, 0.55, h - 0.04), Color.BLACK)
+		# Undrawn / deferred area must read pure black, not
+		# brown: the shared lit material picked up warm
+		# ambient/HD-2D grade on the black slab (2026-12-29
+		# live report with screenshot).
+		var slab_mat := StandardMaterial3D.new()
+		slab_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		slab_mat.albedo_color = Color.BLACK
+		slab.material_override = slab_mat
+		slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_slab_nodes.append(_no_fade(slab))
 	_prof["slab"] = float(_prof.get("slab", 0.0)) + float(Time.get_ticks_usec() - _pt) / 1000.0
+	# Discontinuity (gate / stairs / warp / jump, not a size
+	# promotion whose cells overlap by absolute key): clear
+	# the whole board display once and redraw, instead of
+	# diffing against the previous area.  Diffing across a
+	# jump left deferred far cells showing the old area at
+	# the old offset, mixed into the new map (2026-12-29
+	# live report).  A normal one-step walk keeps the diff.
+	var discontinuity := _prev_board_w > 0 \
+		and w == _prev_board_w and h == _prev_board_h \
+		and maxi(absi(origin_delta.x), absi(origin_delta.y)) > 2
+	if discontinuity:
+		_clear_board_holders(true)
+	# First board after connect/transfer and size promotion
+	# build the full area in one pass (behind the loading
+	# bar): deferring the outer ring there read as the full
+	# area not being drawn at connection time.
+	var allow_defer := _online and _ondemand_render_ok() \
+		and not _render_full() \
+		and not _loading_first_board \
+		and w == _prev_board_w and h == _prev_board_h
 	# Cells diff.  Build centre-out (Chebyshev rings from the
 	# player) so the budget deferral below only ever postpones
 	# far cells: on a low-spec PC one synchronous rebuild of
@@ -16425,18 +16562,33 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 	# the deferred pass; the glide and the next key press are
 	# not held up by the far edge of the board.
 	var seen_cells := {}
+	# Cells deferred by the previous board go first this pass
+	# and get a wider budget: while walking, each new board
+	# superseded the deferred pass, so the far edge never
+	# finished until the player stopped (2026-12-29 live
+	# report: missing parts draw once stopped).  Centre-out
+	# order alone put the entering column last every step.
+	var prev_deferred := _deferred_cell_keys.duplicate()
+	_deferred_cell_keys.clear()
 	_water_nodes.clear()
 	var build_started := Time.get_ticks_usec()
 	var built_this_pass := 0
 	var deferred_cells := 0
 	var cell_order: Array = []
+	var cell_order_late: Array = []
 	var max_ring := maxi(w, h)
 	for ring in range(max_ring + 1):
 		for y in h:
 			for x in w:
 				if maxi(absi(x - self_cell.x),
 						absi(y - self_cell.y)) == ring:
-					cell_order.append(Vector2i(x, y))
+					if prev_deferred.has("%d,%d" % [_origin.x + x, _origin.y + y]):
+						cell_order.append(Vector2i(x, y))
+					else:
+						cell_order_late.append(Vector2i(x, y))
+	cell_order.append_array(cell_order_late)
+	var effective_budget_ms := 30.0 if not prev_deferred.is_empty() \
+		else _rebuild_budget_ms
 	for cell_pos_v in cell_order:
 		var x: int = (cell_pos_v as Vector2i).x
 		var y: int = (cell_pos_v as Vector2i).y
@@ -16453,6 +16605,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			if not entry.is_empty() and String(entry.get("sig", "")) == sig \
 					and is_instance_valid(entry.get("holder")):
 				var holder := entry["holder"] as Node3D
+				holder.visible = true
 				holder.position = _holder_offset(
 					entry["built_origin"],
 					entry.get("built_dims", Vector2i.ZERO))
@@ -16468,12 +16621,27 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 					_vis_fade_apply(abs_key)
 				_prof["reused_cells"] = float(_prof.get("reused_cells", 0.0)) + 1.0
 				continue
-			if _online and _ondemand_render_ok() and built_this_pass >= 8 \
+			if allow_defer and built_this_pass >= 8 \
 					and maxi(absi(x - self_cell.x),
 						absi(y - self_cell.y)) > 4 \
 					and float(Time.get_ticks_usec()
-						- build_started) / 1000.0 > _rebuild_budget_ms:
+						- build_started) / 1000.0 > effective_budget_ms:
 				deferred_cells += 1
+				_deferred_cell_keys[abs_key] = true
+				# Never leave the old picture standing in for
+				# a changed cell: it sat at the previous
+				# origin offset, so the map read as shifted /
+				# mixed with the previous area until the
+				# deferred pass.  Hide it (black slab) for
+				# the one frame; the deferred pass rebuilds
+				# or reuses and shows it again.
+				if not entry.is_empty() \
+						and is_instance_valid(entry.get("holder")):
+					(entry["holder"] as Node3D).visible = false
+				if _vis_fades.has(abs_key):
+					var vf0: Dictionary = _vis_fades[abs_key]
+					if is_instance_valid(vf0.get("other")):
+						(vf0["other"] as Node3D).visible = false
 				continue
 			built_this_pass += 1
 			var old_holder: Node3D = null
@@ -16571,6 +16739,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			# reused if the player steps back, and freed
 			# once it falls two cells out.
 			if _smooth_scroll and origin_delta != Vector2i.ZERO \
+					and maxi(absi(origin_delta.x), absi(origin_delta.y)) <= 1 \
 					and parts.size() == 2 \
 					and is_instance_valid(entry.get("holder")) \
 					and _in_trailing_ring(Vector2i(int(parts[0]),
@@ -16636,6 +16805,9 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_roof_panels_cache.clear()
 		for b_v in _buildings:
 			_roof_panels_cache.append((b_v as Dictionary).get("panels", []))
+	for n in _roof_nodes:
+		if is_instance_valid(n):
+			(n as Node3D).visible = deferred_cells == 0
 	_pt = _prof_add("roofs", _pt)
 	# Objects diff (absolute key + graphic + direction).
 	var seen_objs := {}
@@ -16661,6 +16833,12 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			(entry["holder"] as Node3D).position = _holder_offset(
 				entry["built_origin"],
 				entry.get("built_dims", Vector2i.ZERO))
+			# Objects on a deferred cell wait with the cell:
+			# drawn at once they floated over the black slab
+			# outside the built 11x11-ish centre (2026-12-29
+			# live report: signboards/objects in black space).
+			(entry["holder"] as Node3D).visible = \
+				not _deferred_cell_keys.has("%d,%d" % [_origin.x + ox, _origin.y + oy])
 			continue
 		var holder := Node3D.new()
 		add_child(holder)
@@ -16676,6 +16854,8 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		var anchor := Node3D.new()
 		anchor.position = _cell_pos(ox, oy)
 		holder.add_child(anchor)
+		holder.visible = not _deferred_cell_keys.has(
+			"%d,%d" % [_origin.x + ox, _origin.y + oy])
 		_obj_holders[key] = {"holder": holder, "built_origin": _origin,
 			"built_dims": Vector2i(w, h),
 			"name": String(o.get("name", "")).strip_edges(),
@@ -16691,6 +16871,7 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 			# Same trailing ring as cells: objects on the
 			# exiting side stay until the move finishes.
 			if _smooth_scroll and origin_delta != Vector2i.ZERO \
+					and maxi(absi(origin_delta.x), absi(origin_delta.y)) <= 1 \
 					and parts.size() >= 2 \
 					and is_instance_valid(entry.get("holder")) \
 					and _in_trailing_ring(Vector2i(int(parts[0]),
@@ -16730,10 +16911,13 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_edge_sig = edge_sig
 		_edge_built_origin = _origin
 		_edge_built_dims = Vector2i(w, h)
+	for n in _edge_nodes:
+		if is_instance_valid(n):
+			(n as Node3D).visible = deferred_cells == 0
 	_build_overlays(overlays)
 	if String(get_meta("roof_dirty", "")) == "1":
 		set_meta("roof_dirty", "")
-		if not _fast_mode:
+		if not _fast_mode or _render_full():
 			_update_roofs(10.0)
 	_pt = _prof_add("edges", _pt)
 	if deferred_cells > 0:
@@ -16792,7 +16976,15 @@ func _cell_sig(chip_ids: Array, w: int, h: int, x: int, y: int,
 	return sig
 
 
-func _build_overlays(overlays: Array) -> void:
+func _build_overlays(overlays_in: Array) -> void:
+	# Signboards / floor items on deferred cells wait with
+	# the cell instead of floating over black space.
+	var overlays: Array = []
+	for o_v in overlays_in:
+		var oo: Dictionary = o_v
+		if not _deferred_cell_keys.has("%d,%d" % [
+				_origin.x + int(oo["x"]), _origin.y + int(oo["y"])]):
+			overlays.append(oo)
 	# Floor items at NeoPHI Items.bmp proportions (sprite bbox
 	# 12-29px of a 32px cell; 0.80 scale, not enlarged).
 	# Floor items and signboards, reused while the absolute set
@@ -16920,6 +17112,7 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 			entry["name"] = name
 			entry["big"] = big
 			entry["trailing"] = false
+			aroot.visible = not _deferred_cell_keys.has("%d,%d" % [_origin.x + cx, _origin.y + cy])
 			(entry["root"] as Node3D).rotation_degrees.y = \
 				{"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(dir, 0.0)
 		else:
@@ -16933,6 +17126,9 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 				"color": "#d64541" if is_self else "#4a7ab5"}
 			_build_actor(actor, is_self)
 			_actor_nodes[key] = {"root": _last_actor_root, "pos": pos, "name": name, "big": big}
+			if _last_actor_root != null and is_instance_valid(_last_actor_root):
+				(_last_actor_root as Node3D).visible = \
+					not _deferred_cell_keys.has("%d,%d" % [_origin.x + cx, _origin.y + cy])
 		_actor_markers(_actor_nodes[key], int(ch.get("cn", 0)),
 			int(ch.get("status", 0)))
 		if is_self:
@@ -16961,6 +17157,7 @@ func _update_actors(event: Dictionary, actors: Array) -> void:
 			# Kept for one board only; if it is still absent
 			# on the next board it is really gone.
 			if _smooth_scroll and _last_origin_delta != Vector2i.ZERO \
+					and maxi(absi(_last_origin_delta.x), absi(_last_origin_delta.y)) <= 1 \
 					and not bool(entry.get("trailing", false)) \
 					and is_instance_valid(root):
 				var cell_rel := Vector2(
@@ -17249,8 +17446,15 @@ func _set_fast(on: bool) -> void:
 	print("PHIA fast mode: ", "on" if on else "off")
 
 
-func _clear_board_holders() -> void:
+func _clear_board_holders(keep_origin: bool = false) -> void:
 	_clear_vis_fades()
+	_clear_transient_overlays(true)
+	for key in _actor_nodes:
+		var aentry: Dictionary = _actor_nodes[key]
+		if is_instance_valid(aentry.get("root")):
+			(aentry["root"] as Node3D).visible = false
+	_water_nodes.clear()
+	_lava_nodes.clear()
 	for key in _cell_holders:
 		var e: Dictionary = _cell_holders[key]
 		if is_instance_valid(e.get("holder")):
@@ -17272,8 +17476,9 @@ func _clear_board_holders() -> void:
 	_roof_sig = ""
 	_edge_sig = ""
 	_overlay_sig = ""
-	_origin = Vector2i.ZERO
-	_prev_chip_ids.clear()
+	if not keep_origin:
+		_origin = Vector2i.ZERO
+		_prev_chip_ids.clear()
 
 
 func _apply_eagle(event: Dictionary) -> void:
@@ -18277,6 +18482,8 @@ func _load_config(path: String = "") -> bool:
 		_window_height = pwh if pwh >= 240 else 1024
 	_shadow_enabled = bool(cfg.get_value("phia", "shadow", true))
 	_hd2d_enabled = bool(cfg.get_value("phia", "hd2d", true))
+	var saved_render_mode := String(cfg.get_value("phia", "render_mode", "full"))
+	_render_mode = saved_render_mode if saved_render_mode in ["full", "eco"] else "full"
 	# Quality stages removed 2026-12-29: on-demand redraw
 	# replaces them; a saved stage is ignored.
 	_quality = "auto"
@@ -18396,6 +18603,7 @@ func _save_config() -> void:
 	cfg.set_value("phia", "window_h", _window_height)
 	cfg.set_value("phia", "shadow", _shadow_enabled)
 	cfg.set_value("phia", "hd2d", _hd2d_enabled)
+	cfg.set_value("phia", "render_mode", _render_mode)
 	cfg.set_value("phia", "quality", _quality)
 	cfg.set_value("phia", "log_delete_tag", _log_delete_tag)
 	cfg.set_value("phia", "log_save_time", _log_save_time)
@@ -19207,10 +19415,9 @@ func _fx_request_image(where: String, img_name: String,
 		if _fnv1a_hex(bytes) == hash_str:
 			_fx_show_image(where, bytes, dur)
 			return
-	if not _fx_img_wait.has(img_name):
-		_fx_img_wait[img_name] = {"where": where, "dur": dur}
-		if _net != null:
-			_net.send_line("#ex-fx get " + img_name)
+	_fx_img_wait[img_name] = {"where": where, "dur": dur}
+	if _net != null:
+		_net.send_line("#ex-fx get " + img_name)
 
 
 func _fx_finish_image(img_name: String) -> void:
@@ -19260,6 +19467,7 @@ func _fx_show_image(where: String, bytes: PackedByteArray, dur: int) -> void:
 		_fx_image.texture = tex
 		_fx_image.visible = true
 		_fx_until = _time + maxf(float(dur) / 1000.0, 1.0)
+		_mark_redraw()
 
 
 func _apply_disp_magic(event: Dictionary) -> void:
@@ -19394,6 +19602,7 @@ func _on_register_pressed() -> void:
 	_register_panel.visible = false
 	_refresh_tab_bar()
 	_log("新規登録中: " + char_name)
+	_loading_first_board = true
 	_net.connect_to(host, port, "newuser")
 
 func _feed_register(line: String) -> void:
@@ -20654,6 +20863,146 @@ func _make_float(border: Color, tint: Color, title: String) -> Array:
 	return [panel, band, lab, content, font_btn]
 
 
+
+func _build_loading_overlay() -> void:
+	if _loading_layer != null:
+		return
+	_loading_layer = CanvasLayer.new()
+	_loading_layer.layer = 200
+	add_child(_loading_layer)
+	_loading_blocker = ColorRect.new()
+	_loading_blocker.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_loading_blocker.color = Color(0, 0, 0, 0)
+	_loading_blocker.mouse_filter = Control.MOUSE_FILTER_STOP
+	_loading_blocker.visible = false
+	_loading_layer.add_child(_loading_blocker)
+	_loading_panel = PanelContainer.new()
+	_loading_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_loading_panel.anchor_left = 0.5
+	_loading_panel.anchor_right = 0.5
+	_loading_panel.anchor_top = 1.0
+	_loading_panel.anchor_bottom = 1.0
+	_loading_panel.offset_left = -280
+	_loading_panel.offset_right = 280
+	_loading_panel.offset_top = -118
+	_loading_panel.offset_bottom = -42
+	_loading_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var box_style := StyleBoxFlat.new()
+	box_style.bg_color = Color(0.03, 0.06, 0.14, 0.92)
+	box_style.border_color = Color(0.83, 0.65, 0.25, 0.95)
+	box_style.set_border_width_all(2)
+	box_style.set_corner_radius_all(8)
+	box_style.content_margin_left = 18
+	box_style.content_margin_right = 18
+	box_style.content_margin_top = 12
+	box_style.content_margin_bottom = 12
+	_loading_panel.add_theme_stylebox_override("panel", box_style)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loading_panel.add_child(vb)
+	_loading_label = Label.new()
+	_loading_label.text = "処理中…"
+	_loading_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_loading_label.add_theme_font_size_override("font_size", 18)
+	_loading_label.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
+	_loading_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_loading_label)
+	_loading_bar = ProgressBar.new()
+	_loading_bar.min_value = 0
+	_loading_bar.max_value = 100
+	_loading_bar.value = 0
+	_loading_bar.show_percentage = false
+	_loading_bar.custom_minimum_size = Vector2(0, 18)
+	_loading_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bar_bg := StyleBoxFlat.new()
+	bar_bg.bg_color = Color(0.10, 0.14, 0.26, 1.0)
+	bar_bg.set_corner_radius_all(6)
+	var bar_fill := StyleBoxFlat.new()
+	bar_fill.bg_color = Color(0.95, 0.72, 0.28, 1.0)
+	bar_fill.set_corner_radius_all(6)
+	_loading_bar.add_theme_stylebox_override("background", bar_bg)
+	_loading_bar.add_theme_stylebox_override("fill", bar_fill)
+	vb.add_child(_loading_bar)
+	_loading_panel.visible = false
+	_loading_layer.add_child(_loading_panel)
+
+
+func _show_loading(text: String, ratio: float, blocking: bool) -> void:
+	_build_loading_overlay()
+	if _loading_panel.visible and _loading_text == text \
+			and is_equal_approx(_loading_ratio, ratio) \
+			and _loading_blocking == blocking:
+		return
+	_loading_text = text
+	_loading_ratio = ratio
+	_loading_blocking = blocking
+	_loading_since_msec = Time.get_ticks_msec()
+	_loading_label.text = text
+	_loading_panel.visible = true
+	_loading_blocker.visible = blocking
+	_loading_panel.move_to_front()
+	_update_loading_animation()
+	_mark_redraw()
+
+
+func _hide_loading() -> void:
+	if _loading_panel == null:
+		return
+	_loading_panel.visible = false
+	_loading_blocker.visible = false
+	_loading_blocking = false
+	_loading_text = ""
+	_loading_ratio = -1.0
+	_mark_redraw()
+
+
+func _loading_step(text: String, ratio: float) -> void:
+	# Present the new step before the heavy work it names, so
+	# the bar the user sees is the step actually running.
+	_show_loading(text, ratio, true)
+	if DisplayServer.get_name() != "headless":
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+
+
+func _update_loading_animation() -> void:
+	if _loading_panel == null or not _loading_panel.visible:
+		return
+	if _loading_ratio >= 0.0:
+		_loading_bar.value = clampf(_loading_ratio, 0.0, 1.0) * 100.0
+	else:
+		# Indeterminate: a segment sweeping back and forth.
+		# ProgressBar has no partial-segment form, so pulse
+		# the fill; the moving bar plus label is the signal
+		# that the client is alive, not frozen.
+		var t := float(Time.get_ticks_msec() % 1600) / 1600.0
+		var tri := 1.0 - absf(1.0 - 2.0 * t)
+		_loading_bar.value = 18.0 + tri * 64.0
+
+
+func _sync_loading_state() -> void:
+	# Post-startup processing states.  Synchronous board
+	# rebuilds cannot animate while they run, so the bar is
+	# shown from the connecting / transfer wait and kept
+	# through the first board and any deferred far-cell
+	# rebuild; between those frames it animates.
+	if _loading_preview:
+		pass # --show-loading visual check: keep the bar up
+	elif not _register_state.is_empty():
+		_show_loading("処理中… キャラクターを登録しています", -1.0, false)
+	elif _connecting:
+		_show_loading("処理中… 接続しています。マップを読み込んでいます", -1.0, false)
+	elif _loading_first_board and (_online or not _pending_map.is_empty()):
+		_show_loading("処理中… マップを描画しています", -1.0, false)
+	elif not _deferred_rebuild.is_empty():
+		_show_loading("処理中… マップを読み込んでいます", -1.0, false)
+	elif _loading_panel != null and _loading_panel.visible \
+			and not _loading_blocking:
+		_hide_loading()
+	_update_loading_animation()
+
+
 func _build_title_overlay() -> void:
 	_title_overlay = Control.new()
 	_title_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -21400,6 +21749,8 @@ func _menu_check_state(action: String) -> int:
 		"VoidHatchTrans": return 1 if _void_style == "hatchtrans" else 0
 		"Shadow": return 1 if _shadow_enabled else 0
 		"HD2D": return 1 if _hd2d_enabled else 0
+		"RenderFull": return 1 if _render_full() else 0
+		"RenderEco": return 1 if not _render_full() else 0
 		"Fast": return 1 if _fast_forced != 0 else 0
 		"SmoothScroll": return 1 if _smooth_scroll else 0
 		"MapAlignCenter": return 1 if _map_align == 0 else 0
@@ -21628,7 +21979,7 @@ func _build_neophi_menu_bar() -> void:
 			var caption := _action_caption(item)
 			if OS.has_feature("macos"):
 				caption = caption.replace("Alt", "Option")
-			if item == "M21x15" or item == "M11x11":
+			if item in ["M21x15", "M11x11", "RenderFull", "RenderEco"]:
 				popup.add_radio_check_item(caption, id)
 				_menu_check_items[item] = [popup, popup.get_item_index(id)]
 			elif _menu_check_state(item) >= 0:
@@ -22342,6 +22693,10 @@ func _do_action(action: String) -> void:
 			_cycle_fast()
 		"hd2d-toggle":
 			_toggle_hd2d()
+		"render-full":
+			_set_render_mode("full")
+		"render-eco":
+			_set_render_mode("eco")
 		"smooth-scroll-toggle":
 			_smooth_scroll = not _smooth_scroll
 			_save_config()
@@ -24526,7 +24881,7 @@ func _show_bubble(speaker: String, body: String) -> void:
 func _update_bubbles() -> void:
 	if not _map_overlays_allowed():
 		if not _bubbles.is_empty():
-			_clear_transient_overlays()
+			_clear_transient_overlays(true)
 		return
 	for speaker in _bubbles.keys():
 		var entry: Dictionary = _bubbles[speaker]
@@ -27331,6 +27686,11 @@ func _run_audit_graphics(path: String) -> void:
 
 
 func _run_test_v012() -> void:
+	# Startup now presents loading steps (awaits) after
+	# _v012_init, so wait for the real startup to finish
+	# (and the CLI sample town behind it) before checking.
+	while not _startup_complete:
+		await get_tree().process_frame
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_chrome_visible = true
@@ -27344,13 +27704,27 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.7")
+	check.call("version", VERSION == "0.2.8")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
 	var clear_col: Color = ProjectSettings.get_setting(
 		"rendering/environment/defaults/default_clear_color",
 		Color(0.3, 0.3, 0.3))
+	check.call("loading overlay built and hidden after startup",
+		_loading_panel != null and _loading_bar != null
+		and _loading_label != null and not _loading_panel.visible)
+	_show_loading("処理中… テスト", 0.5, false)
+	check.call("loading bar shows determinate step",
+		_loading_panel.visible and _loading_bar.value == 50.0
+		and _loading_label.text.contains("テスト"))
+	_show_loading("処理中… 接続しています", -1.0, false)
+	_update_loading_animation()
+	check.call("loading bar indeterminate animates",
+		_loading_panel.visible and _loading_bar.value >= 18.0
+		and _loading_bar.value <= 82.0)
+	_hide_loading()
+	check.call("loading bar hides", not _loading_panel.visible)
 	check.call("clear colour is splash navy not grey",
 		clear_col.b > clear_col.r + 0.05 and clear_col.r < 0.15)
 	var plain_entry := _log_entry_bbcode({"channel": "log",
@@ -28105,6 +28479,30 @@ func _run_test_v012() -> void:
 		if "Quality" in (menu_v as Array)[1]:
 			quality_in_menu = true
 	check.call("quality menu removed", not quality_in_menu)
+	# Render modes (2026-12-29): full draws every frame with
+	# no deferral, eco is the on-demand current mode; menu
+	# radio state follows the mode.
+	var saved_render_mode := _render_mode
+	var render_in_menu := false
+	for menu_v2 in _menu_defs():
+		if "RenderFull" in (menu_v2 as Array)[1] \
+				and "RenderEco" in (menu_v2 as Array)[1]:
+			render_in_menu = true
+	_render_mode = "full"
+	var full_checks := _render_full() \
+		and _menu_check_state("RenderFull") == 1 \
+		and _menu_check_state("RenderEco") == 0
+	_decide_render()
+	full_checks = full_checks and _render_this_frame
+	_render_mode = "eco"
+	full_checks = full_checks and not _render_full() \
+		and _menu_check_state("RenderFull") == 0 \
+		and _menu_check_state("RenderEco") == 1
+	check.call("render modes full/eco menu", render_in_menu and full_checks)
+	var empty_cfg := ConfigFile.new()
+	check.call("render mode default full", String(empty_cfg.get_value("phia", "render_mode", "full")) == "full")
+	_render_mode = saved_render_mode
+	_mark_redraw()
 	# Smooth walk interpolation (2026-12-28): divisions by
 	# quality, reduced-fraction step sharing, identical-frame
 	# guard, lazy worker generation + disk cache, walk step
@@ -29515,6 +29913,105 @@ func _run_test_v012() -> void:
 	check.call("trailing ring excludes interior",
 		not _in_trailing_ring(_origin + Vector2i(3, 3), 7, 7, 1)
 		and _in_trailing_ring(_origin + Vector2i(-1, 3), 7, 7, 1))
+	# Full-area draw at connection / jump (2026-12-29 reports:
+	# previous picture remained shifted, gate maps mixed, full
+	# area not drawn at connection): a 21x15 board builds all
+	# 315 cells visible, and a same-size jump far away leaves
+	# no holder from the old area behind.
+	_clear_world()
+	_origin = Vector2i.ZERO
+	_board_sig = ""
+	_prev_board_w = 0
+	_prev_board_h = 0
+	_loading_first_board = true
+	var cells315: Array = []
+	for i in 315:
+		cells315.append({"chip": 0x20, "attr": 0})
+	_apply_map({"type": "map", "w": 21, "h": 15, "cells": cells315,
+		"chars": [{"x": 10, "y": 7, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 210, "y": 207}, "selfCell": {"x": 10, "y": 7}})
+	var visible_cells := 0
+	for key in _cell_holders:
+		var he: Dictionary = _cell_holders[key]
+		if is_instance_valid(he.get("holder")) \
+				and (he["holder"] as Node3D).visible:
+			visible_cells += 1
+	check.call("connection board full area drawn",
+		visible_cells == 315 and _deferred_rebuild.is_empty())
+	var slab_mat_check := (_slab_nodes[0] as MeshInstance3D).material_override as StandardMaterial3D
+	check.call("undrawn slab pure black unshaded",
+		slab_mat_check != null \
+		and slab_mat_check.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED \
+		and slab_mat_check.albedo_color == Color.BLACK)
+	_loading_first_board = false
+	var cells315b: Array = []
+	for i in 315:
+		cells315b.append({"chip": 0x23 if i % 7 == 0 else 0x20,
+			"attr": 0})
+	_apply_map({"type": "map", "w": 21, "h": 15, "cells": cells315b,
+		"chars": [{"x": 10, "y": 7, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 510, "y": 507}, "selfCell": {"x": 10, "y": 7}})
+	var old_left := 0
+	visible_cells = 0
+	for key in _cell_holders:
+		var kp := String(key).split(",")
+		if int(kp[0]) < 400:
+			old_left += 1
+		var he2: Dictionary = _cell_holders[key]
+		if is_instance_valid(he2.get("holder")) \
+				and (he2["holder"] as Node3D).visible:
+			visible_cells += 1
+	check.call("jump clears previous map, full area redrawn",
+		old_left == 0 and visible_cells == 315)
+	# A holder hidden while its cell was deferred shows again
+	# when the same cell is reused.
+	var some_key := String(_cell_holders.keys()[0])
+	((_cell_holders[some_key] as Dictionary)["holder"] as Node3D).visible = false
+	_board_sig = ""
+	_apply_map({"type": "map", "w": 21, "h": 15, "cells": cells315b,
+		"chars": [{"x": 10, "y": 7, "name": _self_name,
+			"gra": "LANU_Oyaji", "dir": "F", "layer": 12,
+			"default": 1, "gigant": "", "status": 0, "cn": 0}],
+		"pos": {"x": 510, "y": 507}, "selfCell": {"x": 10, "y": 7}})
+	check.call("deferred-hidden holder shows on reuse",
+		((_cell_holders[some_key] as Dictionary)["holder"] as Node3D).visible)
+	# Signboards on deferred cells are not drawn over black
+	# space; they appear when the cell completes.
+	_deferred_cell_keys = {"%d,%d" % [_origin.x, _origin.y]: true}
+	_overlay_sig = ""
+	_build_overlays([{"x": 0, "y": 0, "type": "board", "hard": false},
+		{"x": 10, "y": 7, "type": "board", "hard": false}])
+	var overlay_filtered := (_overlay_nodes[0] as Node3D).get_child_count()
+	_deferred_cell_keys.clear()
+	_overlay_sig = ""
+	_build_overlays([{"x": 0, "y": 0, "type": "board", "hard": false},
+		{"x": 10, "y": 7, "type": "board", "hard": false}])
+	var overlay_full := (_overlay_nodes[0] as Node3D).get_child_count()
+	check.call("signboard on deferred cell waits",
+		overlay_filtered > 0 and overlay_full > overlay_filtered)
+	var fx_bmp := PackedByteArray()
+	fx_bmp.resize(54 + 8 * 8 * 3)
+	fx_bmp[0] = 0x42
+	fx_bmp[1] = 0x4D
+	fx_bmp.encode_u32(2, fx_bmp.size())
+	fx_bmp.encode_u32(10, 54)
+	fx_bmp.encode_u32(14, 40)
+	fx_bmp.encode_s32(18, 8)
+	fx_bmp.encode_s32(22, 8)
+	fx_bmp.encode_u16(26, 1)
+	fx_bmp.encode_u16(28, 24)
+	for i in range(54, fx_bmp.size(), 3):
+		fx_bmp[i + 2] = 255
+	_fx_show_image("M", fx_bmp, 60000)
+	_clear_board_holders(true)
+	check.call("main-map fx picture survives board clear",
+		_fx_image.visible and _fx_image.texture != null)
+	_fx_image.visible = false
+	_fx_until = 0.0
 	# Inferred origin: uniform board, hint east, no pos.
 	_held_last_dir = "E"
 	var origin_before := _origin
