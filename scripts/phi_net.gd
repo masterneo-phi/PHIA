@@ -67,6 +67,17 @@ var _eagle_w := 0
 var _eagle_h := 0
 var _eagle_pos := Vector2i.ZERO
 var desired_map_size := 121
+# NeoPHI system-magic auto-unequip (PhiAutoUnequip, stage 22):
+# default on, re-equip (AutoEquipSystemMagic) default off.
+var auto_unequip_enabled := true
+var auto_equip := false
+var _auto_unequip := PhiAutoUnequip.new()
+# WireTrace diagnostic (NeoPHI stage 82/85): off unless
+# [Debug] WireTrace=true; lines are drained by main to a file.
+var wire_trace := false
+var wire_trace_lines: Array[String] = []
+var _wire_trace_count := 0
+const WIRE_TRACE_CAP := 20000
 var login_override: Array[String] = []
 var _dst_tcp: StreamPeerTCP = null
 var _dst_in := PackedByteArray()
@@ -117,6 +128,28 @@ static func login_lines(p_char_id: String, p_map_size: int, include_open: bool =
 	return lines
 
 
+static func post_register_lines(p_map_size: int = 57) -> Array[String]:
+	# NeoPHI PhiSession.post_register_lines: remaining normal
+	# session settings after character creation, same connection.
+	return [
+		"#ex-map size=%d" % p_map_size,
+		"#ex-map style=solid",
+		"#ex-switch ex-move-recv=true",
+		"#ex-switch ex-list-mode-end=true",
+		"#ex-switch ex-disp-magic=true",
+		"#ex-switch ex-abspos=true",
+		"#ex-switch fx=1",
+		"#ex-switch height=1",
+		"#ex-switch fastmove=1",
+		"#ex-switch pet=1",
+		"#ex-switch job=1",
+		"#ex-switch big=1",
+		"#ex-switch edge=1",
+		"#ex-switch scene=1",
+		"#ex-switch tod=1",
+	]
+
+
 func is_open() -> bool:
 	return _state == "open" or _state == "connecting"
 
@@ -138,6 +171,7 @@ func connect_to(p_host: String, p_port: int, p_char_id: String) -> void:
 	_logout_pending = false
 	_keepalive_sent = false
 	_cancel_transfer()
+	_auto_unequip = PhiAutoUnequip.new()
 	var err := _tcp.connect_to_host(host, port)
 	if err != OK:
 		_state = "closed"
@@ -152,11 +186,80 @@ func connect_to(p_host: String, p_port: int, p_char_id: String) -> void:
 func send_line(line: String) -> void:
 	if line.contains("\r") or line.contains("\n"):
 		return
+	# System magic: internal prefix, never forwarded; send
+	# unequip first and remember the cast lines (NeoPHI).
+	if line.begins_with(PhiAutoUnequip.CAST_PREFIX):
+		var first := _auto_unequip.start(line, Time.get_ticks_msec() / 1000.0)
+		if not first.is_empty():
+			_send_queue.append(first)
+		return
+	# NeoPHI: user lines are dropped while a world transfer is in
+	# flight (they would go to the old world), and internal
+	# #wphi- lines are never forwarded.
+	if line.begins_with("#wphi-"):
+		return
+	if _transfer_stage != "" and not line.begins_with("#"):
+		return
 	if line.begins_with("#ex-map size="):
 		var v := line.trim_prefix("#ex-map size=").strip_edges()
 		if v.is_valid_int():
 			map_size = int(v)
 	_send_queue.append(line)
+
+
+func send_text(text: String) -> void:
+	var lines := text.split("\n")
+	if text.ends_with("\n") and not lines.is_empty() and lines[lines.size() - 1] == "":
+		lines.remove_at(lines.size() - 1)
+	for line in lines:
+		send_line(line)
+
+
+func send_system_magic(text: String, reequip: bool) -> void:
+	# NeoPHI PhiSession.send_system_magic.
+	if not auto_unequip_enabled:
+		send_text(text)
+		return
+	var flag := "1" if (reequip and auto_equip) else "0"
+	send_line(PhiAutoUnequip.CAST_PREFIX + flag + " " + "\t".join(text.split("\n")))
+
+
+func close_list() -> void:
+	# NeoPHI: tell the parser the list closed; send nothing.
+	if _in_list:
+		_in_list = false
+		_list_lines = []
+		_emit({"type": "list", "active": false, "lines": []})
+		_emit({"type": "mode", "list": false})
+
+
+func trace_key(kind: String, detail: String) -> void:
+	trace_text(kind + " " + detail)
+
+
+func trace_text(text: String) -> void:
+	# NeoPHI trace_text, capped.
+	if not wire_trace or _wire_trace_count >= WIRE_TRACE_CAP:
+		return
+	_wire_trace_count += 1
+	wire_trace_lines.append("%d %s" % [Time.get_ticks_msec(), text])
+
+
+func _trace_wire(kind: String, bytes: PackedByteArray) -> void:
+	if not wire_trace or _wire_trace_count >= WIRE_TRACE_CAP:
+		return
+	_wire_trace_count += 1
+	wire_trace_lines.append("%d %s %s" % [Time.get_ticks_msec(), kind, bytes.hex_encode()])
+
+
+func disconnect_force() -> void:
+	# NeoPHI PhiSession.disconnect_force: immediate close, no
+	# logout handshake.  PHIA called this but it did not exist,
+	# so the force-disconnect menu errored instead of closing.
+	_cancel_transfer()
+	_send_queue.clear()
+	_out = PackedByteArray()
+	_close_now()
 
 
 func disconnect_graceful() -> void:
@@ -228,7 +331,11 @@ func poll(budget_msec: int = POLL_BUDGET_MSEC, max_lines: int = MAX_LINES_PER_PO
 
 func _flush_queue() -> void:
 	for line in _send_queue:
-		_out.append_array(Cp932.encode(line))
+		var bytes := Cp932.encode(line)
+		var wire := bytes.duplicate()
+		wire.append(10)
+		_trace_wire("SENT", wire)
+		_out.append_array(bytes)
 		_out.append(10)
 	_send_queue.clear()
 
@@ -295,6 +402,17 @@ func _emit(event: Dictionary) -> void:
 	event_received.emit(event)
 
 
+func _is_terrain_raw(raw: PackedByteArray) -> bool:
+	for prefix in ["#m57 M", "#m81 M", "#m121 M", "#m315 M",
+			"#m57 H", "#m121 H", "#m315 H", "#m57 E", "#m121 E",
+			"#m315 E", "#map M", "#map C", "#m57 O ", "#m81 O ",
+			"#m57 W ", "#m81 W ", "#m121 O ", "#m315 O ",
+			"#ex-eagleeye M "]:
+		if _starts(raw, prefix):
+			return true
+	return false
+
+
 # Returns true for a heavy line (finished map board) so the
 # drain can stop and leave the rest for the next frame.
 func _process_line(raw: PackedByteArray) -> bool:
@@ -307,6 +425,17 @@ func _process_line(raw: PackedByteArray) -> bool:
 		else:
 			_emit({"type": "message", "text": Cp932.decode(raw)})
 		return false
+	_trace_wire("RECV", raw)
+	# Auto-unequip intercepts the equipment list before parsing
+	# (terrain rows are binary and exempt; register sessions too).
+	if login_override.is_empty() and not _is_terrain_raw(raw):
+		var filtered := _auto_unequip.filter(
+			PhiTags.strip_tags(Cp932.decode(raw)),
+			Time.get_ticks_msec() / 1000.0)
+		if bool(filtered["hidden"]):
+			for reply_line in filtered["reply"]:
+				_send_queue.append(str(reply_line))
+			return false
 	var is_command := raw[0] == 0x23 and raw.size() > 1 \
 		and raw[1] != 0x23 and raw[1] != 0x20
 	if _starts(raw, "#v6 "):
@@ -353,6 +482,16 @@ func _process_line(raw: PackedByteArray) -> bool:
 		if _starts(raw, "#m57 O ") or _starts(raw, "#m81 O "):
 			_parse_m57_o(raw)
 			return false
+		if _starts(raw, "#m57 W ") or _starts(raw, "#m81 W "):
+			# Packed pair of O rows (NeoPHI phi_parser).
+			var prefix := "#m57 O " if _starts(raw, "#m57 W ") else "#m81 O "
+			for span in [[7, 74], [75, 142]]:
+				if raw.size() >= span[1]:
+					var rebuilt := PackedByteArray()
+					rebuilt.append_array(prefix.to_ascii_buffer())
+					rebuilt.append_array(raw.slice(span[0], span[1]))
+					_parse_m57_o(rebuilt)
+			return false
 		if _starts(raw, "#m121 O ") or _starts(raw, "#m315 O "):
 			_parse_m121_o(raw)
 			return false
@@ -388,10 +527,28 @@ func _dispatch(text: String) -> bool:
 		_in_list = true
 		_list_lines = []
 		_emit({"type": "list", "active": true, "lines": []})
-	elif text.begins_with("#end-list") or text == "#ex-list-mode-end":
+	elif text == "#ex-list-mode-end":
+		# NeoPHI/Philly: this closes the list and discards the
+		# accumulated lines (it is not #end-list).
+		_in_list = false
+		_list_lines = []
+		_emit({"type": "list", "active": false, "lines": []})
+		_emit({"type": "mode", "list": false})
+	elif text.begins_with("#end-list"):
 		_in_list = false
 		_emit({"type": "list", "active": true, "lines": _list_lines.duplicate()})
 		_list_lines = []
+	elif text == "#attack":
+		_emit({"type": "mode", "attack": true})
+	elif text == "#end-at":
+		_emit({"type": "mode", "attack": false})
+	elif text == "#magic":
+		_emit({"type": "mode", "magic": true})
+	elif text == "#end-mg":
+		_emit({"type": "mode", "magic": false})
+	elif text.begins_with("#ex-chr-conflict"):
+		_emit({"type": "message", "kind": "system",
+			"text": "3重状態で消えています。移動してください"})
 	elif text == "#m57 ." or text == "#m81 ." or text == "#m121 ." \
 			or text == "#m315 ." or text == "#map .":
 		_finish_map()
@@ -918,7 +1075,7 @@ func _note_char(chara: Dictionary) -> void:
 	if _chara_clear_pending:
 		_chars = []
 		_chara_clear_pending = false
-	if _chars.size() < 256:
+	if _chars.size() < 1000:
 		_chars.append(chara)
 
 
@@ -929,8 +1086,12 @@ func _parse_map_c(raw: PackedByteArray) -> void:
 	var y_ch := raw[11]
 	if not (0x30 <= x_ch and x_ch <= 0x39 and 0x30 <= y_ch and y_ch <= 0x39):
 		return
+	var index := 0
+	if 0x30 <= raw[6] and raw[6] <= 0x39 and 0x30 <= raw[7] and raw[7] <= 0x39:
+		index = (raw[6] - 0x30) * 10 + (raw[7] - 0x30)
 	_note_char({
-		"id": 0, "x": x_ch - 0x30, "y": y_ch - 0x30,
+		"id": index, "x": x_ch - 0x30, "y": y_ch - 0x30,
+		"status": _hex(raw.slice(47, 49)),
 		"dir": PackedByteArray([raw[13]]).get_string_from_ascii(),
 		"name": Cp932.decode(raw.slice(15, 46)).strip_edges(false, true),
 		"gra": Cp932.decode(raw.slice(50, 65)).strip_edges(false, true),
@@ -939,7 +1100,7 @@ func _parse_map_c(raw: PackedByteArray) -> void:
 		# read here, so a legacy #map C actor always looked
 		# like code 0 (2026-12-26 WM guest report).
 		"default": _hex(raw.slice(68, 70)) if raw.size() >= 70 else 0,
-		"layer": 12,
+		"layer": index,
 	})
 
 

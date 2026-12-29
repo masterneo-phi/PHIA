@@ -10,7 +10,7 @@ bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.\d+\.\d+','v0.2.6',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.2.7',text)
     text=text.replace('俯角40度','俯角45度')
     # Quality stages removed 2026-12-29 (on-demand redraw).
     text=text.replace('（画質「低」では従来の2コマ切替。初回は裏で生成するので、しばらくすると滑らかになります）','（初回は裏で生成するので、しばらくすると滑らかになります）')

@@ -2,6 +2,7 @@ extends Node3D
 
 const VERSION := PhiVersion.VERSION
 const PhiCombatFx := preload("res://scripts/combat_fx.gd")
+const PhiTabSession := preload("res://scripts/phi_tab_session.gd")
 ## PHIA (PHI Advance): dedicated 3D display client prototype.
 ## Builds one town screen as a 3D diorama from a cell array
 ## (mapset name + chip id per cell), exactly the shape the server
@@ -343,6 +344,8 @@ var _host_edit: LineEdit
 var _port_edit: LineEdit
 var _id_edit: LineEdit
 var _connect_btn: Button
+var _scene_phantom := false
+var _ext_redeclared := false  # #fx scene on/off (NeoPHI stage152)
 var _tod_mode := "off"
 var _tod_sec := 12 * 3600
 var _tod_phase := "day"
@@ -401,10 +404,18 @@ var _latency_list: Array = []
 var _graphic_cache: Dictionary = {}
 var _graphic_index: Dictionary = {}  # lower bmp name -> [[dir_idx, path], ...]
 var _pending_map: Dictionary = {}  # latest map event, applied once per frame
+var _deferred_rebuild: Dictionary = {}  # far cells deferred to next frame (low-spec latency)
+var _rebuild_budget_ms := 12.0  # per-frame board build budget before deferring far cells
 var _reapply_pending := false
 var _tab_save_dirty := false
 var _tab_save_msec := 0
 var _log_pending_bbcode := ""
+var _log_pending_items: Array = []
+var _log_img_textures: Dictionary = {}
+var _log_img_failed: Dictionary = {}
+var _log_img_requests: Dictionary = {}
+var _log_img_queue: Array = []
+var _log_img_rebuild_queued := false
 var _log_pending_was_bottom := true
 var _candidates_cache: Array = []
 var _mesh_cache: Dictionary = {}
@@ -436,6 +447,8 @@ var _cond_text := ""
 var _config := {}
 var _config_file_path := "user://phia.ini"
 var _log_dir_path := "user://logs"
+var _wire_trace := false
+var _wire_was_open := false
 var _screenshot_dir_path := "user://screenshots"
 var _character_dir_path := "user://characters"
 var _unew_root_path := "user://"
@@ -559,6 +572,9 @@ var _character_diagnostics: Array = []
 var _asset_bases_cache: Array = []
 var _test_tabs := false
 var _graphic_guidance_shown := false
+var _assets_warning := ""
+var _skin_index_cache: Dictionary = {}
+var _skin_index_loaded := false
 # v0.1.2 NeoPHI-complete bundle
 var _test_v012 := false
 var _bench_board := ""
@@ -609,6 +625,8 @@ var _chat_font_manual := 0
 var _history_boundary := 0
 var _last_sent_text := ""
 var _loud := false
+var _loud_confirmed := false
+var _loud_pending := ""
 var _talk_add := ""
 var _talk_button: Button
 var _talk_dragging := false
@@ -661,6 +679,14 @@ var _held_map_since_send := false
 var _held_last_dir := ""
 var _move_repeat_ms := 60
 var _mouse_move_queue: Array = []
+var _mouse_held := false
+var _mouse_hold_keys: Array = []
+var _mouse_hold_mods := "none"
+var _mouse_press_start_msec := 0
+var _mouse_steps_sent := 0
+var _mouse_last_repeat := 0
+var _mouse_last_pos := Vector2.ZERO
+var _mouse_diag_flip := false
 var _menu_popup_open := false
 var _mouse_move_next_msec := 0
 var _move_repeat_start_ms := 200
@@ -672,6 +698,7 @@ var _func_magic_fix := false
 var _alt_g_word := "hi"
 var _party_ctrl := true
 var _loud_asterisk := 0
+var _skin_name := "Mine"
 var _master_always := false
 var _log_html := true
 var _log_filter_on := true
@@ -968,6 +995,14 @@ func _ready() -> void:
 		elif arg.begins_with("--view="):
 			_view_size = 121 if int(arg.trim_prefix("--view=")) == 121 else 315
 	Engine.physics_ticks_per_second = 120
+	# Low-latency presentation (2026-12-29 low-spec report):
+	# mailbox (triple-buffer) vsync keeps the newest frame
+	# instead of queueing behind the refresh, so a slow board
+	# rebuild does not add a full refresh of input latency.
+	# Unsupported platforms fall back inside the driver.
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_vsync_mode(
+			DisplayServer.VSYNC_MAILBOX)
 	_config_file_path = _initial_config_path()
 	_apply_default_paths()
 	_load_config(_config_file_path)
@@ -1056,6 +1091,21 @@ func _ready() -> void:
 	var graphics_status := _graphics_status()
 	if graphics_status.contains("見つかりません"):
 		_log_message("error", graphics_status)
+	# NeoPHI: missing graphics packs / skin get a log line plus
+	# a guidance dialog at startup (not on reload, not in
+	# self-test / shot modes).
+	var missing_assets := _assets_missing()
+	if not missing_assets.is_empty():
+		if missing_assets.size() == 1 \
+				and String(missing_assets[0]).begins_with("Skins/"):
+			_assets_warning = "スキンフォルダが見つかりません: " \
+				+ String(missing_assets[0])
+		else:
+			_assets_warning = "グラフィックスのフォルダが見つかりません: " \
+				+ ", ".join(missing_assets)
+		_log_message("error", _assets_warning)
+		if not _test_v012 and _shot_path == "":
+			_show_assets_warning.call_deferred()
 	if _auto_connect.is_empty() and _test_register == "":
 		_log_message("system", "接続待ちです。キャラクターメニューから接続してください")
 	if _test_register != "":
@@ -1164,8 +1214,14 @@ func _notification(what: int) -> void:
 	# NeoPHI/Philly PlayBgmDeactivate: pause BGM while the app is
 	# inactive unless the setting says to keep playing.  This also
 	# keeps tempo steady when the OS throttles a background window.
+	if what == NOTIFICATION_OS_IME_UPDATE \
+			and DisplayServer.has_feature(DisplayServer.FEATURE_IME):
+		_ime_guard_note_change(DisplayServer.ime_get_text(),
+			Time.get_ticks_msec())
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		_held_moves.clear()
+		_mouse_move_queue.clear()
+		_mouse_held = false
 		if _bgm_enabled and not _bgm_deactivate and _bgm_current != "":
 			if _bgm_player != null and _bgm_player.playing:
 				_bgm_player.stream_paused = true
@@ -1178,6 +1234,7 @@ func _notification(what: int) -> void:
 
 
 func _exit_tree() -> void:
+	_save_tab_session()
 	# Stop the morph worker cleanly; a half-generated step is
 	# simply not cached and regenerates next launch.
 	if _morph_thread != null:
@@ -1299,7 +1356,62 @@ func _decide_render() -> void:
 			RenderingServer.VIEWPORT_UPDATE_DISABLED)
 
 
+func _flush_wire_trace() -> void:
+	# NeoPHI _flush_wire_trace: drain every tab session's
+	# trace lines to Logs/wire_<name>_<date>.log, with
+	# OPEN/CLOSED markers for the active session.
+	if not _wire_trace:
+		return
+	var nets: Array = []
+	for tab_v in _tabs:
+		var n: PhiNet = (tab_v as Dictionary).get("net")
+		if n != null and n not in nets:
+			nets.append(n)
+	if _net != null and _net not in nets:
+		nets.append(_net)
+	for n_v in nets:
+		var n: PhiNet = n_v
+		n.wire_trace = true
+		if n == _net:
+			var open_now := n.is_open()
+			if open_now != _wire_was_open:
+				n.wire_trace_lines.append("%d %s" % [Time.get_ticks_msec(),
+					"OPEN" if open_now else "CLOSED"])
+				_wire_was_open = open_now
+		if n.wire_trace_lines.is_empty():
+			continue
+		var lines := n.wire_trace_lines.duplicate()
+		n.wire_trace_lines.clear()
+		var dir := _global_path(_log_dir_path)
+		DirAccess.make_dir_recursive_absolute(dir)
+		var cname := _log_char_name()
+		if cname.is_empty():
+			cname = "unknown"
+		var path := dir.path_join("wire_%s_%s.log" % [
+			PhiLogFile.sanitize_name(cname), PhiLogFile.date_stamp()])
+		var f := FileAccess.open(path, FileAccess.READ_WRITE)
+		if f == null:
+			f = FileAccess.open(path, FileAccess.WRITE)
+		if f == null:
+			continue
+		f.seek_end()
+		for ln in lines:
+			f.store_line(String(ln))
+		f.close()
+
+
+func _trace_key_event(k: InputEventKey, kind: String) -> void:
+	if not _wire_trace or _net == null:
+		return
+	_net.wire_trace = true
+	_net.trace_text("%s kc=%d phys=%d uni=%d code=%s shift=%s ctrl=%s alt=%s ime=%s" % [
+		kind, k.keycode, k.physical_keycode, k.unicode,
+		_key_code_name(k), str(k.shift_pressed), str(k.ctrl_pressed),
+		str(k.alt_pressed), str(_ime_composing())])
+
+
 func _process(delta: float) -> void:
+	_ime_guard_poll()
 	if not _startup_complete:
 		return
 	if _pin_bottom_pending:
@@ -1316,6 +1428,17 @@ func _process(delta: float) -> void:
 	elif _reapply_pending:
 		_reapply_pending = false
 		_do_reapply_last_map()
+	elif not _deferred_rebuild.is_empty():
+		# Far cells deferred by the build budget: finish them
+		# this frame (already-built cells are diff-reused, so
+		# each pass makes progress and input/rendering got a
+		# frame in between instead of waiting out one long
+		# synchronous rebuild).
+		var deferred := _deferred_rebuild
+		_deferred_rebuild = {}
+		_rebuild_board(deferred["event"], int(deferred["w"]),
+			int(deferred["h"]), deferred["cells"],
+			deferred["objects"])
 	if _tab_save_dirty and Time.get_ticks_msec() - _tab_save_msec >= 250:
 		_save_active_tab()
 	# Mouse-click movement steps are queued one at a time at
@@ -1369,6 +1492,7 @@ func _process(delta: float) -> void:
 	# log lines and FX spawned this frame present this frame,
 	# not one frame / one heartbeat later.
 	_flush_log_buffer()
+	_flush_wire_trace()
 	_decide_render()
 	_v012_process(delta)
 	var aura_pulse := 0.5 + 0.25 * sin(_time * 3.0)
@@ -1546,15 +1670,27 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
 			_zoom_camera(1.0 / 1.08)
 		elif mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
-			_dragging = mb.pressed
 			if mb.pressed:
 				_mouse_press_pos = mb.position
 				_mouse_press_msec = Time.get_ticks_msec()
-			elif mb.button_index == MOUSE_BUTTON_LEFT and mb.position.distance_to(_mouse_press_pos) < 6.0 and Time.get_ticks_msec() - _mouse_press_msec < 400:
-				_mouse_move_to(mb.position)
-	elif event is InputEventMouseMotion and _dragging:
+				_mouse_last_pos = mb.position
+				# Left press in range = NeoPHI hold-move; the
+				# camera drag is right button, or left outside
+				# the move range / offline.
+				if mb.button_index == MOUSE_BUTTON_LEFT \
+						and _start_mouse_hold(mb.position):
+					_dragging = false
+				else:
+					_dragging = true
+			else:
+				_dragging = false
+				if mb.button_index == MOUSE_BUTTON_LEFT:
+					_mouse_held = false
+	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		_rotate_camera(-mm.relative.x * 0.35, mm.relative.y * 0.2)
+		_mouse_last_pos = mm.position
+		if _dragging:
+			_rotate_camera(-mm.relative.x * 0.35, mm.relative.y * 0.2)
 
 
 # ---------------------------------------------------------------- setup
@@ -2030,6 +2166,9 @@ func _build_ui() -> void:
 		add_child(player)
 		_se_players.append(player)
 	_image_http = HTTPRequest.new()
+	_image_http.timeout = 15.0
+	_image_http.max_redirects = 0
+	_image_http.download_chunk_size = 65536
 	_image_http.request_completed.connect(_on_image_http_completed)
 	add_child(_image_http)
 	_build_menu_bar()
@@ -2037,6 +2176,7 @@ func _build_ui() -> void:
 	_build_feature_panels()
 	_refresh_presets(false)
 	_refresh_characters()
+	_restore_tab_session()
 	_ensure_tab()
 	_refresh_tab_bar()
 
@@ -2374,7 +2514,7 @@ func _load_log_css() -> void:
 		var skins := _child_dir_ci(root, "Skins")
 		if skins == "":
 			continue
-		var names: Array = ["Mine"]
+		var names: Array = [_skin_name, "Mine"]
 		var da := DirAccess.open(skins)
 		if da != null:
 			for skin in da.get_directories():
@@ -2426,14 +2566,165 @@ func _log_entry_bbcode(entry: Dictionary) -> String:
 	return out
 
 
-func _flush_log_buffer() -> void:
-	if _log_pending_bbcode == "" or _log_label == null:
-		_log_pending_bbcode = ""
+var _log_appended_since_rebuild := 0
+
+
+func _append_log_entry_segments(entry: Dictionary) -> void:
+	# NeoPHI inline log images: /*img=URL*/ tags render as
+	# images inside the log line once fetched (same-host only,
+	# PHIA rule); until then / when disabled / on failure the
+	# [画像: URL] text stands, exactly as plain_text renders it.
+	var raw := String(entry.get("raw", ""))
+	var spans: Array = []
+	if _log_image_enabled:
+		for span_v in PhiImages.tag_spans(raw):
+			if _log_img_textures.has(String((span_v as Dictionary)["url"])):
+				spans.append(span_v)
+	if spans.is_empty() or _log_label == null:
+		if _log_label != null:
+			_log_label.append_text(_log_entry_bbcode(entry))
 		return
-	var text := _log_pending_bbcode
+	var pos := 0
+	var first := true
+	for span_v in spans:
+		var span: Dictionary = span_v
+		var start := int(span["start"])
+		if start > pos or first:
+			var seg_raw := raw.substr(pos, maxi(0, start - pos))
+			var sub := entry.duplicate()
+			sub["raw"] = seg_raw
+			sub["plain"] = PhiTags.plain_text(seg_raw)
+			if not first:
+				sub["prefix"] = ""
+				sub["time"] = ""
+			_log_label.append_text(_log_entry_bbcode(sub))
+		_append_log_image_inline(String(span["url"]),
+			int(span.get("width", 0)), int(span.get("height", 0)))
+		pos = int(span["end"])
+		first = false
+	if pos < raw.length():
+		var tail_raw := raw.substr(pos)
+		var tail := entry.duplicate()
+		tail["raw"] = tail_raw
+		tail["plain"] = PhiTags.plain_text(tail_raw)
+		tail["prefix"] = ""
+		tail["time"] = ""
+		_log_label.append_text(_log_entry_bbcode(tail))
+
+
+func _append_log_image_inline(url: String, want_w: int = 0,
+		want_h: int = 0) -> void:
+	# NeoPHI _append_log_image sizing: tag width/height (cap
+	# 1000), else natural size; never upscale; shrink to the
+	# log width and to 320px tall.
+	var tex: Texture2D = _log_img_textures.get(url, null)
+	if tex == null or _log_label == null:
+		if _log_label != null:
+			_log_label.append_text(_bb_escape("[画像: " + url + "]"))
+		return
+	var natural := Vector2(tex.get_width(), tex.get_height())
+	var disp := natural
+	if want_w > 0 and want_h > 0:
+		disp = Vector2(mini(want_w, 1000), mini(want_h, 1000))
+	elif want_w > 0:
+		disp = Vector2(mini(want_w, 1000),
+			natural.y * mini(want_w, 1000) / maxf(1.0, natural.x))
+	elif want_h > 0:
+		disp = Vector2(natural.x * mini(want_h, 1000) / maxf(1.0, natural.y),
+			mini(want_h, 1000))
+	var avail := maxf(40.0, _log_label.size.x - 20.0)
+	if disp.x > avail:
+		disp *= avail / disp.x
+	if disp.y > 320.0:
+		disp *= 320.0 / disp.y
+	_log_label.add_image(tex, maxi(1, int(disp.x)), maxi(1, int(disp.y)))
+
+
+func _ensure_log_image(url: String) -> void:
+	# Fetch an inline log image: same host as the game server
+	# only, 2MB cap, 15s timeout, no redirects, max 4 at once.
+	if not _log_image_enabled:
+		return
+	if _log_img_textures.has(url) or _log_img_failed.has(url) \
+			or _log_img_requests.has(url) or _log_img_queue.has(url):
+		return
+	var host := _host_edit.text.strip_edges() if _host_edit != null else ""
+	if not PhiImages.can_fetch(url, host):
+		_log_img_failed[url] = true
+		return
+	if _log_img_requests.size() >= 4:
+		_log_img_queue.append(url)
+		return
+	var req := HTTPRequest.new()
+	req.body_size_limit = PhiImages.MAX_IMAGE_BYTES
+	req.max_redirects = 0
+	req.timeout = 15.0
+	req.request_completed.connect(_on_log_image_fetched.bind(url))
+	add_child(req)
+	_log_img_requests[url] = req
+	if req.request(url, ["User-Agent: PHIA"]) != OK:
+		_log_img_requests.erase(url)
+		req.queue_free()
+		_log_img_failed[url] = true
+
+
+func _on_log_image_fetched(result: int, code: int,
+		_headers: PackedStringArray, body: PackedByteArray,
+		url: String) -> void:
+	var req: Variant = _log_img_requests.get(url, null)
+	_log_img_requests.erase(url)
+	if req != null and is_instance_valid(req):
+		req.queue_free()
+	var tex: Texture2D = null
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200:
+		var img := PhiImages.decode_image(body)
+		if img != null:
+			tex = ImageTexture.create_from_image(img)
+	if tex != null:
+		_log_img_textures[url] = tex
+		if not _log_img_rebuild_queued:
+			_log_img_rebuild_queued = true
+			_rebuild_log_view.call_deferred()
+	else:
+		_log_img_failed[url] = true
+	while not _log_img_queue.is_empty() and _log_img_requests.size() < 4:
+		_ensure_log_image(String(_log_img_queue.pop_front()))
+
+
+func _refresh_log_images() -> void:
+	# NeoPHI refresh_log_images: toggling inline images on
+	# fetches the recorded tags and rebuilds the log view.
+	if _log_image_enabled:
+		for entry_v in _log_entries:
+			for url_v in (entry_v as Dictionary).get("imgs", []):
+				_ensure_log_image(String(url_v))
+	_rebuild_log_view()
+
+
+func _flush_log_buffer() -> void:
+	if _log_appended_since_rebuild > 400:
+		# Display must not grow without bound while the stored
+		# entries cap at 2000 (NeoPHI log cap): rebuild once.
+		_log_appended_since_rebuild = 0
+		_rebuild_log_view()
+		return
+	if _log_pending_items.is_empty() or _log_label == null:
+		_log_pending_bbcode = ""
+		_log_pending_items.clear()
+		return
+	var items := _log_pending_items.duplicate()
+	_log_pending_items.clear()
 	_log_pending_bbcode = ""
 	_log_label.scroll_following = _log_scroll
-	_log_label.append_text(text)
+	for item_v in items:
+		if item_v is Dictionary:
+			_append_log_entry_segments(item_v)
+			_log_label.append_text("\n")
+			_log_appended_since_rebuild += 1
+		else:
+			var text := String(item_v)
+			_log_appended_since_rebuild += text.count("\n")
+			_log_label.append_text(text)
 	_mark_redraw()
 	if _log_pending_was_bottom and _log_scroll:
 		_pin_bottom_pending = true
@@ -2443,6 +2734,8 @@ func _rebuild_log_view(keep_ratio: bool = true) -> void:
 	if _log_label == null:
 		return
 	_log_pending_bbcode = ""  # rebuilt from entries below
+	_log_pending_items.clear()
+	_log_img_rebuild_queued = false
 	var bar := _log_label.get_v_scroll_bar()
 	var ratio := 1.0
 	var at_bottom := true
@@ -2451,8 +2744,8 @@ func _rebuild_log_view(keep_ratio: bool = true) -> void:
 		at_bottom = bar.value >= bar.max_value - bar.page - 2.0
 	_log_label.clear()
 	for entry_v in _log_entries:
-		_log_label.append_text(_log_entry_bbcode(entry_v) + "
-")
+		_append_log_entry_segments(entry_v)
+		_log_label.append_text("\n")
 	_log_label.scroll_following = _log_scroll
 	if bar != null:
 		if at_bottom and _log_scroll:
@@ -2489,6 +2782,15 @@ func _log_message(channel: String, plain: String, raw: String = "") -> void:
 			"time": "%02d:%02d" % [int(dt.hour), int(dt.minute)],
 			"save_time": "%02d:%02d:%02d" % [int(dt.hour), int(dt.minute), int(dt.second)],
 		}
+		var img_spans := PhiImages.tag_spans(r_line)
+		if not img_spans.is_empty():
+			var urls: Array = []
+			for span_v in img_spans:
+				urls.append(String((span_v as Dictionary)["url"]))
+			entry["imgs"] = urls
+			if _log_image_enabled:
+				for url_v in urls:
+					_ensure_log_image(String(url_v))
 		_log_entries.append(entry)
 		_log_lines.append(String(entry["display"]))
 		while _log_entries.size() > 2000:
@@ -2499,12 +2801,17 @@ func _log_message(channel: String, plain: String, raw: String = "") -> void:
 			# login flood is hundreds of lines, and append_text
 			# plus a console print per line stalled the main
 			# thread (2026-12-25 gate freeze report).
-			if _log_pending_bbcode == "":
+			if _log_pending_items.is_empty():
 				var bar := _log_label.get_v_scroll_bar()
 				_log_pending_was_bottom = true
 				if bar != null and bar.max_value > bar.page:
 					_log_pending_was_bottom = bar.value >= bar.max_value - bar.page - 36.0
-			_log_pending_bbcode += _log_entry_bbcode(entry) + "\n"
+			if entry.has("imgs") and _log_image_enabled:
+				_log_pending_items.append(entry)
+			else:
+				var bb := _log_entry_bbcode(entry) + "\n"
+				_log_pending_bbcode += bb
+				_log_pending_items.append(bb)
 		if _log_autosave:
 			_autosave_log_entry(entry)
 
@@ -10505,7 +10812,7 @@ func _graphics_candidates() -> Array:
 			# first, as the default skin.
 			var skin_names: Array = []
 			for skin in skins.get_directories():
-				if skin.to_lower() == "mine":
+				if skin.to_lower() == _skin_name.to_lower():
 					skin_names.push_front(skin)
 				else:
 					skin_names.append(skin)
@@ -10575,6 +10882,52 @@ func _asset_status() -> String:
 	return "\n".join(lines)
 
 
+func _assets_missing() -> Array:
+	# NeoPHI missing-assets judgement, function-based for PHIA's
+	# wider layouts: no chip sheets, no character graphics, or
+	# no selected skin folder anywhere.
+	if _no_graphics:
+		return []
+	var missing: Array = []
+	if _scan_chip_sheets().is_empty():
+		missing.append("chip_tofup")
+	if _scan_chara_graphics().is_empty():
+		missing.append("chara_tofup")
+	var skin_found := false
+	for root_v in _asset_bases():
+		var skins := _child_dir_ci(String(root_v), "Skins")
+		if skins != "" and _child_dir_ci(skins, _skin_name) != "":
+			skin_found = true
+			break
+	if not skin_found:
+		missing.append("Skins/" + _skin_name)
+	return missing
+
+
+static func assets_warning_text(warning: String, exe_path: String) -> String:
+	# NeoPHI assets_warning_text, PHIA wording ("?" solid, not
+	# the yellow square).
+	var text := warning + "\n\n"
+	text += "グラフィックスが読めないため、キャラクターやオブジェは「？」で表示され、マップチップの色や質感も再現されません。\n\n"
+	text += "zip の中身をすべて同じフォルダに展開し、chip_* / chara_* / Skins フォルダがアプリの隣にある状態で起動してください。"
+	if exe_path.contains("AppTranslocation"):
+		text += "\n\nmacOS の隔離機能でアプリが一時フォルダから起動しているため、隣のフォルダが読めません。Finder で PHIA.app を別のフォルダへ移動してから起動し直してください。"
+	return text
+
+
+func _show_assets_warning() -> void:
+	if _assets_warning == "":
+		return
+	_show_generic("グラフィックスが見つかりません")
+	var lab := Label.new()
+	lab.text = assets_warning_text(_assets_warning,
+		OS.get_executable_path())
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lab.custom_minimum_size.x = 520
+	_generic_box.add_child(lab)
+	_generic_close_button()
+
+
 func _graphics_status() -> String:
 	_graphics_status_text = _asset_status()
 	if _camera_guide != null:
@@ -10619,6 +10972,34 @@ func _graphic_paths(name: String) -> Array:
 	return _graphic_index.get((name + ".bmp").to_lower(), [])
 
 
+var _alias_cache: Dictionary = {}
+var _alias_loaded := false
+
+
+func _alias_graphic(chara_name: String) -> String:
+	# NeoPHI chara/*.ali: "<graphic> <alias>" lines; an actor
+	# whose name is an alias resolves to that graphic even when
+	# the named graphic itself has no BMP.
+	if chara_name == "":
+		return ""
+	if not _alias_loaded:
+		_alias_loaded = true
+		for dir_v in _graphics_candidates():
+			var da := DirAccess.open(String(dir_v))
+			if da == null:
+				continue
+			for file_name in da.get_files():
+				if not file_name.to_lower().ends_with(".ali"):
+					continue
+				var bytes := FileAccess.get_file_as_bytes(
+					String(dir_v).path_join(file_name))
+				for line in Cp932.decode(bytes).split("\n"):
+					var parts := line.strip_edges().split(" ", false)
+					if parts.size() >= 2 and not _alias_cache.has(parts[1]):
+						_alias_cache[parts[1]] = parts[0]
+	return String(_alias_cache.get(chara_name, ""))
+
+
 func _find_graphic_uncached(name: String) -> String:
 	var paths := _graphic_paths(name)
 	if paths.is_empty():
@@ -10643,6 +11024,76 @@ const _DEFAULT_GRA_BY_CODE := {
 	0x80: "LANU_Oyaji", 0x81: "Defboardobj", 0x82: "Defmagicobj",
 	0x70: "LANU_Oyaji", 0x75: "Defboardobj",
 }
+
+# NeoPHI game_assets DEFAULT_GRA: type code -> Chara/Index.txt key.
+# The fixed table above stays as the last fallback when no skin
+# Index.txt can be read (bundled/no-skin behaviour unchanged).
+const _DEFAULT_GRA_KEY_BY_CODE := {
+	0x00: "人・銅像", 0x01: "知的生物", 0x02: "獣",
+	0x03: "狂戦士", 0x04: "魔法生物", 0x05: "アンデッド",
+	0x06: "精神体", 0x07: "イレイザー", 0x40: "setcg使用キャラ",
+	0x80: "生物", 0x81: "看板", 0x82: "魔法エフェクト",
+	0x70: "アニメオブジェ", 0x75: "アニメなしオブジェ",
+}
+
+
+func _skin_default_gra(code: int) -> Dictionary:
+	# NeoPHI _default_chara_path: selected skin's Chara/Index.txt
+	# decides the initial graphic per type code.  Returns
+	# {name, path} or {} (caller falls to the fixed table).
+	# Unknown codes use the 知的生物 key, as in NeoPHI.
+	var key := String(_DEFAULT_GRA_KEY_BY_CODE.get(code, "知的生物"))
+	for root_v in _asset_bases():
+		var root := String(root_v)
+		var skins := _child_dir_ci(root, "Skins")
+		if skins == "":
+			continue
+		var skin_dir := _child_dir_ci(skins, _skin_name)
+		if skin_dir == "":
+			continue
+		var chara_dir := _child_dir_ci(skin_dir, "Chara")
+		if chara_dir == "":
+			continue
+		var index_path := _child_file_ci(chara_dir, "Index.txt")
+		if index_path == "":
+			continue
+		var cache_key := index_path + "|" + key
+		if _skin_index_cache.has(cache_key):
+			var hit: Dictionary = _skin_index_cache[cache_key]
+			if not hit.is_empty():
+				return hit
+			continue
+		var parsed := SkinFiles.parse_index_txt(
+			SkinFiles.decode_text_file(
+				FileAccess.get_file_as_bytes(index_path)))
+		var value := String((parsed.get("map", {}) as Dictionary).get(key, "")).strip_edges()
+		var found := {}
+		if value != "" and not value.contains("..") \
+				and not value.contains("\\") and not value.contains(":") \
+				and not value.begins_with("/"):
+			# (a) same Chara folder (subfolder values resolved
+			# case-insensitively per segment), (b) <root>/chara/,
+			# (c) any graphics candidate by bare name.
+			var parts := value.split("/", false)
+			var dir := chara_dir
+			for i in parts.size() - 1:
+				dir = _child_dir_ci(dir, String(parts[i]))
+				if dir == "":
+					break
+			var cand := _child_file_ci(dir, String(parts[parts.size() - 1])) if dir != "" else ""
+			if cand == "":
+				var root_chara := _child_dir_ci(root, "chara")
+				if root_chara != "":
+					cand = _child_file_ci(root_chara, value.get_file())
+			if cand == "":
+				cand = _find_graphic(value.get_file().get_basename())
+			if cand != "":
+				found = {"name": value.get_file().get_basename(),
+					"path": cand}
+		_skin_index_cache[cache_key] = found
+		if not found.is_empty():
+			return found
+	return {}
 
 
 func _build_unknown_question(root: Node3D) -> bool:
@@ -10834,6 +11285,13 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 	# graphic (_DEFAULT_GRA_BY_CODE, skin Chara/Index.txt).
 	var graphic := String(actor.get("graphic", "")).strip_edges()
 	var path := _find_graphic(graphic)
+	if path == "":
+		var alias := _alias_graphic(String(actor.get("name", "")).strip_edges())
+		if alias != "":
+			var apath := _find_graphic(alias)
+			if apath != "":
+				graphic = alias
+				path = apath
 	if actor.has("img_override"):
 		# Sample-only synthetic sheet (morph interpolation):
 		# graphic carries a unique cache-key name.
@@ -10874,7 +11332,14 @@ func _build_voxel_actor(root: Node3D, actor: Dictionary, enhanced: bool = true) 
 		# Bundled skin defaults, by #m57 type code.
 		var dgra := String(_DEFAULT_GRA_BY_CODE.get(
 			int(actor.get("default_code", 1)), "LANU_Oyaji"))
-		var dpath := _find_graphic(dgra)
+		var dpath := ""
+		var skin_gra := _skin_default_gra(
+			int(actor.get("default_code", 1)))
+		if not skin_gra.is_empty():
+			dgra = String(skin_gra["name"])
+			dpath = String(skin_gra["path"])
+		else:
+			dpath = _find_graphic(dgra)
 		if dpath == "" and dgra != "LANU_Oyaji":
 			# Initial graphic itself is missing from the
 			# folders at hand (e.g. no skin Chara folder):
@@ -11206,6 +11671,7 @@ void fragment() {
 		m.render_priority = 1
 		_mats["__contact_shadow"] = m
 	mi.material_override = _mats["__contact_shadow"]
+	mi.name = "ContactShadow"
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 
@@ -14047,6 +14513,92 @@ const _BYTE_TO_CHIP_ID := {
 # collapses them), so indistinguishability holds by construction.
 
 
+func _find_character_entry(host: String, port: int, uid: String) -> Dictionary:
+	# Match a registered character by ID + address, accepting
+	# the domain, the raw .phirc IP, or the domain's current
+	# resolution (NeoPHI domain handling).
+	var resolved := PhiCharacters.resolve_domain(host)
+	for entry_v in _character_entries():
+		var entry: Dictionary = entry_v
+		if String(entry.get("id", "")) != uid \
+				or int(entry.get("port", 0)) != port:
+			continue
+		var ehost := String(entry.get("host", ""))
+		var raw := String(entry.get("raw_host", ehost))
+		if ehost == host or raw == host \
+				or (resolved != "" and raw == resolved):
+			return entry
+	return {}
+
+
+func _record_domain_for_connect(host: String, port: int, uid: String) -> void:
+	# NeoPHI: connecting by domain re-records that domain for
+	# the matching registration and updates the .phirc IP when
+	# resolution has moved.  No registration -> nothing (the
+	# auto-register path records it after login instead).
+	if PhiCharacters.is_ip_literal(host):
+		return
+	var entry := _find_character_entry(host, port, uid)
+	if entry.is_empty() or String(entry.get("root", "")) == "":
+		return
+	var resolved := PhiCharacters.resolve_domain(host)
+	PhiCharacters.write_phirc(String(entry["root"]),
+		String(entry.get("display_name", entry.get("name", ""))),
+		uid, resolved if resolved != "" else host, port,
+		String(entry.get("sub_host", "")),
+		int(entry.get("sub_port", 0)), host)
+	_character_entries_dirty = true
+
+
+func _rewrite_phirc_transfer(uid: String, origin_host: String,
+		origin_port: int, dest_host: String, dest_port: int) -> void:
+	# NeoPHI world-transfer follow: registrations pointing at
+	# the origin move to the destination, with the origin as
+	# the 3rd-line return address.
+	if uid == "" or dest_host == "" or dest_port <= 0:
+		return
+	var resolved_origin := PhiCharacters.resolve_domain(origin_host)
+	for entry_v in _character_entries():
+		var entry: Dictionary = entry_v
+		if String(entry.get("id", "")) != uid:
+			continue
+		var raw := String(entry.get("raw_host", entry.get("host", "")))
+		if int(entry.get("port", 0)) != origin_port:
+			continue
+		if raw != origin_host and String(entry.get("host", "")) != origin_host \
+				and (resolved_origin == "" or raw != resolved_origin):
+			continue
+		if String(entry.get("root", "")) == "":
+			continue
+		PhiCharacters.write_phirc(String(entry["root"]),
+			String(entry.get("display_name", entry.get("name", ""))),
+			uid, dest_host, dest_port, raw, origin_port)
+		_character_entries_dirty = true
+
+
+func _maybe_auto_register(tab: Dictionary, announced: String) -> void:
+	# NeoPHI stage 134: a hand-typed ID with no registration is
+	# registered once the server announces the character name.
+	# Only ID + address are saved, never a password.
+	if not bool(tab.get("auto_register_pending", false)):
+		return
+	tab["auto_register_pending"] = false
+	var host := String(tab.get("host", ""))
+	var port := int(tab.get("port", 0))
+	var uid := String(tab.get("char_id", ""))
+	if announced == "" or host == "" or uid == "":
+		return
+	if not _find_character_entry(host, port, uid).is_empty():
+		return
+	var saved := _save_character_data(announced, uid, host, port)
+	if saved == "":
+		_log_message("error",
+			"キャラクターの自動登録に失敗しました。ID %s を控えてください" % uid)
+	else:
+		_log_message("system", "キャラクターを登録しました: " + saved)
+		_refresh_characters()
+
+
 func _on_connect_pressed() -> void:
 	var host := _host_edit.text.strip_edges()
 	var port_text := _to_half_digits(_port_edit.text.strip_edges())
@@ -14098,6 +14650,7 @@ func _on_connect_pressed() -> void:
 			break
 	tab["title"] = display_name
 	_net = PhiNet.new()
+	_net.wire_trace = _wire_trace
 	_net.map_size = 57
 	_net.desired_map_size = _view_size
 	tab["net"] = _net
@@ -14116,6 +14669,9 @@ func _on_connect_pressed() -> void:
 	_chrome_visible = true
 	_refresh_connection_chrome()
 	_log_message("system", "%s:%d に接続します..." % [host, port])
+	_record_domain_for_connect(host, port, uid)
+	tab["auto_register_pending"] = \
+		_find_character_entry(host, port, uid).is_empty()
 	_net.connect_to(host, port, uid)
 
 
@@ -14322,6 +14878,8 @@ func _on_net_event(event: Dictionary) -> void:
 					_bigmap_attempts = 0
 					_newmap_fell_back = false
 					_bigmap_fell_back = false
+					if not _tabs.is_empty():
+						_maybe_auto_register(_tabs[_active_tab], announced)
 					print("PHIA online: login ", _self_name)
 			if event.has("mapset"):
 				if _mapset != String(event["mapset"]):
@@ -14366,6 +14924,13 @@ func _on_net_event(event: Dictionary) -> void:
 			# rebuilding every intermediate board inside the
 			# receive loop froze the client (2026-12-25).
 			_pending_map = event
+			if not _ext_redeclared and _net != null:
+				# NeoPHI: login-time declarations can miss because
+				# the character is not on the board yet; redeclare
+				# once on the first map.
+				_ext_redeclared = true
+				for ext in ["pet=1", "job=1", "big=1", "edge=1", "scene=1", "tod=1"]:
+					_net.send_line("#ex-" + ext)
 		"jobSelf":
 			_self_job = String(event.get("job", ""))
 			_self_sex = String(event.get("sex", ""))
@@ -14412,6 +14977,15 @@ func _on_net_event(event: Dictionary) -> void:
 		"mode":
 			if event.has("more"):
 				_in_more = bool(event.get("more", false))
+			if event.has("attack"):
+				_mode_attack = bool(event["attack"])
+			if event.has("magic"):
+				_mode_magic = bool(event["magic"])
+			if event.has("list") and not bool(event["list"]):
+				_list_active = false
+				if _list_panel != null:
+					_list_panel.visible = false
+			_update_status_bars()
 		"edit":
 			_on_edit_event(String(event.get("mode", "")))
 		"list":
@@ -14424,6 +14998,8 @@ func _on_net_event(event: Dictionary) -> void:
 				else:
 					_show_list_panel(lines)
 		"transferConfirm":
+			_held_moves.clear()
+			_mouse_move_queue.clear()
 			var dlg := ConfirmationDialog.new()
 			dlg.dialog_text = "別のホスト %s:%d へ世界移動しますか？" % [
 				String(event.get("host", "")), int(event.get("port", 0))]
@@ -14446,6 +15022,21 @@ func _on_net_event(event: Dictionary) -> void:
 			_newmap_fell_back = false
 			_bigmap_fell_back = false
 			_held_moves.clear()
+			_mouse_move_queue.clear()
+			_scene_phantom = false
+			_ext_redeclared = false
+			if _automap_rect != null:
+				_automap_rect.visible = _automap_enabled
+			# Persist destination in the tab so reconnect goes
+			# to the new world, not back to the origin; rewrite
+			# the .phirc the same way (origin = return address).
+			if not _tabs.is_empty():
+				var atab: Dictionary = _tabs[_active_tab]
+				_rewrite_phirc_transfer(String(atab.get("char_id", "")),
+					String(atab.get("host", "")), int(atab.get("port", 0)),
+					String(event.get("host", "")), int(event.get("port", 0)))
+				atab["host"] = String(event.get("host", ""))
+				atab["port"] = int(event.get("port", 0))
 			if _chat_edit != null and _chat_edit.has_focus():
 				_chat_edit.release_focus()
 			_camera_focus_valid = false
@@ -15150,6 +15741,10 @@ func _clear_world() -> void:
 
 
 func _apply_map(event: Dictionary) -> void:
+	# A newer board supersedes any deferred far cells from
+	# the previous one; finishing those afterwards would
+	# rebuild the stale board over the new one.
+	_deferred_rebuild = {}
 	_mark_redraw()
 	_repeat_on_map()
 	if not _tabs.is_empty():
@@ -15817,11 +16412,35 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		_slab_nodes.append(_no_fade(_box(self, Vector3(0, -0.62, 0),
 			Vector3(w - 0.04, 0.55, h - 0.04), Color.BLACK)))
 	_prof["slab"] = float(_prof.get("slab", 0.0)) + float(Time.get_ticks_usec() - _pt) / 1000.0
-	# Cells diff.
+	# Cells diff.  Build centre-out (Chebyshev rings from the
+	# player) so the budget deferral below only ever postpones
+	# far cells: on a low-spec PC one synchronous rebuild of
+	# the entering column blocked input and rendering for the
+	# whole apply (VM bench 21x15: apply avg ~101ms, cells
+	# ~99ms of it, ~30 cells built per step), which read as
+	# input delay even though the move itself was sent at
+	# once.  Cells beyond the central 9x9 that would exceed
+	# the per-frame budget keep their old holder (or the black
+	# slab for a brand-new cell) for one frame and finish in
+	# the deferred pass; the glide and the next key press are
+	# not held up by the far edge of the board.
 	var seen_cells := {}
 	_water_nodes.clear()
-	for y in h:
-		for x in w:
+	var build_started := Time.get_ticks_usec()
+	var built_this_pass := 0
+	var deferred_cells := 0
+	var cell_order: Array = []
+	var max_ring := maxi(w, h)
+	for ring in range(max_ring + 1):
+		for y in h:
+			for x in w:
+				if maxi(absi(x - self_cell.x),
+						absi(y - self_cell.y)) == ring:
+					cell_order.append(Vector2i(x, y))
+	for cell_pos_v in cell_order:
+		var x: int = (cell_pos_v as Vector2i).x
+		var y: int = (cell_pos_v as Vector2i).y
+		if true:
 			var abs_key := "%d,%d" % [_origin.x + x, _origin.y + y]
 			seen_cells[abs_key] = true
 			var _st0 := Time.get_ticks_usec()
@@ -15849,6 +16468,14 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 					_vis_fade_apply(abs_key)
 				_prof["reused_cells"] = float(_prof.get("reused_cells", 0.0)) + 1.0
 				continue
+			if _online and _ondemand_render_ok() and built_this_pass >= 8 \
+					and maxi(absi(x - self_cell.x),
+						absi(y - self_cell.y)) > 4 \
+					and float(Time.get_ticks_usec()
+						- build_started) / 1000.0 > _rebuild_budget_ms:
+				deferred_cells += 1
+				continue
+			built_this_pass += 1
 			var old_holder: Node3D = null
 			var old_built := _origin
 			var old_built_dims := Vector2i(w, h)
@@ -16109,6 +16736,10 @@ func _rebuild_board(event: Dictionary, w: int, h: int, cells: Array,
 		if not _fast_mode:
 			_update_roofs(10.0)
 	_pt = _prof_add("edges", _pt)
+	if deferred_cells > 0:
+		_deferred_rebuild = {"event": event, "w": w, "h": h,
+			"cells": cells, "objects": objects}
+		_mark_redraw()
 	_prev_chip_ids = chip_ids.duplicate()
 	_prev_board_w = w
 	_prev_board_h = h
@@ -17077,6 +17708,11 @@ func _update_pets(delta: float) -> void:
 		if hop > 0.0:
 			_pets_moving = true
 		node2.position = pet_pos + Vector3(0, hop_y + bob, 0)
+		# Shadow stays on the ground while the pet hops/bobs
+		# (NeoPHI stage146); root scale is 0.68.
+		var shadow := node2.get_node_or_null("ContactShadow") as Node3D
+		if shadow != null:
+			shadow.position.y = 0.012 - (hop_y + bob) / 0.68
 		node2.rotation_degrees.y = {"S": 0.0, "E": 90.0, "N": 180.0, "W": -90.0}.get(face, 0.0)
 		if "modulate" in node2:
 			node2.modulate = Color(1, 1, 1, 1.0) if bool(pet.get("active", false)) else Color(0.75, 0.75, 0.8, 0.55)
@@ -17538,7 +18174,9 @@ func _load_neophi_ini_common() -> void:
 			_list_shortcut_f[i] = String(cfg.get_value("Shortcut", "ListModeShortcutF%02d" % (i + 8), "."))
 		_alt_g_word = String(cfg.get_value("Shortcut", "AltGWord", _alt_g_word))
 		_loud_asterisk = clampi(int(cfg.get_value("Edit", "LoudlyByAsterisk", 0)), 0, 2)
+		_skin_name = String(cfg.get_value("Skin", "SkinName", _skin_name))
 		_party_ctrl = bool(cfg.get_value("Edit", "PartyTalkByCtrl", true))
+		_wire_trace = bool(cfg.get_value("Debug", "WireTrace", false))
 		_log_delete_tag = bool(cfg.get_value("Log", "LogSaveDeleteTag", false))
 		_log_save_time = bool(cfg.get_value("Log", "LogSaveTextWithTime", true))
 		_bgm_enabled = bool(cfg.get_value("Sound", "PlayBgm", true))
@@ -17600,8 +18238,14 @@ func _load_config(path: String = "") -> bool:
 	_log_filter_on = bool(cfg.get_value("phia", "log_filter", true))
 	_log_autosave = bool(cfg.get_value("phia", "log_autosave", false))
 	_master_always = bool(cfg.get_value("phia", "master_always", false))
-	_move_repeat_ms = clampi(int(cfg.get_value("phia", "move_repeat_ms", 60)), 0, 500)
-	_move_repeat_start_ms = clampi(int(cfg.get_value("phia", "move_repeat_start_ms", 200)), 0, 1000)
+	# Only override the NeoPHI.ini values read above when
+	# phia.ini actually carries the keys; the shipped default
+	# phia.ini otherwise reset a longer MoveRepeatStartMs the
+	# user set in NeoPHI back to 200 on every PHIA launch.
+	if cfg.has_section_key("phia", "move_repeat_ms"):
+		_move_repeat_ms = clampi(int(cfg.get_value("phia", "move_repeat_ms", 60)), 0, 500)
+	if cfg.has_section_key("phia", "move_repeat_start_ms"):
+		_move_repeat_start_ms = clampi(int(cfg.get_value("phia", "move_repeat_start_ms", 200)), 0, 1000)
 	_log_font_manual = clampi(int(cfg.get_value("phia", "log_font", 0)), 0, 48)
 	_chat_font_manual = clampi(int(cfg.get_value("phia", "chat_font", 0)), 0, 48)
 	if float(cfg.get_value("phia", "log_w", 0)) > 0.0:
@@ -17675,6 +18319,8 @@ func _load_config(path: String = "") -> bool:
 			_void_style = "trans" if _void_style in ["black", "hatch"] \
 				else "hatchtrans"
 	_camera_fixed = bool(cfg.get_value("phia", "camera_fixed", false))
+	if cfg.has_section_key("Debug", "WireTrace"):
+		_wire_trace = bool(cfg.get_value("Debug", "WireTrace", false))
 	if _camera_fixed:
 		_yaw = 0.0
 		_yaw_target = 0.0
@@ -17787,7 +18433,7 @@ func _save_config() -> void:
 	# names as NeoPHI.ini); PHIA-only values stay in [phia].
 	cfg.set_value("Connection", "Host", _host_edit.text if _host_edit != null else String(_config.get("host", "")))
 	cfg.set_value("Connection", "Port", int(_port_edit.text) if _port_edit != null and _port_edit.text.is_valid_int() else 20017)
-	cfg.set_value("Skin", "SkinName", "Mine")
+	cfg.set_value("Skin", "SkinName", _skin_name)
 	cfg.set_value("Map", "MapSize", _view_size)
 	cfg.set_value("Map", "ZoomMode", _map_zoom_mode)
 	cfg.set_value("Map", "ZoomFixed", _map_zoom_fixed)
@@ -17812,6 +18458,9 @@ func _save_config() -> void:
 	cfg.set_value("Sound", "PlayBgm", _bgm_enabled)
 	cfg.set_value("Sound", "PlayBgmDeactivate", _bgm_deactivate)
 	cfg.set_value("MasterMagic", "MasterMagicMenu", _master_always)
+	# NeoPHI: saving must not erase an enabled WireTrace.
+	if _wire_trace:
+		cfg.set_value("Debug", "WireTrace", true)
 	var save_dir := _config_file_path.get_base_dir()
 	if save_dir != "":
 		DirAccess.make_dir_recursive_absolute(
@@ -17971,10 +18620,19 @@ func _cycle_view_size() -> void:
 
 
 func _record_automap(w: int, h: int, cells: Array) -> void:
+	if _scene_phantom:
+		return
+	# NeoPHI world key is host:port + land name, so same-named
+	# worlds on different servers do not merge.
 	var world := _world_name if _world_name != "" else "(unknown)"
+	if _net != null and _net.host != "":
+		world = "%s:%d/%s" % [_net.host, _net.port, world]
 	if world != _automap_world:
 		_automap_world = world
-		_automap_cells = (_automap_store.get(world, {}) as Dictionary).duplicate()
+		# Fall back to the pre-host-key record once (migration).
+		var bare := _world_name if _world_name != "" else "(unknown)"
+		_automap_cells = (_automap_store.get(world,
+			_automap_store.get(bare, {})) as Dictionary).duplicate()
 	var changed := false
 	for y in h:
 		for x in w:
@@ -17997,15 +18655,8 @@ func _record_automap(w: int, h: int, cells: Array) -> void:
 		_automap_image_pending = true
 
 
-func _update_automap_image() -> void:
-	if _automap_rect == null:
-		return
-	var img := Image.create(63, 63, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0.03, 0.04, 0.07, 0.72))
-	# Every terrain byte has an automap colour (NeoPHI form);
-	# unlisted bytes fell back to flat grey and covered the
-	# whole recorded area (2026-12-23 live report).
-	var colors := {
+func _automap_colors() -> Dictionary:
+	return {
 		0x23: Color(0.55, 0.35, 0.25), 0x48: Color(0.6, 0.62, 0.65),
 		0x40: Color(0.45, 0.42, 0.4), 0x5F: Color(0.2, 0.45, 0.8),
 		0x5E: Color(0.2, 0.45, 0.8), 0x54: Color(0.2, 0.55, 0.25),
@@ -18020,6 +18671,74 @@ func _update_automap_image() -> void:
 		0x21: Color(0.75, 0.7, 0.55), 0x61: Color(0.75, 0.7, 0.55),
 		0x24: Color(0.55, 0.35, 0.25), 0x5A: Color(0.6, 0.62, 0.65),
 	}
+
+
+func _automap_overall_image(cells: Dictionary,
+		focus_min: Variant = null, focus_max: Variant = null,
+		mark: Variant = null) -> Image:
+	# NeoPHI automap window overall view: every recorded cell
+	# of the world (or one segment) in one picture, current
+	# position marked when known.
+	if cells.is_empty():
+		var empty := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+		empty.fill(Color(0.03, 0.04, 0.07, 1.0))
+		return empty
+	var min_p := Vector2i(1 << 30, 1 << 30)
+	var max_p := Vector2i(-(1 << 30), -(1 << 30))
+	if focus_min != null and focus_max != null:
+		min_p = (focus_min as Vector2i) - Vector2i(2, 2)
+		max_p = (focus_max as Vector2i) + Vector2i(2, 2)
+	else:
+		for key_v in cells:
+			var parts := String(key_v).split(",")
+			if parts.size() != 2:
+				continue
+			var cell := Vector2i(int(parts[0]), int(parts[1]))
+			min_p = Vector2i(mini(min_p.x, cell.x), mini(min_p.y, cell.y))
+			max_p = Vector2i(maxi(max_p.x, cell.x), maxi(max_p.y, cell.y))
+	var w := maxi(1, max_p.x - min_p.x + 1)
+	var h := maxi(1, max_p.y - min_p.y + 1)
+	var px := clampi(560 / maxi(w, h), 1, 8)
+	var img := Image.create(w * px, h * px, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.03, 0.04, 0.07, 1.0))
+	var colors := _automap_colors()
+	for key_v in cells:
+		var parts := String(key_v).split(",")
+		if parts.size() != 2:
+			continue
+		var cell := Vector2i(int(parts[0]), int(parts[1]))
+		if cell.x < min_p.x or cell.x > max_p.x \
+				or cell.y < min_p.y or cell.y > max_p.y:
+			continue
+		var chip := int(cells[key_v])
+		if chip == 0x3F:
+			continue
+		var col: Color = colors.get(chip, Color(0.75, 0.7, 0.55))
+		img.fill_rect(Rect2i((cell.x - min_p.x) * px,
+			(cell.y - min_p.y) * px, px, px), col)
+	if mark != null:
+		var mp := mark as Vector2i
+		if mp.x >= min_p.x and mp.x <= max_p.x \
+				and mp.y >= min_p.y and mp.y <= max_p.y:
+			var cx := (mp.x - min_p.x) * px + px / 2
+			var cy := (mp.y - min_p.y) * px + px / 2
+			for d in [Vector2i(0, -2), Vector2i(0, 2), Vector2i(-2, 0), Vector2i(2, 0)]:
+				var q: Vector2i = Vector2i(cx, cy) + (d as Vector2i)
+				if q.x >= 0 and q.y >= 0 and q.x < img.get_width() and q.y < img.get_height():
+					img.set_pixel(q.x, q.y, Color.WHITE)
+			img.fill_rect(Rect2i(cx - 1, cy - 1, 3, 3), Color(1.0, 0.25, 0.25))
+	return img
+
+
+func _update_automap_image() -> void:
+	if _automap_rect == null:
+		return
+	var img := Image.create(63, 63, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.03, 0.04, 0.07, 0.72))
+	# Every terrain byte has an automap colour (NeoPHI form);
+	# unlisted bytes fell back to flat grey and covered the
+	# whole recorded area (2026-12-23 live report).
+	var colors := _automap_colors()
 	var self_abs := _origin + _player_cell
 	for dy in range(-31, 32):
 		for dx in range(-31, 32):
@@ -18144,6 +18863,103 @@ func _refresh_mouse_cursor() -> void:
 			Input.CURSOR_ARROW, cursor["hotspot"])
 
 
+func _mouse_cell_delta(screen_pos: Vector2) -> Vector2i:
+	# Cell offset from the player for a screen position, or
+	# (99,99) when it cannot be determined / is out of the
+	# NeoPHI +-3 mouse-move range.
+	if not _online or _camera == null or _player_cell.x < 0:
+		return Vector2i(99, 99)
+	var from := _camera.project_ray_origin(screen_pos)
+	var dir := _camera.project_ray_normal(screen_pos)
+	if absf(dir.y) < 0.001:
+		return Vector2i(99, 99)
+	var t := -from.y / dir.y
+	if t < 0.0:
+		return Vector2i(99, 99)
+	var hit := from + dir * t
+	var cell := Vector2i(
+		int(round(hit.x + float(_map_w - 1) / 2.0)),
+		int(round(hit.z + float(_map_h - 1) / 2.0)))
+	var delta := cell - _player_cell
+	if absi(delta.x) > 3 or absi(delta.y) > 3:
+		return Vector2i(99, 99)
+	return delta
+
+
+func _mouse_hold_keys_for(delta: Vector2i) -> Array:
+	var keys: Array = []
+	if delta.y < 0:
+		keys.append("8")
+	elif delta.y > 0:
+		keys.append("2")
+	if delta.x < 0:
+		keys.append("4")
+	elif delta.x > 0:
+		keys.append("6")
+	return keys
+
+
+func _start_mouse_hold(screen_pos: Vector2) -> bool:
+	# NeoPHI _start_mouse_hold: left press inside +-3 sends one
+	# step at once and repeats while held.  Right-drag camera
+	# rotation is untouched; left-drag rotates only when no
+	# hold started (outside range / offline).
+	if _list_active or (_chat_edit != null and _chat_edit.has_focus()):
+		return false
+	var delta := _mouse_cell_delta(screen_pos)
+	if delta == Vector2i(99, 99) or delta == Vector2i.ZERO:
+		return false
+	_mouse_held = true
+	_mouse_hold_keys = _mouse_hold_keys_for(delta)
+	_mouse_hold_mods = "ctrl" if Input.is_key_pressed(KEY_CTRL) \
+		else "shift" if Input.is_key_pressed(KEY_SHIFT) else "none"
+	_mouse_press_start_msec = Time.get_ticks_msec()
+	_mouse_steps_sent = 0
+	_mouse_last_pos = screen_pos
+	_mouse_move_queue.clear()
+	_mouse_send_step()
+	return true
+
+
+func _mouse_send_step() -> void:
+	if not _mouse_held or _mouse_hold_keys.is_empty():
+		return
+	var key := String(_mouse_hold_keys[0])
+	if _mouse_hold_keys.size() > 1:
+		# Diagonal: alternate vertical/horizontal, as keys do.
+		key = String(_mouse_hold_keys[1 if _mouse_diag_flip else 0])
+		_mouse_diag_flip = not _mouse_diag_flip
+	_send_move_step(key, _mouse_hold_mods)
+	_mouse_steps_sent += 1
+	_mouse_last_repeat = Time.get_ticks_msec()
+
+
+func _mouse_repeat_tick() -> void:
+	# NeoPHI _mouse_repeat_start_tick + fallback: second step
+	# waits the repeat-start delay; later steps pace at the
+	# repeat interval and need a map reply or 500ms fallback.
+	if not _mouse_held:
+		return
+	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_mouse_held = false
+		return
+	if _list_active or (_chat_edit != null and _chat_edit.has_focus()):
+		return
+	var now := Time.get_ticks_msec()
+	if _mouse_steps_sent == 1 and _move_repeat_start_ms > 0 \
+			and now - _mouse_press_start_msec < _repeat_effective_start():
+		return
+	if now - _mouse_last_repeat < maxi(_move_repeat_ms, 16):
+		return
+	if _mouse_steps_sent > 1 and not _held_map_since_send \
+			and now - _mouse_last_repeat < 500:
+		return
+	var delta := _mouse_cell_delta(_mouse_last_pos)
+	if delta != Vector2i(99, 99) and delta != Vector2i.ZERO:
+		_mouse_hold_keys = _mouse_hold_keys_for(delta)
+	_mouse_send_step()
+
+
 func _mouse_move_to(screen_pos: Vector2) -> void:
 	if not _online or _camera == null or _player_cell.x < 0:
 		return
@@ -18158,8 +18974,12 @@ func _mouse_move_to(screen_pos: Vector2) -> void:
 	var cell := Vector2i(
 		int(round(hit.x + float(_map_w - 1) / 2.0)),
 		int(round(hit.z + float(_map_h - 1) / 2.0)))
-	var dx := clampi(cell.x - _player_cell.x, -3, 3)
-	var dy := clampi(cell.y - _player_cell.y, -3, 3)
+	var dx := cell.x - _player_cell.x
+	var dy := cell.y - _player_cell.y
+	# NeoPHI: clicks outside +-3 are invalid (cursor already
+	# shows that); clamping walked up to 6 steps instead.
+	if absi(dx) > 3 or absi(dy) > 3:
+		return
 	_mouse_move_queue.clear()
 	while dx != 0 or dy != 0:
 		if absi(dx) >= absi(dy) and dx != 0:
@@ -18349,7 +19169,12 @@ func _apply_fx(event: Dictionary) -> void:
 					_bgm_override += ".mid"
 			_refresh_bgm()
 		"scene":
-			pass  # phantom view: board only, no log notice
+			# Phantom view (NeoPHI stage152): suppress automap
+			# recording and hide the minimap while on.
+			_scene_phantom = args.strip_edges().begins_with("on")
+			if _automap_rect != null:
+				_automap_rect.visible = _automap_enabled and not _scene_phantom
+			_mark_redraw()
 		"img":
 			if parts.size() >= 4:
 				_fx_request_image(parts[0], parts[1], parts[2],
@@ -18423,8 +19248,14 @@ func _fx_show_image(where: String, bytes: PackedByteArray, dur: int) -> void:
 		return
 	var tex := ImageTexture.create_from_image(img)
 	if where == "L":
-		_image_rect.texture = tex
-		_image_panel.visible = true
+		# NeoPHI: FX log images go inline in the log, not a panel.
+		_flush_log_buffer()
+		if _log_label != null:
+			var key := "fximg:%d" % Time.get_ticks_msec()
+			_log_img_textures[key] = tex
+			_append_log_image_inline(key)
+			_log_label.append_text("\n")
+			_mark_redraw()
 	else:
 		_fx_image.texture = tex
 		_fx_image.visible = true
@@ -18453,25 +19284,13 @@ func _apply_disp_magic(event: Dictionary) -> void:
 
 
 func _maybe_log_image(text: String) -> void:
+	# Inline rendering is in _log_message/_append_log_entry_segments;
+	# this only kicks off fetches for lines that bypass the log
+	# entries.  No separate panel, no fetch chatter (NeoPHI).
 	if not _log_image_enabled:
 		return
-	var re := RegEx.new()
-	re.compile("/\\*img(?:age)?=(https?://[^\\s*]+)")
-	var m := re.search(text)
-	if m == null:
-		return
-	var url := m.get_string(1).trim_suffix(".,;:!?)]}")
-	var host := _host_edit.text.strip_edges().to_lower()
-	var parsed := url.split("://", false, 1)
-	if parsed.size() != 2:
-		return
-	var authority := parsed[1].split("/", false, 1)[0].split(":", false, 1)[0]
-	if authority.to_lower() != host:
-		_log("（画像は接続先と同じホストのみ取得します）")
-		return
-	_pending_image_url = url
-	_log("画像を取得中: " + url)
-	_image_http.request(url)
+	for span_v in PhiImages.tag_spans(text):
+		_ensure_log_image(String((span_v as Dictionary)["url"]))
 
 
 func _on_image_http_completed(result: int, code: int,
@@ -18511,31 +19330,19 @@ func _make_register_password() -> String:
 
 func _on_register_pressed() -> void:
 	var char_name := _reg_name_edit.text
-	var byte_len := Cp932.encode(char_name).size()
-	var name_error := ""
-	if byte_len < 2:
-		name_error = "名前が短すぎます。名前は半角英数で2文字以上にして下さい。"
-	elif byte_len > 31:
-		name_error = "名前が長すぎます。名前は半角英数で31文字以内にして下さい。"
-	elif char_name != char_name.strip_edges() or char_name.begins_with("#") or char_name.contains("/*") or char_name.contains("*/"):
-		name_error = "その名前は登録できません。入力しなおして下さい。"
-	else:
-		for i in char_name.length():
-			if char_name.unicode_at(i) > 127:
-				name_error = "名前に全角文字が含まれています。名前には半角の英数のみを使うことができます"
-				break
+	# NeoPHI validation (PhiCharacters.check_name / check_mail,
+	# Philly wording; halfwidth kana allowed).
+	var name_error := PhiCharacters.check_name(char_name)
 	if name_error != "":
 		_log(name_error)
 		_register_panel.visible = true
 		return
-	var mail := _reg_mail_edit.text.strip_edges()
-	for i in mail.length():
-		if mail.unicode_at(i) > 127:
-			_log("メールアドレスに全角文字が含まれています。メールアドレスは半角の英数のみを使うことができます")
-			_register_panel.visible = true
-			return
-	if not mail.contains("@"):
-		mail += "@"
+	var mail_check := PhiCharacters.check_mail(_reg_mail_edit.text.strip_edges())
+	if not bool(mail_check["ok"]):
+		_log(String(mail_check["error"]))
+		_register_panel.visible = true
+		return
+	var mail := String(mail_check["mail"])
 	_reg_mail_edit.text = mail
 	var host := ""
 	var port := 20017
@@ -18562,14 +19369,15 @@ func _on_register_pressed() -> void:
 		_tabs.append(_blank_tab(char_name))
 		tab_index = _tabs.size() - 1
 	_switch_tab(tab_index)
-	_register_state = {"name": char_name, "password": _make_register_password(),
-		"mail": mail, "host": host, "port": port, "answers": {}}
+	var reg_password := PhiCharacters.make_password()
+	_register_state = {"name": char_name, "password": reg_password,
+		"mail": mail, "host": host, "port": port,
+		"machine": PhiRegister.new(char_name, reg_password, mail)}
 	_net = PhiNet.new()
+	_net.wire_trace = _wire_trace
 	_net.map_size = 57
 	_net.desired_map_size = _view_size
-	_net.login_override = ["#open newuser", "#version-cli 05107100",
-		"#map-iv 15", "#status-iv 30",
-		"#ex-switch eagleeye=form", "#map"]
+	_net.login_override = PhiRegister.login_lines()
 	var tab := _ensure_tab()
 	tab["host"] = host
 	tab["port"] = port
@@ -18589,41 +19397,25 @@ func _on_register_pressed() -> void:
 	_net.connect_to(host, port, "newuser")
 
 func _feed_register(line: String) -> void:
+	# NeoPHI _on_register_line: PhiRegister state machine;
+	# failure closes the creation session gracefully.
 	if _register_state.is_empty() or _net == null:
 		return
-	if not line.begins_with("DM > "):
+	var machine: PhiRegister = _register_state.get("machine", null)
+	if machine == null:
 		return
-	var kind := ""
-	var answer := ""
-	if line.contains("enter your name"):
-		kind = "name"
-		answer = String(_register_state["name"])
-	elif line.contains("enter your password"):
-		kind = "password"
-		answer = String(_register_state["password"])
-	elif line.contains("E-Mail"):
-		kind = "mail"
-		answer = String(_register_state["mail"])
-	elif line.contains("select initial charactor graphic"):
-		kind = "graphic"
-		answer = "0"
-	elif line.begins_with("DM > OK ? [y/n]"):
-		kind = "confirm"
-		answer = "y"
-	if kind == "":
-		return
-	var answers: Dictionary = _register_state["answers"]
-	answers[kind] = int(answers.get(kind, 0)) + 1
-	if int(answers[kind]) > 3:
-		_log("登録に失敗しました（応答上限）")
+	for answer in machine.feed(line):
+		_net.send_line(answer)
+	if machine.failed:
 		_register_state = {}
-		return
-	_net.send_line(answer)
+		_log("--- キャラクターの作成に失敗しました ---")
+		_net.disconnect_graceful()
 
 
 func _on_registered(issued_id: String) -> void:
 	if issued_id == "":
 		return
+	_log("登録完了。発行ID: " + issued_id)
 	var char_name := String(_register_state.get("name", "キャラ"))
 	var host := String(_register_state.get("host", _host_edit.text))
 	var port := int(_register_state.get("port", int(_port_edit.text)))
@@ -18635,10 +19427,16 @@ func _on_registered(issued_id: String) -> void:
 				var saved2 := _save_character_data(char_name, issued_id, host, port, path)
 				_save_config()
 				_refresh_characters()
-				_log("キャラデータを保存しました: " + path.path_join(saved2 + ".chara")))
+				if saved2 == "":
+					_log("キャラデータを保存できませんでした。発行ID %s を控えてください" % issued_id)
+				else:
+					_log("キャラデータを保存しました: " + path.path_join(saved2 + ".chara")))
 	else:
 		var saved := _save_character_data(char_name, issued_id, host, port)
-		_log("登録完了。キャラデータを保存しました: " + saved)
+		if saved == "":
+			_log("キャラデータを保存できませんでした。発行ID %s を控えてください" % issued_id)
+		else:
+			_log("登録完了。キャラデータを保存しました: " + saved)
 	_host_edit.text = host
 	_port_edit.text = str(port)
 	_id_edit.text = issued_id
@@ -18646,14 +19444,23 @@ func _on_registered(issued_id: String) -> void:
 	_refresh_characters()
 	_refresh_presets(false)
 	_save_config()
+	# NeoPHI _finish_register: stay on the same connection,
+	# record the issued ID on the session/tab and send the
+	# remaining normal-session settings (no reconnect, and
+	# never #open newuser again).
 	if _net != null:
 		_net.login_override = []
-		_net.disconnect_graceful()
-	# Reconnect normally in the same tab once the register
-	# connection has closed.
-	await get_tree().create_timer(0.8).timeout
-	_online = false
-	_on_connect_pressed()
+		_net.char_id = issued_id
+		_net.map_size = 57
+		var tab := _ensure_tab()
+		tab["char_id"] = issued_id
+		tab["host"] = host
+		tab["port"] = port
+		tab["title"] = char_name
+		_refresh_tab_bar()
+		for line in PhiNet.post_register_lines(57):
+			_net.send_line(line)
+		_net.send_line("#map")
 
 
 func _save_log() -> void:
@@ -18768,6 +19575,44 @@ func _cycle_preview() -> void:
 
 func _build_menu_bar() -> void:
 	_build_neophi_menu_bar()
+
+
+var _load_tab_session := true
+
+
+func _restore_tab_session() -> void:
+	# NeoPHI TabSession.ini: reopen tabs unconnected with
+	# host/port/name/id (no password). Skipped in self-test /
+	# auto-connect so tests stay isolated.
+	if not _load_tab_session or _test_v012 or not _auto_connect.is_empty():
+		return
+	for entry in PhiTabSession.load_file():
+		var tab := _blank_tab(String(entry.get("name", "未接続")))
+		tab["host"] = String(entry.get("host", ""))
+		tab["port"] = int(entry.get("port", 0))
+		tab["char_id"] = String(entry.get("id", ""))
+		_tabs.append(tab)
+	if not _tabs.is_empty():
+		_active_tab = 0
+		var first: Dictionary = _tabs[0]
+		if String(first.get("host", "")) != "":
+			_host_edit.text = String(first["host"])
+			_port_edit.text = str(int(first["port"]))
+			_id_edit.text = String(first["char_id"])
+
+
+func _save_tab_session() -> void:
+	if _test_v012:
+		return
+	_save_active_tab()
+	var states: Array = []
+	for tab_v in _tabs:
+		var tab: Dictionary = tab_v
+		states.append({"host": String(tab.get("host", "")),
+			"port": int(tab.get("port", 0)),
+			"name": String(tab.get("self", tab.get("title", ""))),
+			"id": String(tab.get("char_id", ""))})
+	PhiTabSession.save_file(states)
 
 
 func _ensure_tab() -> Dictionary:
@@ -18947,6 +19792,25 @@ func _save_active_tab() -> void:
 	# (see _on_tab_net_event) and was a main gate-freeze cost.
 	tab["entries"] = _log_entries.duplicate()
 	tab["automap"] = _automap_cells.duplicate()
+	tab["status_values"] = _status_values.duplicate()
+	tab["hp_text"] = _hp_text
+	tab["cond_text"] = _cond_text
+	tab["cond_flags"] = _cond_flags.duplicate()
+	tab["self_job"] = _self_job
+	tab["self_sex"] = _self_sex
+	tab["self_pet"] = _self_pet.duplicate()
+	tab["users"] = _users.duplicate()
+	tab["priv_history"] = _priv_history.duplicate()
+	tab["jobs_by_chr"] = _jobs_by_chr.duplicate()
+	tab["scene_phantom"] = _scene_phantom
+	tab["tod_mode"] = _tod_mode
+	tab["tod_sec"] = _tod_sec
+	tab["tod_phase"] = _tod_phase
+	tab["current_exp"] = _current_exp
+	tab["mode_attack"] = _mode_attack
+	tab["mode_magic"] = _mode_magic
+	if _chat_edit != null:
+		tab["chat_draft"] = _chat_edit.text
 	_tab_save_dirty = false
 	_tab_save_msec = Time.get_ticks_msec()
 	if _self_name != "":
@@ -18956,6 +19820,10 @@ func _save_active_tab() -> void:
 func _switch_tab(index: int) -> void:
 	if index < 0 or index >= _tabs.size():
 		return
+	# NeoPHI stage158: held-move records and queued mouse steps
+	# must not leak into the newly shown character.
+	_held_moves.clear()
+	_mouse_move_queue.clear()
 	_flush_log_buffer()
 	if not _pending_map.is_empty() and not _tabs.is_empty():
 		(_tabs[_active_tab] as Dictionary)["last_map"] = _pending_map.duplicate()
@@ -18975,7 +19843,27 @@ func _switch_tab(index: int) -> void:
 	_log_lines = (tab["log"] as Array).duplicate()
 	_log_entries = (tab.get("entries", []) as Array).duplicate()
 	_automap_cells = (tab["automap"] as Dictionary).duplicate()
+	_status_values = (tab.get("status_values", {}) as Dictionary).duplicate()
+	_hp_text = String(tab.get("hp_text", ""))
+	_cond_text = String(tab.get("cond_text", ""))
+	_cond_flags = (tab.get("cond_flags", {}) as Dictionary).duplicate()
+	_self_job = String(tab.get("self_job", ""))
+	_self_sex = String(tab.get("self_sex", ""))
+	_self_pet = (tab.get("self_pet", {}) as Dictionary).duplicate()
+	_users = (tab.get("users", []) as Array).duplicate()
+	_priv_history = (tab.get("priv_history", []) as Array).duplicate()
+	_jobs_by_chr = (tab.get("jobs_by_chr", {}) as Dictionary).duplicate()
+	_scene_phantom = bool(tab.get("scene_phantom", false))
+	_tod_mode = String(tab.get("tod_mode", "off"))
+	_tod_sec = int(tab.get("tod_sec", 12 * 3600))
+	_tod_phase = String(tab.get("tod_phase", "day"))
+	_current_exp = int(tab.get("current_exp", -1))
+	_mode_attack = bool(tab.get("mode_attack", false))
+	_mode_magic = bool(tab.get("mode_magic", false))
+	if _chat_edit != null:
+		_chat_edit.text = String(tab.get("chat_draft", ""))
 	_rebuild_log_view()
+	_update_status_bars()
 	_chrome_visible = _online
 	_clear_world()
 	_board_sig = ""
@@ -19074,6 +19962,7 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 				tab["self"] = String(event["name"]).strip_edges()
 				tab["title"] = tab["self"]
 				tab["online"] = true
+				_maybe_auto_register(tab, String(tab["self"]))
 			if event.has("world"):
 				tab["world"] = String(event["world"])
 			if event.has("area"):
@@ -19097,6 +19986,86 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 		"list":
 			for line in event.get("lines", []):
 				_store_tab_entry(tab, String(line))
+		"status":
+			tab["status_text"] = String(event.get("text", ""))
+			var body := String(event.get("text", "")).substr(8).strip_edges()
+			var parts := body.split(":")
+			if parts.size() >= 5:
+				tab["hp_text"] = "HP %s/%s MP %s/%s" % [parts[1], parts[2], parts[3], parts[4]]
+				tab["status_values"] = {"hp": int(parts[1]), "max_hp": int(parts[2]),
+					"mp": int(parts[3]), "max_mp": int(parts[4]),
+					"exp": String(parts[5]) if parts.size() > 5 else "--",
+					"gp": String(parts[6]) if parts.size() > 6 else "--",
+					"f": String(parts[7]) if parts.size() > 7 else "--",
+					"w": String(parts[8]) if parts.size() > 8 else "--",
+					"m": String(parts[9]) if parts.size() > 9 else "--",
+					"c": String(parts[10]) if parts.size() > 10 else "--"}
+		"cond":
+			tab["cond_text"] = String(event.get("text", ""))
+		"jobSelf":
+			tab["self_job"] = String(event.get("job", ""))
+			tab["self_sex"] = String(event.get("sex", ""))
+		"jobChr":
+			var jobs: Dictionary = tab.get("jobs_by_chr", {})
+			jobs[String(event.get("chr", ""))] = {"job": String(event.get("job", "")),
+				"sex": String(event.get("sex", ""))}
+			tab["jobs_by_chr"] = jobs
+		"user":
+			var users: Array = tab.get("users", [])
+			var found := false
+			for u_v in users:
+				if String((u_v as Dictionary).get("name", "")) == String(event.get("name", "")):
+					(u_v as Dictionary)["no"] = int(event.get("no", 0))
+					found = true
+			if not found:
+				users.append({"name": String(event.get("name", "")), "no": int(event.get("no", 0))})
+			tab["users"] = users
+		"pet":
+			if bool(event.get("self", false)):
+				var ptype := String(event.get("pet_type", "none"))
+				tab["self_pet"] = {} if ptype in ["none", ""] else {
+					"type": ptype, "name": String(event.get("name", "")),
+					"mp": int(event.get("mp", 0)), "st": int(event.get("st", 0)),
+					"mpMax": int(event.get("mpMax", 100)),
+					"stMax": int(event.get("stMax", 100)),
+					"active": 1 if bool(event.get("active", false)) else 0}
+		"fx":
+			if String(event.get("kind", "")) == "tod":
+				tab["tod_mode"] = String(event.get("mode", "off"))
+				tab["tod_sec"] = int(event.get("sec", 12 * 3600))
+				tab["tod_phase"] = String(event.get("phase", "day"))
+			elif String(event.get("kind", "")) == "scene":
+				tab["scene_phantom"] = String(event.get("args", "")).strip_edges().begins_with("on")
+		"transferConfirm":
+			# Must answer even in background or the server times
+			# out after 300s with #no-srv (NeoPHI). Show dialog
+			# naming the tab; answer on that tab's net.
+			var bnet: PhiNet = tab.get("net")
+			var dlg := ConfirmationDialog.new()
+			dlg.dialog_text = "%s: 別のホスト %s:%d へ世界移動しますか？" % [
+				String(tab.get("title", "")), String(event.get("host", "")),
+				int(event.get("port", 0))]
+			dlg.confirmed.connect(func() -> void:
+				if bnet != null:
+					bnet.answer_transfer(true))
+			dlg.canceled.connect(func() -> void:
+				if bnet != null:
+					bnet.answer_transfer(false))
+			_apply_tool_window_theme(dlg)
+			_ui_layer.add_child(dlg)
+			dlg.popup_centered()
+		"transferDone":
+			_rewrite_phirc_transfer(String(tab.get("char_id", "")),
+				String(tab.get("host", "")), int(tab.get("port", 0)),
+				String(event.get("host", "")), int(event.get("port", 0)))
+			tab["host"] = String(event.get("host", ""))
+			tab["port"] = int(event.get("port", 0))
+			tab["online"] = false
+			tab["scene_phantom"] = false
+			tab["last_map"] = {}
+			tab["automap"] = {}
+		"registered":
+			_store_tab_entry(tab, "登録が完了しました（ID: %s）" % String(event.get("id", "")))
 	_refresh_tab_bar()
 	_mark_redraw()
 
@@ -19310,6 +20279,7 @@ func _reload_graphics() -> void:
 	_refresh_toolbar_icons()
 	_graphic_cache.clear()
 	_graphic_index.clear()
+	_skin_index_cache.clear()
 	_candidates_cache.clear()
 	_palette_cache.clear()
 	for pv in _preview_cache.values():
@@ -19379,8 +20349,14 @@ func _parse_phirc(path: String, display_name: String) -> Dictionary:
 				pair = line.trim_prefix("Pair=").strip_edges()
 		if domain != "" and pair == "%s:%d" % [host, port]:
 			host = domain
-	return {"name": display_name, "host": host, "port": port,
-		"id": lines[0].strip_edges(), "path": path}
+	var parsed := PhiCharacters.parse_phirc_text(
+		Cp932.decode(FileAccess.get_file_as_bytes(path)))
+	return {"name": display_name, "display_name": display_name,
+		"host": host, "raw_host": String(parsed.get("host", host)),
+		"port": port, "id": lines[0].strip_edges(), "path": path,
+		"root": path.get_base_dir().get_base_dir(),
+		"sub_host": String(parsed.get("sub_host", "")),
+		"sub_port": int(parsed.get("sub_port", 0))}
 
 
 func _scan_character_root(root: String, out: Array, seen: Dictionary) -> void:
@@ -19593,7 +20569,12 @@ func _v012_init() -> void:
 
 
 func _v012_process(_delta: float) -> void:
-	_repeat_ticks()
+	# Held-key repeat ticks only in _physics_process (120Hz).
+	# Ticking here too consumed the first-map response gate in
+	# the physics tick and sent the repeat in the same frame's
+	# process tick, before a queued arrow-key release could be
+	# seen -- a short tap walked two cells (2026-12-29 report).
+	pass
 	if _render_this_frame:
 		_update_bubbles()
 		_update_name_plates()
@@ -19830,7 +20811,11 @@ func _build_log_chat_windows() -> void:
 	_chat_edit.custom_minimum_size = Vector2.ZERO
 	_chat_edit.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_chat_edit.gui_input.connect(_on_chat_gui_input)
-	_chat_edit.focus_entered.connect(func() -> void: _held_moves.clear())
+	_chat_edit.text_changed.connect(_on_chat_text_changed)
+	_chat_edit.focus_exited.connect(func() -> void: _ime_complete_clear())
+	_chat_edit.focus_entered.connect(func() -> void:
+		_held_moves.clear()
+		_mouse_move_queue.clear())
 	for slot in ["normal", "focus", "read_only"]:
 		var box := StyleBoxFlat.new()
 		box.bg_color = Color(1, 1, 0) if _loud else Color(0, 0, 0, 0)
@@ -20050,7 +21035,8 @@ func _skin_image_texture(file_name: String, teal_key: bool = false) -> Texture2D
 			if path != "":
 				var img := _load_bmp_image(path, teal_key)
 				if img != null:
-					return ImageTexture.create_from_image(img)
+					return PhiaCompassView.rounded_direction_texture(
+						ImageTexture.create_from_image(img))
 	return null
 
 
@@ -21164,6 +22150,21 @@ func _confirm(text: String, fn: Callable) -> void:
 	_generic_close_button()
 
 
+func _send_action_text(action: String, text: String) -> void:
+	# NeoPHI do_send_action: system magic goes through the
+	# auto-unequip path (unequip first, equipment list hidden);
+	# fixed spells suppress the spell-choice list.
+	if PhiActions.is_fixed_spell_text(text):
+		_suppress_lists = 1
+	if PhiActions.is_system_magic(action) and _online and _net != null:
+		if _list_active:
+			_net.close_list()
+		_net.send_system_magic(text,
+			PhiActions.system_magic_reequip(action))
+		return
+	_send_command(text)
+
+
 func _do_action(action: String) -> void:
 	if not PhiActions.ACTIONS.has(action):
 		return
@@ -21183,12 +22184,12 @@ func _do_action(action: String) -> void:
 				_suppress_lists = 1
 			if action == "Call":
 				_confirm("現在の位置を call します。\nReturn や死んでしまって再接続するときはこの位置になります。\nよろしいですか？",
-					func() -> void: _send_command(String(def["send"])))
+					func() -> void: _send_action_text(action, String(def["send"])))
 			elif action == "Return":
 				_confirm("call 位置に帰還します。\n持っているアイテムを失う可能性があります。\nよろしいですか？",
-					func() -> void: _send_command(String(def["send"])))
+					func() -> void: _send_action_text(action, String(def["send"])))
 			else:
-				_send_command(String(def["send"]))
+				_send_action_text(action, String(def["send"]))
 		"ask":
 			var template := String(def["template"])
 			_ask(String(def.get("title", _action_caption(action))), String(def.get("label", "")), func(a: String, _b: String) -> void:
@@ -21228,7 +22229,7 @@ func _do_action(action: String) -> void:
 		"talk-add":
 			_ask("追加発言", "発言の前に追加する言葉（空で解除）",
 				func(a: String, _b: String) -> void:
-					_talk_add = a)
+					_set_talk_add(a))
 		"shortcut-config":
 			_show_shortcut_config()
 		"unew-panel":
@@ -21301,6 +22302,7 @@ func _do_action(action: String) -> void:
 		"image-toggle":
 			_log_image_enabled = not _log_image_enabled
 			_save_config()
+			_refresh_log_images()
 		"bgm-toggle":
 			_bgm_enabled = not _bgm_enabled
 			_bgm_missing = ""
@@ -21429,6 +22431,8 @@ func _disconnect_all_tabs(force: bool) -> void:
 
 func _set_loud(on: bool) -> void:
 	_loud = on
+	if not on:
+		_loud_confirmed = false
 	for slot in ["normal", "focus", "read_only"]:
 		var box := StyleBoxFlat.new()
 		box.bg_color = Color(1, 1, 0) if on else Color(0, 0, 0, 0)
@@ -21638,14 +22642,14 @@ func _bb_escape(text: String) -> String:
 	return text.replace("[", "\u0001").replace("]", "[rb]").replace("\u0001", "[lb]")
 
 func _load_config_text(file_name: String, fallback: String = "") -> String:
-	var candidates: Array = []
+	# NeoPHI order: user override first, then bundled Config.
+	var candidates: Array = ["user://Config/" + file_name,
+		"user://" + file_name,
+		_app_dir().path_join("Config").path_join(file_name)]
 	for root_v in _asset_bases():
 		var root := String(root_v)
 		candidates.append(root.path_join("Config").path_join(file_name))
 		candidates.append(root.path_join(file_name))
-	candidates.append(_app_dir().path_join("Config").path_join(file_name))
-	candidates.append("user://Config/" + file_name)
-	candidates.append("user://" + file_name)
 	for path_v in candidates:
 		var path := String(path_v)
 		var global := _global_path(path)
@@ -21736,12 +22740,26 @@ func _on_log_gui_input(event: InputEvent) -> void:
 
 func _log_copy_text(mode: int) -> String:
 	var selected := _log_label.get_selected_text() if _log_label != null else ""
-	# NeoPHI copy variants operate on stored entries so raw PHI
-	# tags survive; a partial selection cannot recover tags that
-	# were not selected, so entry modes use the whole buffer when
-	# the selection is not an exact stored display line.
+	# NeoPHI: variants apply to the selection when there is one.
+	# Selection lines are matched back to stored entries by
+	# display text so raw tags survive; unmatched lines fall
+	# back to the selected text itself.
+	var source_entries: Array = _log_entries
+	if selected != "" and mode in [0, 1, 2, 3, 4]:
+		source_entries = []
+		var by_display: Dictionary = {}
+		for entry_v in _log_entries:
+			var e: Dictionary = entry_v
+			by_display[String(e.get("prefix", "")) + String(e.get("display", e.get("plain", "")))] = e
+			by_display[String(e.get("plain", ""))] = e
+		for sel_line in selected.split("\n"):
+			if by_display.has(sel_line):
+				source_entries.append(by_display[sel_line])
+			elif sel_line != "":
+				source_entries.append({"prefix": "", "plain": sel_line,
+					"raw": sel_line, "time": ""})
 	var lines: Array = []
-	for entry_v in _log_entries:
+	for entry_v in source_entries:
 		var entry: Dictionary = entry_v
 		var prefix := String(entry.get("prefix", ""))
 		var plain := String(entry.get("plain", ""))
@@ -21756,8 +22774,8 @@ func _log_copy_text(mode: int) -> String:
 				var re := RegEx.new()
 				re.compile("^[^>\n]+ > ")
 				body = re.sub(body, "")
-				lines.append(prefix + body)
-			4: lines.append((prefix + raw).replace("/*", "/ *"))
+				lines.append(body)
+			4: lines.append((prefix + raw).replace("/*", "／*"))
 			6, 7: lines.append(plain)
 	if mode == 2 and _log_time:
 		# 時刻削除: stored display has no time in body; nothing to add.
@@ -21804,35 +22822,108 @@ func _submit_chat_text(text: String, party: bool) -> void:
 		return
 	_last_sent_text = text
 	var out := text
+	if _loud and not _loud_confirmed and not party:
+		_loud_pending = text
+		var dlg := ConfirmationDialog.new()
+		dlg.dialog_text = "大声で発言します。\nこの世界にいる全員に聞こえます。\nよろしいですか？"
+		dlg.ok_button_text = "大声で発言"
+		dlg.add_button("すべて大声", false, "all")
+		dlg.confirmed.connect(func() -> void:
+			var pending := _loud_pending
+			_loud_pending = ""
+			_loud_confirmed = true
+			_submit_chat_text(pending, false)
+			_loud_confirmed = false)
+		dlg.custom_action.connect(func(action: StringName) -> void:
+			if String(action) == "all":
+				var pending := _loud_pending
+				_loud_pending = ""
+				_loud_confirmed = true
+				_submit_chat_text(pending, false)
+				dlg.hide())
+		dlg.canceled.connect(func() -> void: _loud_pending = "")
+		_apply_tool_window_theme(dlg)
+		_ui_layer.add_child(dlg)
+		dlg.popup_centered()
+		return
 	if _talk_add != "" and not out.begins_with(_talk_add):
 		out = _talk_add + out
 	if _loud:
 		out = "*" + out
+	elif out.begins_with("*"):
+		# NeoPHI LoudlyByAsterisk: 0=never loud (insert /**/),
+		# 1=loud only on Ctrl+Enter, 2=always loud.
+		if _loud_asterisk == 0 or (_loud_asterisk == 1 and not party):
+			out = "/**/" + out
 	elif party and _party_ctrl:
 		out = "+" + out
-	elif _loud_asterisk == 2 and out.begins_with("*"):
-		pass
 	if _online and _net != null:
 		_net.send_line(out)
 	_advance_chat_history()
 
 
-func _advance_chat_history() -> void:
-	if _chat_edit == null:
+func _set_talk_add(value: String) -> void:
+	# NeoPHI set_talk_add: runtime only, not saved; when the
+	# draft is empty the words go into the input box at once.
+	_talk_add = value
+	if value.is_empty() or _chat_edit == null:
 		return
-	var text := _chat_edit.text
-	if text != "" and not text.ends_with("\n"):
-		text += "\n"
-	while text.split("\n").size() > 200:
-		var nl := text.find("\n")
-		if nl < 0:
-			break
-		text = text.substr(nl + 1)
-	_chat_edit.text = text
-	_history_boundary = text.length()
+	_history_boundary = PhiInputHistory.clamp_boundary(
+		_chat_edit.text, _history_boundary)
+	if not PhiInputHistory.draft_of(_chat_edit.text,
+			_history_boundary).is_empty():
+		return
+	_fill_draft_with_talk_add()
+
+
+func _fill_draft_with_talk_add() -> void:
+	if _talk_add.is_empty() or _chat_edit == null:
+		return
+	if not _chat_edit.text.is_empty() \
+			and not _chat_edit.text.ends_with("\n"):
+		_chat_edit.text += "\n"
+		_history_boundary = _chat_edit.text.length()
+	_chat_edit.text += _talk_add
 	var last := maxi(_chat_edit.get_line_count() - 1, 0)
 	_chat_edit.set_caret_line(last, true, true, 0, false)
 	_chat_edit.set_caret_column(_chat_edit.get_line(last).length())
+
+
+func _try_talk_add_recall(code: String, shift: bool, ctrl: bool,
+		alt: bool, meta: bool) -> bool:
+	# NeoPHI: plain Down on the last (draft) line replaces it
+	# with the talk-add words.
+	if code != "ArrowDown" or shift or ctrl or alt or meta:
+		return false
+	if _talk_add.is_empty() or _chat_edit == null:
+		return false
+	if _chat_edit.get_caret_line() != _chat_edit.get_line_count() - 1:
+		return false
+	var text := _chat_edit.text
+	var lines := text.split("\n")
+	var last_start := text.length() - lines[lines.size() - 1].length()
+	if last_start < _history_boundary:
+		return false
+	_chat_edit.text = text.substr(0, last_start) + _talk_add
+	_history_boundary = PhiInputHistory.clamp_boundary(
+		_chat_edit.text, _history_boundary)
+	var last := maxi(_chat_edit.get_line_count() - 1, 0)
+	_chat_edit.set_caret_line(last, true, true, 0, false)
+	_chat_edit.set_caret_column(_chat_edit.get_line(last).length())
+	return true
+
+
+func _advance_chat_history() -> void:
+	if _chat_edit == null:
+		return
+	var result := PhiInputHistory.advance(_chat_edit.text, _history_boundary)
+	_chat_edit.text = String(result["text"])
+	_history_boundary = int(result["boundary"])
+	var last := maxi(_chat_edit.get_line_count() - 1, 0)
+	_chat_edit.set_caret_line(last, true, true, 0, false)
+	_chat_edit.set_caret_column(_chat_edit.get_line(last).length())
+	# NeoPHI: talk-add words pre-fill the next draft.
+	_fill_draft_with_talk_add()
 
 
 func _submit_input(party: bool = false) -> void:
@@ -21885,10 +22976,10 @@ func _show_tag_popup() -> void:
 		elif id == 1003:
 			_chat_edit.select_all()
 		elif id == 1004:
-			var draft := _chat_edit.text.substr(
-				clampi(_history_boundary, 0, _chat_edit.text.length()))
-			_chat_edit.text = draft
-			_history_boundary = 0
+			var cleared := PhiInputHistory.clear_history(
+				_chat_edit.text, _history_boundary)
+			_chat_edit.text = String(cleared["text"])
+			_history_boundary = int(cleared["boundary"])
 			_last_sent_text = "")
 	_ui_layer.add_child(popup)
 	_wire_popup(popup)
@@ -22009,6 +23100,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			_mouse_held = false
 			_panel_drag = null
 			_end_float_drag()
 			_toolbar_dragging = false
@@ -22018,10 +23110,13 @@ func _input(event: InputEvent) -> void:
 		return
 	var k := event as InputEventKey
 	if not k.pressed:
+		_trace_key_event(k, "KEYREL")
 		_release_held(k)
 		return
 	if k.echo:
+		_trace_key_event(k, "KEYECHO")
 		return
+	_trace_key_event(k, "KEY")
 	if _handle_key(k):
 		get_viewport().set_input_as_handled()
 
@@ -22031,12 +23126,266 @@ func _text_focused() -> bool:
 	return focus is LineEdit or focus is TextEdit or focus is SpinBox
 
 
+# --- IME guards (NeoPHI stages 145/159/162, ported 2026-12-29) ---
+# Windows new IME: auto-confirming a 2+ char candidate by typing
+# the next character drops the candidate's last character, and
+# composition keys reaching TextEdit corrupt committed text.
+var _ime_test_forced := -1
+var _ime_guard_prev_text := ""
+var _ime_guard_last_ime_text := ""
+var _ime_guard_last_change_msec := -100000
+var _ime_delete_intent_msec := -100000
+var _ime_pre_selection := false
+var _ime_guard_restoring := false
+var _ime_complete_candidate := ""
+var _ime_complete_since_msec := -100000
+var _ime_complete_new_started := false
+var _ime_complete_matched_pos := -1
+var _ime_complete_test_forced := -1
+const IME_GUARD_WINDOW_MS := 150
+const IME_DELETE_INTENT_MS := 300
+const IME_COMPLETE_WINDOW_MS := 200
+const IME_COMPLETE_NEW_START_MS := 100
+
+
+func _ime_composing() -> bool:
+	if _ime_test_forced >= 0:
+		return _ime_test_forced == 1
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_IME):
+		return false
+	return not DisplayServer.ime_get_text().is_empty()
+
+
+func _ime_complete_active() -> bool:
+	if _ime_complete_test_forced >= 0:
+		return _ime_complete_test_forced == 1
+	# NeoPHI: completion is off while WireTrace is on, so the
+	# trace shows the raw behaviour.
+	if _wire_trace:
+		return false
+	return OS.has_feature("windows")
+
+
+func _ime_complete_clear() -> void:
+	_ime_complete_candidate = ""
+	_ime_complete_new_started = false
+	_ime_complete_matched_pos = -1
+
+
+func _ime_complete_note_change(old_t: String, new_t: String, now: int) -> void:
+	if not _ime_complete_active():
+		return
+	if old_t.length() >= 2 and new_t.is_empty():
+		_ime_complete_candidate = old_t
+		_ime_complete_since_msec = now
+		_ime_complete_new_started = false
+		_ime_complete_matched_pos = -1
+	elif not _ime_complete_candidate.is_empty() \
+			and not _ime_complete_new_started \
+			and old_t.is_empty() and not new_t.is_empty():
+		if now - _ime_complete_since_msec > IME_COMPLETE_NEW_START_MS:
+			_ime_complete_clear()
+			return
+		_ime_complete_new_started = true
+		if _ime_complete_matched_pos >= 0:
+			_ime_complete_schedule()
+
+
+func _ime_complete_schedule() -> void:
+	var candidate := _ime_complete_candidate
+	var pos := _ime_complete_matched_pos
+	_ime_complete_clear()
+	_ime_complete_insert.call_deferred(candidate, pos)
+
+
+func _ime_complete_check_text(old_text: String, new_text: String) -> void:
+	if _ime_complete_candidate.is_empty() or _ime_guard_restoring:
+		return
+	var now := Time.get_ticks_msec()
+	if now - _ime_complete_since_msec > IME_COMPLETE_WINDOW_MS:
+		_ime_complete_clear()
+		return
+	var prefix := 0
+	while prefix < old_text.length() and prefix < new_text.length() \
+			and old_text.substr(prefix, 1) == new_text.substr(prefix, 1):
+		prefix += 1
+	var suffix := 0
+	while suffix < old_text.length() - prefix \
+			and suffix < new_text.length() - prefix \
+			and old_text.substr(old_text.length() - 1 - suffix, 1) \
+				== new_text.substr(new_text.length() - 1 - suffix, 1):
+		suffix += 1
+	var removed := old_text.substr(prefix, old_text.length() - prefix - suffix)
+	var inserted := new_text.substr(prefix, new_text.length() - prefix - suffix)
+	var candidate := _ime_complete_candidate
+	if inserted == candidate:
+		_ime_complete_clear()
+		return
+	if not removed.is_empty() \
+			or inserted != candidate.substr(0, candidate.length() - 1):
+		_ime_complete_clear()
+		return
+	_ime_complete_matched_pos = prefix
+	if _ime_complete_new_started:
+		_ime_complete_schedule()
+
+
+func _ime_caret_offset() -> int:
+	if _chat_edit == null:
+		return -1
+	var offset := 0
+	for i in range(_chat_edit.get_caret_line()):
+		offset += _chat_edit.get_line(i).length() + 1
+	return offset + _chat_edit.get_caret_column()
+
+
+func _ime_set_caret(offset: int) -> void:
+	var head := _chat_edit.text.substr(0, offset)
+	_chat_edit.set_caret_line(head.count("\n"), true, true, 0, false)
+	_chat_edit.set_caret_column(offset - (head.rfind("\n") + 1))
+
+
+func _ime_complete_insert(candidate: String, pos: int) -> void:
+	if _chat_edit == null or candidate.length() < 2 or pos < 0:
+		return
+	var inserted := candidate.substr(0, candidate.length() - 1)
+	var missing := candidate.substr(candidate.length() - 1, 1)
+	var cur := _chat_edit.text
+	if cur.substr(pos, inserted.length()) != inserted:
+		return
+	if cur.substr(pos + inserted.length(), 1) == missing:
+		return
+	var caret := _ime_caret_offset()
+	var insert_at := pos + inserted.length()
+	_ime_set_caret(insert_at)
+	_ime_guard_restoring = true
+	_chat_edit.insert_text_at_caret(missing)
+	_ime_guard_restoring = false
+	_ime_guard_prev_text = _chat_edit.text
+	if caret >= 0:
+		_ime_set_caret(caret + 1 if caret >= insert_at else caret)
+
+
+func _ime_guard_note_change(new_t: String, now: int) -> void:
+	if new_t == _ime_guard_last_ime_text:
+		return
+	var old_t := _ime_guard_last_ime_text
+	_ime_guard_last_ime_text = new_t
+	_ime_guard_last_change_msec = now
+	_ime_complete_note_change(old_t, new_t, now)
+
+
+func _ime_guard_poll() -> void:
+	if _chat_edit == null:
+		return
+	if not _ime_composing():
+		_ime_pre_selection = _chat_edit.has_selection()
+		if not _ime_guard_restoring:
+			_ime_guard_prev_text = _chat_edit.text
+	if _ime_test_forced < 0 and DisplayServer.has_feature(DisplayServer.FEATURE_IME):
+		_ime_guard_note_change(DisplayServer.ime_get_text(), Time.get_ticks_msec())
+	if not _ime_complete_candidate.is_empty() \
+			and Time.get_ticks_msec() - _ime_complete_since_msec \
+				> IME_COMPLETE_WINDOW_MS:
+		_ime_complete_clear()
+
+
+func _ime_note_input_key(k: InputEventKey) -> void:
+	if not k.pressed or _chat_edit == null or not _chat_edit.has_focus():
+		return
+	if _ime_composing():
+		return
+	var kc := k.keycode
+	var pc := k.physical_keycode
+	if kc in [KEY_BACKSPACE, KEY_DELETE] or pc in [KEY_BACKSPACE, KEY_DELETE] \
+			or (k.ctrl_pressed and (kc in [KEY_X, KEY_Z, KEY_W] or pc in [KEY_X, KEY_Z, KEY_W])):
+		_ime_delete_intent_msec = Time.get_ticks_msec()
+
+
+func _ime_swallow_key(k: InputEventKey) -> bool:
+	if _chat_edit == null or not _chat_edit.has_focus():
+		return false
+	if k.unicode >= 0x21:
+		return false
+	for code in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END,
+			KEY_PAGEUP, KEY_PAGEDOWN, KEY_BACKSPACE, KEY_DELETE,
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+		if k.keycode == code or k.physical_keycode == code:
+			return true
+	return false
+
+
+func _ime_nav_passthrough(k: InputEventKey) -> bool:
+	var kc := k.keycode
+	var pc := k.physical_keycode
+	if kc in [KEY_TAB, KEY_ESCAPE] or pc in [KEY_TAB, KEY_ESCAPE]:
+		return true
+	if k.unicode != 0 or k.ctrl_pressed or k.alt_pressed or k.meta_pressed:
+		return false
+	return kc in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_KP_1, KEY_KP_2,
+		KEY_KP_3, KEY_KP_4, KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9] \
+		or pc in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_KP_1, KEY_KP_2,
+		KEY_KP_3, KEY_KP_4, KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9]
+
+
+func _on_chat_text_changed() -> void:
+	var new_text := _chat_edit.text
+	var old_text := _ime_guard_prev_text
+	_ime_guard_prev_text = new_text
+	_ime_complete_check_text(old_text, new_text)
+	if _ime_guard_restoring or old_text.is_empty():
+		return
+	if new_text.length() != old_text.length() - 1:
+		return
+	var pos := 0
+	while pos < new_text.length() and old_text.substr(pos, 1) == new_text.substr(pos, 1):
+		pos += 1
+	if old_text.substr(0, pos) + old_text.substr(pos + 1) != new_text:
+		return
+	var now := Time.get_ticks_msec()
+	if now - _ime_delete_intent_msec <= IME_DELETE_INTENT_MS:
+		return
+	if _ime_pre_selection:
+		return
+	if not _ime_composing() and now - _ime_guard_last_change_msec > IME_GUARD_WINDOW_MS:
+		return
+	_ime_guard_restoring = true
+	_ime_restore_deleted.call_deferred(old_text, new_text, pos)
+
+
+func _ime_restore_deleted(old_text: String, deleted_text: String, pos: int) -> void:
+	_ime_guard_restoring = false
+	if _chat_edit == null:
+		return
+	var cur := _chat_edit.text
+	var ch := old_text.substr(pos, 1)
+	if cur != deleted_text:
+		if not cur.begins_with(deleted_text.substr(0, pos)):
+			return
+		if cur.substr(pos, 1) == ch and cur.length() > deleted_text.length():
+			return
+	_ime_set_caret(pos)
+	_ime_guard_restoring = true
+	_chat_edit.insert_text_at_caret(ch)
+	_ime_guard_restoring = false
+	_ime_guard_prev_text = _chat_edit.text
+
+
 func _handle_key(k: InputEventKey) -> bool:
 	var code := _key_code_name(k)
 	var shift := k.shift_pressed
 	var ctrl := k.ctrl_pressed
 	var alt := k.alt_pressed
 	var meta := k.meta_pressed
+	_ime_note_input_key(k)
+	if _ime_composing():
+		# Stage145/159: composition keys belong to the IME;
+		# only Tab/Esc/arrows pass (escape route), Enter/Alt/F
+		# must not fire mid-composition.
+		if _ime_swallow_key(k):
+			return true
+		if not _ime_nav_passthrough(k):
+			return true
 	# Global NeoPHI keys.
 	if code == "Tab" and ctrl and not alt and not meta:
 		if _tabs.size() > 1:
@@ -22119,9 +23468,12 @@ func _handle_key(k: InputEventKey) -> bool:
 			DisplayServer.clipboard_set(selected)
 			return true
 	# List keys first, except digits go to chat while it has focus.
-	if _list_active and not (_chat_edit.has_focus() and code.begins_with("Digit")):
+	if _list_active and not (_chat_edit.has_focus() and (code.begins_with("Digit") or code.begins_with("Numpad"))):
 		if _handle_list_key(code, shift, ctrl, alt):
 			return true
+	if _chat_edit != null and _chat_edit.has_focus() \
+			and _try_talk_add_recall(code, shift, ctrl, alt, meta):
+		return true
 	if _text_focused():
 		return false
 	# F1-F12.
@@ -22222,8 +23574,11 @@ func _alt_action_for(code: String, shift: bool) -> String:
 
 func _magic_key(no: int) -> void:
 	_suppress_lists = 1
-	if _func_magic_fix and String(_magic_f[no - 1]) != "":
-		_send_command("cast\n" + String(_magic_f[no - 1]))
+	if _func_magic_fix:
+		# NeoPHI: fix mode with an empty spell name sends nothing.
+		var spell := String(_magic_f[no - 1]).strip_edges()
+		if spell != "":
+			_send_command("cast\n" + spell)
 	else:
 		_send_command("cast\n%d" % no)
 
@@ -22235,6 +23590,9 @@ func _shortcut_key(no: int) -> void:
 		return
 	if not _list_active:
 		_suppress_lists = int(_shortcut_cancel[idx])
+		# NeoPHI: literal \n in a free shortcut is a newline
+		# (list-mode strings are sent as-is).
+		text = text.replace("\\n", "\n")
 	_send_command(text)
 
 
@@ -22356,6 +23714,27 @@ func _held_identity(k: InputEventKey) -> int:
 	return int(k.keycode)
 
 
+func _held_candidate_codes(k: InputEventKey) -> Array:
+	# NeoPHI stage 169: press/release may disagree on
+	# keycode/physical/unicode (Windows full-key + IME);
+	# match on any candidate so the release is not missed
+	# and a short tap cannot leave a held record behind.
+	var codes: Array = []
+	for c in [int(k.physical_keycode), int(k.keycode), _held_identity(k)]:
+		if c != 0 and c not in codes:
+			codes.append(c)
+	return codes
+
+
+func _held_record_matches(rec: Dictionary, identity: int, codes: Array) -> bool:
+	if identity != 0 and int(rec.get("code", 0)) == identity:
+		return true
+	for c in codes:
+		if c in (rec.get("codes", []) as Array):
+			return true
+	return false
+
+
 func _collapse_key(key: String) -> String:
 	var dir := _direction_of(key)
 	return dir if dir != "" else key
@@ -22364,15 +23743,19 @@ func _collapse_key(key: String) -> String:
 func _press_held(k: InputEventKey, key: String, mods: String) -> bool:
 	_prune_held()
 	var identity := _held_identity(k)
+	var codes := _held_candidate_codes(k)
 	if _held_moves.is_empty():
 		_held_seq_sent = false
 		_held_repeat_started = false
 		_held_last_dir = ""
 		_held_gate = false
+		_held_base_msec = 0
 	for i in _held_moves.size():
-		if int((_held_moves[i] as Dictionary)["code"]) == identity:
+		if _held_record_matches(_held_moves[i], identity, codes):
 			var rec: Dictionary = _held_moves[i]
 			_held_moves.remove_at(i)
+			rec["code"] = identity
+			rec["codes"] = codes
 			rec["key"] = key
 			rec["mods"] = mods
 			_held_moves.append(rec)
@@ -22381,7 +23764,7 @@ func _press_held(k: InputEventKey, key: String, mods: String) -> bool:
 	for held_v in _held_moves:
 		if _collapse_key(String((held_v as Dictionary)["key"])) == _collapse_key(key):
 			same = true
-	_held_moves.append({"code": identity, "key": key, "mods": mods})
+	_held_moves.append({"code": identity, "codes": codes, "key": key, "mods": mods})
 	if same:
 		return false
 	if not _held_repeat_started:
@@ -22394,6 +23777,7 @@ func _press_held(k: InputEventKey, key: String, mods: String) -> bool:
 
 func _release_held(k: InputEventKey) -> void:
 	var identity := _held_identity(k)
+	var codes := _held_candidate_codes(k)
 	var before: Array = []
 	for held_v in _held_moves:
 		var ck := _collapse_key(String((held_v as Dictionary)["key"]))
@@ -22401,7 +23785,7 @@ func _release_held(k: InputEventKey) -> void:
 			before.append(ck)
 	var removed := false
 	for i in _held_moves.size():
-		if int((_held_moves[i] as Dictionary)["code"]) == identity:
+		if _held_record_matches(_held_moves[i], identity, codes):
 			_held_moves.remove_at(i)
 			removed = true
 			break
@@ -22425,16 +23809,30 @@ func _release_held(k: InputEventKey) -> void:
 
 
 func _prune_held() -> void:
+	# NeoPHI stage 168: drop records whose key is not actually
+	# pressed any more (missed release).  A stale record with
+	# repeat already started made the next short tap send a
+	# second step with no start wait.  Test records (code 0)
+	# are kept, as in NeoPHI.
 	var kept: Array = []
 	for held_v in _held_moves:
-		var code := int((held_v as Dictionary)["code"])
-		if code == 0 or Input.is_physical_key_pressed(code as Key):
+		var rec := held_v as Dictionary
+		var code := int(rec.get("code", 0))
+		var pressed := code == 0
+		if not pressed:
+			for c in rec.get("codes", [code]):
+				if int(c) != 0 and Input.is_physical_key_pressed(int(c) as Key):
+					pressed = true
+					break
+		if pressed:
 			kept.append(held_v)
 	_held_moves = kept
 	if _held_moves.is_empty():
 		_held_seq_sent = false
 		_held_repeat_started = false
 		_held_gate = false
+		_held_base_msec = 0
+		_held_last_dir = ""
 
 
 func _send_move_step(key: String, mods: String) -> void:
@@ -22521,6 +23919,9 @@ func _repeat_ready() -> bool:
 
 
 func _send_held_repeat() -> void:
+	_prune_held()
+	if _held_moves.is_empty():
+		return
 	var step := _repeat_held_step()
 	if step.is_empty():
 		return
@@ -22540,6 +23941,7 @@ func _repeat_on_map() -> void:
 
 
 func _repeat_ticks() -> void:
+	_mouse_repeat_tick()
 	# Start tick + 500ms fallback, as in NeoPHI.
 	if _held_moves.is_empty() or not _held_seq_sent:
 		return
@@ -22760,6 +24162,8 @@ func _show_priv_window() -> void:
 			if _online:
 				_send_command("#ulist"))
 		add_child(_priv_window)
+		_priv_window.set_tag_tree(PhiTagMenu.parse(
+			_load_config_text("TagMenu.xml", PhiTagMenu.DEFAULT_XML)))
 		_priv_window.apply_font_size(maxi(_menu_font_size - 5, 15))
 	_priv_window.title_size = _menu_font_size
 	var users: Array = []
@@ -23565,14 +24969,25 @@ func _automap_segments(cells: Dictionary) -> Array:
 
 func _show_automap_size_dialog() -> void:
 	_show_generic("オートマッピングのサイズ")
+	var original := _automap_size_px
 	var spin := _spin_row("縮小マップの一辺 px", _automap_size_px, 128, 512)
+	# NeoPHI: size changes preview immediately on the minimap;
+	# closing without applying reverts.
+	spin.value_changed.connect(func(v: float) -> void:
+		_automap_size_px = clampi(int(v), 128, 512)
+		_layout_neophi_chrome()
+		_update_automap_image())
 	_generic_button("適用して保存", func() -> void:
 		_automap_size_px = clampi(int(spin.value), 128, 512)
 		_layout_neophi_chrome()
 		_update_automap_image()
 		_save_config()
 		_generic_panel.visible = false)
-	_generic_close_button()
+	_generic_button("閉じる", func() -> void:
+		_automap_size_px = original
+		_layout_neophi_chrome()
+		_update_automap_image()
+		_generic_panel.visible = false)
 
 
 func _show_automap_list() -> void:
@@ -23597,13 +25012,30 @@ func _show_automap_world(world: String) -> void:
 	var lab := Label.new()
 	lab.text = "記録%dセル / 区画%d" % [cells.size(), segments.size()]
 	_generic_box.add_child(lab)
+	# NeoPHI overall view: whole recorded world in one picture;
+	# segment buttons focus the picture on that segment.
+	var mark: Variant = (_origin + _player_cell) \
+		if world == _automap_world else null
+	var view := TextureRect.new()
+	view.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	view.custom_minimum_size = Vector2(580, 380)
+	view.texture = ImageTexture.create_from_image(
+		_automap_overall_image(cells, null, null, mark))
+	_generic_box.add_child(view)
 	var vb := _generic_scroll()
+	_scroll_button(vb, "全体図", func() -> void:
+		view.texture = ImageTexture.create_from_image(
+			_automap_overall_image(cells, null, null, mark)))
 	for i in segments.size():
 		var seg: Dictionary = segments[i]
 		_scroll_button(vb, "区画%d  %dセル  (%d,%d)-(%d,%d)" % [i + 1,
 			int(seg["count"]), (seg["min"] as Vector2i).x, (seg["min"] as Vector2i).y,
 			(seg["max"] as Vector2i).x, (seg["max"] as Vector2i).y],
 			func() -> void:
+				view.texture = ImageTexture.create_from_image(
+					_automap_overall_image(cells, seg["min"], seg["max"], mark))
 				_automap_world = world
 				_automap_cells = cells.duplicate()
 				_update_automap_image()
@@ -25215,6 +26647,16 @@ func _show_image_list() -> void:
 	for url_v in _image_refs:
 		var url := String(url_v)
 		_scroll_button(vb, url, func() -> void:
+			# Same-host restriction also on the list (NeoPHI);
+			# the auto-fetch path already had it.
+			var host := _host_edit.text.strip_edges().to_lower()
+			var parsed := url.split("://", false, 1)
+			var authority := ""
+			if parsed.size() == 2:
+				authority = parsed[1].split("/", false, 1)[0].split(":", false, 1)[0]
+			if authority.to_lower() != host:
+				_log("（画像は接続先と同じホストのみ取得します）")
+				return
 			_pending_image_url = url
 			_image_http.request(url))
 	_generic_close_button()
@@ -25902,7 +27344,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.6")
+	check.call("version", VERSION == "0.2.7")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -25982,6 +27424,29 @@ func _run_test_v012() -> void:
 		and _key_send("Space", true, false, false, false) == "hit")
 	check.call("repeat timing", _repeat_effective_start() == 300
 		and _move_repeat_ms == 60)
+	# Arrow tap must stay one cell (2026-12-29 report, NeoPHI
+	# stages 168/169): press records candidate codes, a
+	# mismatched release still clears it, and no repeat is
+	# ready during the start wait.
+	var tap_held_before: Array = _held_moves.duplicate()
+	_held_moves.clear()
+	_held_repeat_started = false
+	_held_seq_sent = false
+	var tap_press := InputEventKey.new()
+	tap_press.pressed = true
+	tap_press.keycode = KEY_UP
+	tap_press.physical_keycode = KEY_UP
+	var tap_new := _press_held(tap_press, "up", "none")
+	_held_seq_sent = true
+	var tap_ready_early := _repeat_ready()
+	var tap_rel := InputEventKey.new()
+	tap_rel.pressed = false
+	tap_rel.keycode = KEY_UP
+	tap_rel.physical_keycode = 0
+	_release_held(tap_rel)
+	check.call("arrow tap one cell", tap_new and not tap_ready_early
+		and _held_moves.is_empty() and not _repeat_ready())
+	_held_moves = tap_held_before
 	check.call("alt magic", _alt_action_for("KeyW", false) == "WizardEye"
 		and _alt_action_for("KeyW", true) == "WizardLight")
 	# Features (pure logic).
@@ -28136,6 +29601,87 @@ func _run_test_v012() -> void:
 		and (zzz_pair[1] as Node3D).visible)
 	zzz_root.free()
 	_update_zzz()
+	# v0.2.7 residual NeoPHI ports.
+	var au := PhiAutoUnequip.new()
+	var au_first := au.start(PhiAutoUnequip.CAST_PREFIX + "0 cast\nIdentify", 0.0)
+	au.filter("#list", 0.05)
+	var au_f1 := au.filter("[ 1] Iron Sword Wp  : 5 [Wpn]", 0.1)
+	var au_f2 := au_f1
+	check.call("system magic auto-unequip",
+		au_first == "unequip" and bool(au_f1["hidden"])
+		and (au_f2["reply"] as Array).has("1")
+		and PhiActions.is_system_magic("Identify"))
+	var reg := PhiRegister.new("TestHero", "abc123", "a@b")
+	var reg_answers: Array = []
+	for prompt in ["DM > Please enter your name", "DM > Please enter your password",
+			"DM > Plese enter your E-Mail", "DM > OK ? [y/n]"]:
+		reg_answers.append_array(reg.feed(prompt))
+	reg.feed("#set-user-id 4242")
+	var reg_fail := PhiRegister.new("TestHero", "abc123", "a@b")
+	for i in 5:
+		reg_fail.feed("DM > Please enter your name")
+	check.call("register machine + failure",
+		reg.done and reg.issued_id == "4242"
+		and reg_answers == ["TestHero", "abc123", "a@b", "y"]
+		and reg_fail.failed
+		and PhiCharacters.check_name("A") != ""
+		and PhiCharacters.check_name("TestHero") == ""
+		and not bool(PhiCharacters.check_mail("あ")["ok"]))
+	check.call("post-register lines same connection",
+		PhiNet.post_register_lines(57).has("#ex-switch pet=1")
+		and not PhiNet.post_register_lines(57).has("#open newuser"))
+	var hist := PhiInputHistory.advance("hello", 0)
+	check.call("input history boundary",
+		String(hist["text"]) == "hello\n" and int(hist["boundary"]) == 6
+		and PhiInputHistory.draft_of("hello\nwor", 6) == "wor")
+	var saved_talk_add := _talk_add
+	var saved_chat := _chat_edit.text
+	var saved_boundary := _history_boundary
+	_chat_edit.text = "old\n"
+	_history_boundary = 4
+	_set_talk_add("（小声）")
+	var talk_filled := _chat_edit.text == "old\n（小声）"
+	_chat_edit.text = "old\nxyz"
+	_history_boundary = 4
+	_chat_edit.set_caret_line(1, true, true, 0, false)
+	_chat_edit.set_caret_column(3)
+	var talk_recalled := _try_talk_add_recall("ArrowDown", false, false, false, false) \
+		and _chat_edit.text == "old\n（小声）"
+	_talk_add = saved_talk_add
+	_chat_edit.text = saved_chat
+	_history_boundary = saved_boundary
+	check.call("talk-add draft fill + down recall", talk_filled and talk_recalled)
+	check.call("mouse hold keys diagonal",
+		_mouse_hold_keys_for(Vector2i(1, -1)) == ["8", "6"]
+		and _mouse_hold_keys_for(Vector2i(0, 1)) == ["2"]
+		and _mouse_hold_keys_for(Vector2i.ZERO).is_empty())
+	var img_spans := PhiImages.tag_spans("a /*img=http://h.example/x.png width=40*/ b")
+	check.call("log inline image spans + same host",
+		img_spans.size() == 1
+		and String((img_spans[0] as Dictionary)["url"]) == "http://h.example/x.png"
+		and int((img_spans[0] as Dictionary)["width"]) == 40
+		and PhiImages.can_fetch("http://h.example/x.png", "h.example")
+		and not PhiImages.can_fetch("http://other.example/x.png", "h.example"))
+	var overall := _automap_overall_image({"0,0": 0x20, "2,1": 0x23}, null, null, Vector2i(0, 0))
+	check.call("automap overall image",
+		overall.get_width() >= 3 and overall.get_height() >= 2)
+	check.call("assets warning text",
+		assets_warning_text("warn", "/Applications/PHIA.app").contains("？")
+		and not assets_warning_text("warn", "/Applications/PHIA.app").contains("AppTranslocation")
+		and assets_warning_text("warn", "/x/AppTranslocation/y").contains("隔離"))
+	check.call("skin index default keys",
+		String(_DEFAULT_GRA_KEY_BY_CODE[0x02]) == "獣"
+		and String(_DEFAULT_GRA_KEY_BY_CODE[0x81]) == "看板")
+	var trace_net := PhiNet.new()
+	trace_net.wire_trace = true
+	trace_net.trace_text("KEY kc=1")
+	check.call("wire trace records + cap const",
+		trace_net.wire_trace_lines.size() == 1
+		and String(trace_net.wire_trace_lines[0]).contains("KEY kc=1")
+		and PhiNet.WIRE_TRACE_CAP == 20000)
+	check.call("phirc transfer rewrite helpers",
+		PhiCharacters.is_valid_domain("example.com")
+		and PhiCharacters.is_ip_literal("127.0.0.1"))
 	check.call("status panel", _status_view != null)
 	check.call("sound engine", _sound_engine != null)
 	_show_connect_dialog(-1)

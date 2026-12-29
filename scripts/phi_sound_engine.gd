@@ -39,10 +39,13 @@ func reload_rules() -> void:
 	var regexp_text := PhiSeRules.DEFAULT_REGEXP_TEXT
 	var file_text := PhiSeRules.DEFAULT_FILE_TEXT
 	if config_text_loader.is_valid():
+		# Each file falls back independently (NeoPHI): placing
+		# only one custom file must not void both.
 		var r := String(config_text_loader.call("SoundRegexp.ini", ""))
 		var f := String(config_text_loader.call("SoundFile.ini", ""))
-		if not r.is_empty() and not f.is_empty():
+		if not r.is_empty():
 			regexp_text = r
+		if not f.is_empty():
 			file_text = f
 	_rules.load_texts(regexp_text, file_text)
 
@@ -51,7 +54,11 @@ func play_for_line(line: String) -> void:
 	if not se_enabled:
 		return
 	var hit := _rules.match_entry(line)
-	if hit.is_empty() or bool(hit.get("flash", false)):
+	if hit.is_empty():
+		return
+	if bool(hit.get("flash", false)):
+		# Empty-file rule = attention flash (Philly/NeoPHI).
+		DisplayServer.window_request_attention()
 		return
 	play_se_entry(String(hit.get("file", "")), false)
 
@@ -78,6 +85,11 @@ func play_se_entry(entry: String, audition: bool = true) -> bool:
 		_stream_cache[path] = stream
 	var player := _players[_next]
 	_next = (_next + 1) % _players.size()
+	# Stealing a playing channel: notify the previous sound's
+	# end first, or the sound-test highlight sticks (NeoPHI).
+	var prev := String(_playing_paths.get(player, ""))
+	if player.playing and not prev.is_empty():
+		se_finished.emit(prev)
 	player.stream = stream
 	player.volume_db = SE_VOLUME_DB
 	_playing_paths[player] = path
