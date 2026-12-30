@@ -225,7 +225,7 @@ var _walk_actors: Array = []      # {frames: [Node3D, Node3D], phase: float}
 # v3: stronger corner rounding (2026-12-28 live report:
 # graphics read square, the rounding had become invisible);
 # cached steps from v2 are the old square solids.
-const MORPH_CACHE_VERSION := 6  # bumped 2026-12-30: pink-only collar arc
+const MORPH_CACHE_VERSION := 8  # bumped 2026-12-31: back dilation narrowed to pink collar
 var _morph_queue: Array = []
 var _morph_queued: Dictionary = {}
 var _morph_results: Array = []
@@ -11373,7 +11373,7 @@ func _load_graphic_image(path: String) -> Image:
 	return img
 
 
-const _VOXEL_CACHE_VER := 7  # bumped 2026-12-30: pink-only collar arc (was erasing fur/flame/orange)
+const _VOXEL_CACHE_VER := 9  # bumped 2026-12-31: back dilation narrowed to pink collar
 
 
 func _voxel_mesh_cached(img: Image, path: String, key: String,
@@ -12893,6 +12893,44 @@ func _is_pink_accent(c: Color) -> bool:
 		and absf(c.g - c.b) < 0.12 and c.r > c.g + 0.2
 
 
+func _dilate_back_collar(col_b: Array, w: int) -> Array:
+	# The one caller gates this to a debu non-humanoid whose
+	# front sprite proved a pink collar (arc above the eyes
+	# plus collar front below them).  Inside, only pink
+	# accent runs of >=3 dilate, two rows down over dark
+	# cells, so the back collar reads below the head bulge.
+	# The previous red-dominant test fired on 761 of 1,303
+	# graphics (skin, brown hair, orange, gold, wood grain;
+	# 2026-12-30 all-graphics audit) and filled gaps such
+	# as evil_eye's tentacles; none of that is a collar.
+	var out := col_b.duplicate()
+	var h := col_b.size() / w
+	for y in h:
+		for x in w:
+			var bc: Color = col_b[y * w + x]
+			if not _is_pink_accent(bc):
+				continue
+			var band_run := 1
+			for step3 in [1, -1]:
+				var xx3: int = x + int(step3)
+				while xx3 >= 0 and xx3 < w:
+					var nc4: Color = col_b[y * w + xx3]
+					if not _is_pink_accent(nc4):
+						break
+					band_run += 1
+					xx3 += int(step3)
+			if band_run < 3:
+				continue
+			for dy in [0, 1, 2]:
+				for dx in [-1, 0, 1]:
+					var bx: int = x + int(dx)
+					if y + dy < h and bx >= 0 and bx < w:
+						var below: Color = col_b[(y + dy) * w + bx]
+						if below.get_luminance() < 0.55:
+							out[(y + dy) * w + bx] = bc
+	return out
+
+
 func _voxel_arrays(img: Image, debu: bool, frame: int, centers: Vector2, enhanced: bool = false, row: int = -1, view_mode: int = 0) -> Array:
 	# Pure computation (no scene / shared state), so the
 	# morph worker thread can build intermediate solids and
@@ -12911,6 +12949,11 @@ func _voxel_arrays(img: Image, debu: bool, frame: int, centers: Vector2, enhance
 		_sprite_grid(img, row if row >= 0 else 2, debu, frame), w)
 	var grid_b := _despeckle_grid(
 		_sprite_grid(img, row if row >= 0 else 0, debu, frame), w)
+	# Set only when the front sprite proves a pink collar
+	# (arc recolour below actually fired); gates the back
+	# collar dilation far below.  Small frames, row-variant
+	# objects and humanoids never set it.
+	var back_collar_band := false
 	if row < 0 and _nonhumanoid_side_mode(img, frame):
 		# Behind-the-head collar arc (elb_cat debu F: the
 		# pink band between the ears is the back of the
@@ -12978,6 +13021,7 @@ func _voxel_arrays(img: Image, debu: bool, frame: int, centers: Vector2, enhance
 							run_lo = x
 						elif not is_acc and run_lo >= 0:
 							if x - run_lo >= 3:
+								back_collar_band = true
 								for rx in range(run_lo, x):
 									grid_f[y * w + rx] = Color(0.08, 0.08, 0.08)
 							run_lo = -1
@@ -13572,24 +13616,19 @@ func _voxel_arrays(img: Image, debu: bool, frame: int, centers: Vector2, enhance
 			# never from the black outline at the edge.
 			col_side_f.append(_interior_sample(flat_f, w, x, y))
 			col_side_b.append(_interior_sample(flat_b, w, w - 1 - x, y))
-	# Back accent bands (elb_cat back collar) sit under the
-	# head bulge: from the 45-degree back view only fragments
-	# peek out as red dots (2026-12-30 live report).  Dilate
-	# saturated back accents two rows down over dark fur so
-	# the band reads as a band below the bulge.
-	var col_b_src := col_b.duplicate()
-	for y in h:
-		for x in w:
-			var bc: Color = col_b_src[y * w + x]
-			if bc.r <= 0.5 or bc.r <= bc.g + 0.2:
-				continue
-			for dy in [0, 1, 2]:
-				for dx in [-1, 0, 1]:
-					var bx: int = x + int(dx)
-					if y + dy < h and bx >= 0 and bx < w:
-						var below: Color = col_b_src[(y + dy) * w + bx]
-						if below.get_luminance() < 0.55:
-							col_b[(y + dy) * w + bx] = bc
+	# Back collar band (elb_cat) sits under the head bulge:
+	# from the 45-degree back view only fragments peek out
+	# as red dots (2026-12-30 live report).  Dilate it two
+	# rows down over dark fur so it reads below the bulge,
+	# but only for a debu non-humanoid whose front sprite
+	# proved a pink collar (back_collar_band).  The small
+	# frame has no collar arc, just 1px ear pink, and the
+	# old red-dominant test fired on 761/1,303 graphics,
+	# smearing skin/hair/orange/gold and filling gaps
+	# (2026-12-30 all-graphics audit); _dilate_back_collar
+	# additionally requires a pink run of >=3.
+	if debu and back_collar_band:
+		col_b = _dilate_back_collar(col_b, w)
 	var col_side_r: Array = []
 	var col_side_l: Array = []
 	if side_mode:
@@ -28239,7 +28278,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.8")
+	check.call("version", VERSION == "0.2.9")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -30166,6 +30205,35 @@ func _run_test_v012() -> void:
 						pink_fore += 1
 				check.call("elb_cat collar not on face f%d pink=%d"
 					% [cframe, pink_fore], pink_fore == 0)
+			# Small frame: the BMP has no collar arc, only
+			# 1px ear pink per ear.  It must stay ear-sized:
+			# no pink in the centre forehead, ear pink kept
+			# on the front, and the back must not carry the
+			# dilated pink blocks the band dilation painted
+			# from those ear dots (2026-12-30 report).
+			for sframe in 2:
+				var sm2 := _voxel_mesh(cimg, false, sframe,
+					_voxel_centers(cimg, false), true, -1, 1)
+				var sa := sm2.surface_get_arrays(0)
+				var sv: PackedVector3Array = sa[Mesh.ARRAY_VERTEX]
+				var sc: PackedColorArray = sa[Mesh.ARRAY_COLOR]
+				var pink_centre := 0
+				var pink_ear := 0
+				var pink_back := 0
+				for vi in sv.size():
+					if not _is_pink_accent(sc[vi]):
+						continue
+					if sv[vi].z > 0.05 and sv[vi].y > 0.50:
+						if absf(sv[vi].x) < 0.07:
+							pink_centre += 1
+						else:
+							pink_ear += 1
+					if sv[vi].z < -0.05:
+						pink_back += 1
+				check.call("elb_cat small pink ear-sized f%d centre=%d ear=%d back=%d"
+					% [sframe, pink_centre, pink_ear, pink_back],
+					pink_centre == 0 and pink_ear > 0
+					and pink_back <= 120)
 	# Collar-arc recolour is pink-only (2026-12-30 audit):
 	# brown fur / orange patches / flame must not be erased
 	# as if they were elb_cat's pink collar arc.
@@ -30174,6 +30242,25 @@ func _run_test_v012() -> void:
 		and not _is_pink_accent(Color(0.4, 0.27, 0))
 		and not _is_pink_accent(Color(1, 0.51, 0))
 		and not _is_pink_accent(Color(1, 0.96, 0.38)))
+	# Back dilation is pink-collar only (2026-12-31): a
+	# pink run of >=3 dilates down, a red/orange run and a
+	# 2px pink run (ear dots) paint nothing.
+	var dil_grid: Array = []
+	dil_grid.resize(32 * 32)
+	for di in dil_grid.size():
+		dil_grid[di] = Color(0.05, 0.05, 0.05)
+	for dx2 in [10, 11, 12]:
+		dil_grid[10 * 32 + dx2] = Color(1, 0.5, 0.5)
+	for dx3 in [20, 21, 22, 23]:
+		dil_grid[10 * 32 + dx3] = Color(1, 0.51, 0)
+	for dx4 in [4, 5]:
+		dil_grid[20 * 32 + dx4] = Color(1, 0.5, 0.5)
+	var dil_out := _dilate_back_collar(dil_grid, 32)
+	check.call("back dilation pink collar only",
+		_is_pink_accent(dil_out[12 * 32 + 11])
+		and not _is_pink_accent(dil_out[12 * 32 + 21])
+		and (dil_out[12 * 32 + 21] as Color).r < 0.2
+		and (dil_out[22 * 32 + 4] as Color).r < 0.2)
 	for keep_name in ["LANU_BeastMm", "fish", "mike"]:
 		var kpath := _find_graphic(keep_name)
 		if kpath != "":
