@@ -634,6 +634,11 @@ var _log_rect_cfg := Rect2()
 var _chat_rect_cfg := Rect2()
 var _log_font_manual := 0
 var _chat_font_manual := 0
+# Float log/chat window ground opacity (%).  Default 85 is the
+# 2027-01-01 D-plan value: readable blue/red over a bright map
+# while the map still shows through faintly.  Shared with
+# NeoPHI as [Disp] LogWindowOpacity.
+var _log_window_opacity := 85
 var _history_boundary := 0
 var _last_sent_text := ""
 var _loud := false
@@ -2617,12 +2622,14 @@ func _log_prefix(channel: String) -> String:
 
 
 func _log_css_color(css_class: String, fallback: String) -> String:
+	# PHIA log is always the dark float window, so skin colours
+	# are lifted to the D-plan palette when too dark for it.
 	var classes: Dictionary = _log_css.get("classes", {})
 	var decls: Dictionary = classes.get(css_class, {})
 	var col: Variant = SkinFiles.parse_css_color(String(decls.get("color", "")))
 	if col is Color:
-		return "#" + (col as Color).to_html(false)
-	return fallback
+		return PhiTags.dark_log_color("#" + (col as Color).to_html(false))
+	return PhiTags.dark_log_color(fallback)
 
 
 func _load_log_css() -> void:
@@ -2655,14 +2662,14 @@ func _log_entry_bbcode(entry: Dictionary) -> String:
 		fs = 16
 	var out := ""
 	if _log_time and String(entry.get("time", "")) != "":
-		out += "[font_size=%d][color=%s][lb]%s[rb] [/color][/font_size]" % [maxi(1, int(round(float(fs) * 0.9))), _log_css_color("class_time", "#008080"), String(entry["time"])]
+		out += "[font_size=%d][color=%s][lb]%s[rb] [/color][/font_size]" % [maxi(1, int(round(float(fs) * 0.9))), _log_css_color("class_time", "#2fbfae"), String(entry["time"])]
 	var prefix := String(entry.get("prefix", ""))
 	var channel := String(entry.get("channel", "log"))
 	var raw := String(entry.get("raw", ""))
 	var plain := String(entry.get("plain", ""))
 	var body := ""
 	if raw != plain and raw.contains("/*"):
-		body = PhiTags.to_bbcode(PhiTags.tagged_text(raw), fs, _log_tag_colors)
+		body = PhiTags.to_bbcode(PhiTags.tagged_text(raw), fs, _log_tag_colors, true)
 		# URL linkify only outside already-generated url tags.
 		var url_re := RegEx.new()
 		url_re.compile("(https?://[^\\s<>\"'\\[\\]]+)")
@@ -2670,7 +2677,7 @@ func _log_entry_bbcode(entry: Dictionary) -> String:
 	else:
 		body = _log_bbcode(plain)
 	if channel == "system" or channel == "error":
-		var col := _log_css_color("class_system_ok" if channel == "system" else "class_system_ng", "#008080" if channel == "system" else "#ff0000")
+		var col := _log_css_color("class_system_ok" if channel == "system" else "class_system_ng", "#2fbfae" if channel == "system" else "#ff7a6b")
 		out += "[color=%s]%s%s[/color]" % [col, _bb_escape(prefix), body]
 	else:
 		out += _bb_escape(prefix) + body
@@ -18501,6 +18508,7 @@ func _load_neophi_ini_common() -> void:
 		_toolbar_cols = int(cfg.get_value("Disp", "ToolbarCols", _toolbar_cols))
 		_log_font_manual = clampi(int(cfg.get_value("Disp", "LogFontSize", 0)), 0, 48)
 		_chat_font_manual = clampi(int(cfg.get_value("Disp", "InputFontSize", 0)), 0, 48)
+		_log_window_opacity = clampi(int(cfg.get_value("Disp", "LogWindowOpacity", 85)), 30, 100)
 		_func_magic_fix = bool(cfg.get_value("Shortcut", "FuncKeyMagicFix", false))
 		for i in 7:
 			_magic_f[i] = String(cfg.get_value("Shortcut", "MagicF%02d" % (i + 1), ""))
@@ -18596,6 +18604,12 @@ func _load_config(path: String = "") -> bool:
 		_move_repeat_start_ms = clampi(int(cfg.get_value("phia", "move_repeat_start_ms", 200)), 0, 1000)
 	_log_font_manual = clampi(int(cfg.get_value("phia", "log_font", 0)), 0, 48)
 	_chat_font_manual = clampi(int(cfg.get_value("phia", "chat_font", 0)), 0, 48)
+	if cfg.has_section_key("phia", "log_window_opacity"):
+		_log_window_opacity = clampi(int(cfg.get_value("phia", "log_window_opacity", 85)), 30, 100)
+	elif cfg.has_section_key("Disp", "LogWindowOpacity"):
+		# Mirror written by _save_config; read it back too so a
+		# value set in PHIA survives even without NeoPHI.ini.
+		_log_window_opacity = clampi(int(cfg.get_value("Disp", "LogWindowOpacity", 85)), 30, 100)
 	if float(cfg.get_value("phia", "log_w", 0)) > 0.0:
 		_log_rect_cfg = Rect2(float(cfg.get_value("phia", "log_x", 0)), float(cfg.get_value("phia", "log_y", 0)), float(cfg.get_value("phia", "log_w", 0)), float(cfg.get_value("phia", "log_h", 0)))
 	if float(cfg.get_value("phia", "chat_w", 0)) > 0.0:
@@ -18724,6 +18738,7 @@ func _save_config() -> void:
 	cfg.set_value("phia", "move_repeat_start_ms", _move_repeat_start_ms)
 	cfg.set_value("phia", "log_font", _log_font_manual)
 	cfg.set_value("phia", "chat_font", _chat_font_manual)
+	cfg.set_value("phia", "log_window_opacity", clampi(_log_window_opacity, 30, 100))
 	if _log_panel != null and _log_rect_cfg.size.x > 0:
 		cfg.set_value("phia", "log_x", _log_panel.position.x)
 		cfg.set_value("phia", "log_y", _log_panel.position.y)
@@ -18802,6 +18817,7 @@ func _save_config() -> void:
 	cfg.set_value("Disp", "ToolbarCols", _toolbar_cols)
 	cfg.set_value("Disp", "LogFontSize", _log_font_manual)
 	cfg.set_value("Disp", "InputFontSize", _chat_font_manual)
+	cfg.set_value("Disp", "LogWindowOpacity", clampi(_log_window_opacity, 30, 100))
 	cfg.set_value("Log", "LogSaveDir", _log_dir_path)
 	cfg.set_value("Log", "LogAutoSave", _log_autosave)
 	cfg.set_value("Log", "LogSaveHtml", _log_html)
@@ -18858,6 +18874,7 @@ func _apply_loaded_config() -> void:
 	_refresh_camera_guide()
 	if _log_label != null:
 		_log_label.scroll_following = _log_scroll
+	_apply_log_window_opacity()
 	_refresh_log_images()
 	_ensure_assets_sound()
 	if _sound_engine != null and is_instance_valid(_sound_engine):
@@ -21275,7 +21292,9 @@ func _v012_process(_delta: float) -> void:
 
 func _float_box(border: Color) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
-	box.bg_color = Color(0, 0, 0, 0.62)
+	var bg := Color.html(PhiTags.DARK_LOG_BG)
+	bg.a = clampf(float(clampi(_log_window_opacity, 30, 100)) / 100.0, 0.0, 1.0)
+	box.bg_color = bg
 	box.border_color = border
 	box.set_border_width_all(3)
 	box.set_corner_radius_all(10)
@@ -21284,6 +21303,21 @@ func _float_box(border: Color) -> StyleBoxFlat:
 	box.content_margin_top = 0
 	box.content_margin_bottom = 0
 	return box
+
+
+func _apply_log_window_opacity() -> void:
+	# Apply the saved opacity to both float windows at once.
+	# Called at startup (via _build_log_chat_windows), on
+	# setting change and on config reload.
+	for panel in [_log_panel, _chat_panel]:
+		if panel == null:
+			continue
+		var box := panel.get_theme_stylebox("panel") as StyleBoxFlat
+		if box == null:
+			continue
+		var bg := Color.html(PhiTags.DARK_LOG_BG)
+		bg.a = clampf(float(clampi(_log_window_opacity, 30, 100)) / 100.0, 0.0, 1.0)
+		box.bg_color = bg
 
 
 func _float_band(tint: Color) -> StyleBoxFlat:
@@ -21655,6 +21689,7 @@ func _build_log_chat_windows() -> void:
 	_chat_edit.add_theme_color_override("caret_color", Color.WHITE)
 	_chat_edit.add_theme_color_override("font_placeholder_color", Color(0.75, 0.75, 0.75))
 	(cp[3] as MarginContainer).add_child(_chat_edit)
+	_apply_log_window_opacity()
 	_place_log_chat()
 
 
@@ -23479,7 +23514,7 @@ func _log_bbcode(text: String) -> String:
 	var fs := _log_label.get_theme_font_size("normal_font_size") if _log_label != null else 16
 	if fs <= 0:
 		fs = 16
-	var out := PhiTags.to_bbcode(PhiTags.tagged_text(text), fs, _log_tag_colors)
+	var out := PhiTags.to_bbcode(PhiTags.tagged_text(text), fs, _log_tag_colors, true)
 	var url_re := RegEx.new()
 	url_re.compile("(https?://[^\\s<>\"'\\[\\]]+)")
 	return url_re.sub(out, "[url=$1][color=#5599ff][u]$1[/u][/color][/url]", true)
@@ -23553,7 +23588,7 @@ func _flush_log_autosave() -> void:
 	if not PhiLogFile.append_lines(_log_dir_path, _log_char_name(), _log_html, lines) and not _log_save_failed_once:
 		_log_save_failed_once = true
 		if _log_label != null:
-			_log_label.append_text("[color=#ff0000][lb]お知らせ[rb] ログを保存できませんでした[/color]
+			_log_label.append_text("[color=#ff7a6b][lb]お知らせ[rb] ログを保存できませんでした[/color]
 ")
 
 
@@ -25932,12 +25967,17 @@ func _show_display_size_setting() -> void:
 	var icon_spin := _spin_row("コマンドパレットのアイコンサイズ px (0 = 自動)", _palette_icon_size, 0, 64)
 	var repeat_spin := _spin_row("移動キーの繰り返し間隔 (0〜500ms、0 はサーバの応答ペース)", _move_repeat_ms, 0, 500)
 	var start_spin := _spin_row("長押しリピート開始までの待ち (0〜1000ms、0 は待ちなし、キーは実効+約100ms)", _move_repeat_start_ms, 0, 1000)
+	var opacity_spin := _spin_row("ログ・チャット窓の不透明度 (30〜100%、既定 85%。100 で透けず、小さいほど地図が透ける)", _log_window_opacity, 30, 100)
+	opacity_spin.step = 5
+	opacity_spin.suffix = "%"
 	_generic_button("適用して保存", func() -> void:
 		_menu_font_size = int(menu_spin.value)
 		_tab_font_size = _menu_font_size
 		_palette_icon_size = int(icon_spin.value)
 		_move_repeat_ms = int(repeat_spin.value)
 		_move_repeat_start_ms = int(start_spin.value)
+		_log_window_opacity = clampi(int(opacity_spin.value), 30, 100)
+		_apply_log_window_opacity()
 		_apply_display_sizes()
 		_save_config()
 		_generic_panel.visible = false)
@@ -28278,7 +28318,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.9")
+	check.call("version", VERSION == "0.2.10")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -28336,6 +28376,32 @@ func _run_test_v012() -> void:
 		and not board_entry.contains("x[/color]")
 		and board_entry.count("[u]") == board_entry.count("[/u]")
 		and board_entry.count("[color") == board_entry.count("[/color]"))
+	# Log colour D plan + window opacity (2027-01-01): ground
+	# #171b23, dark colours lifted, opacity setting applies to
+	# both float windows at once.
+	var dark_entry := _log_entry_bbcode({"channel": "error",
+		"prefix": "", "plain": "x", "raw": "/*color=blue*/x/*color=red*/y/*.*/",
+		"time": "12:34"})
+	check.call("log D-plan colours",
+		dark_entry.contains("[color=#2fbfae]")
+		and dark_entry.contains("[color=#7aa8ff]")
+		and dark_entry.contains("[color=#ff7a6b]")
+		and not dark_entry.contains("#0000ff")
+		and not dark_entry.contains("#ff0000"))
+	check.call("log D-plan literal bbcode colour",
+		PhiTags.to_bbcode("[color=blue]x[/color]", 16, {}, true)
+			.contains("[color=#7aa8ff]"))
+	var opacity_saved := _log_window_opacity
+	_log_window_opacity = 50
+	_apply_log_window_opacity()
+	var log_box := _log_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	var chat_box := _chat_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	check.call("log window opacity applies to both windows",
+		log_box.bg_color.to_html(false) == "171b23"
+		and absf(log_box.bg_color.a - 0.50) < 0.01
+		and absf(chat_box.bg_color.a - 0.50) < 0.01)
+	_log_window_opacity = opacity_saved
+	_apply_log_window_opacity()
 	check.call("sample town built in cli mode", _map_w == 21 and _map_h == 15)
 	check.call("cloud shader fade uniform",
 		_cloud_mat(Color(0.3, 0.6, 1.0)).shader.code.contains(

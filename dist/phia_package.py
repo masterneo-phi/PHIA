@@ -10,7 +10,7 @@ bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.\d+\.\d+','v0.2.9',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.2.10',text)
     text=text.replace('俯角40度','俯角45度')
     # Quality stages removed 2026-12-29 (on-demand redraw).
     text=text.replace('（画質「低」では従来の2コマ切替。初回は裏で生成するので、しばらくすると滑らかになります）','（初回は裏で生成するので、しばらくすると滑らかになります）')
@@ -27,6 +27,9 @@ def hajime(old, enc):
         text=text.replace('俯角45度','俯角45度。HD-2D表示（空気感を足す表示）が既定ONで、表示メニューでON/OFFできます。低スペックPCでは表示メニューの画質設定（自動・高・低）を低にしてください',1)
     if 'Operation not permitted' not in text:
         text=text.replace('xattr -cr PHIA.app','xattr -cr PHIA.app\n（全ファイル Operation not permitted になる場合は、展開先がダウンロード／デスクトップ等の保護フォルダや読み取り専用ボリュームの可能性があります。PHIAフォルダごとホームフォルダ直下など書き込みできる場所へ移してから実行するか、システム設定の「プライバシーとセキュリティ」から開いてください）')
+    if 'ログ・チャット窓の不透明度' not in text:
+        if not text.endswith('\n'): text+='\n'
+        text+='ログの色を見やすくしました (地 #171b23、青・赤など暗い色だけ明るく)。ログ・チャット窓の不透明度は「表示」→「フォント・アイコンのサイズ...」で 30〜100% (既定 85%) に変更できます。\n'
     if enc=='cp932':
         return text.replace('\r\n','\n').replace('\n','\r\n').encode('cp932')
     return text.encode('utf-8')
