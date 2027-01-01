@@ -115,7 +115,7 @@ const ACTIONS := {
 	"LogSave": {"caption": "ログを保存", "hint": "今表示しているログをファイルに保存する", "kind": "log-save"},
 	"LogSaveDir": {"caption": "ログの保存先...", "hint": "ログを保存するフォルダを指定する", "kind": "log-save-dir"},
 	"LogSaveToLogDir": {"caption": "ログ保存先: ログフォルダ", "hint": "自動・手動保存をログフォルダへ書く (既定)", "kind": "log-save-mode-logdir"},
-	"LogSaveToCharaDir": {"caption": "ログ保存先: キャラフォルダ", "hint": "自動・手動保存をキャラフォルダ (.phirc のある場所) へ書く。キャラフォルダが無い場合はログフォルダへ保存する", "kind": "log-save-mode-chara"},
+	"LogSaveToCharaDir": {"caption": "ログ保存先: キャラフォルダ", "hint": "自動・手動保存をキャラフォルダ (.phirc のある場所) の logs フォルダへ書く。キャラフォルダが無い場合はログフォルダへ保存する", "kind": "log-save-mode-chara"},
 	"LogSaveHtml": {"caption": "ログをHTMLで保存", "hint": "ログの保存形式を HTML にする (外すとテキスト形式)", "kind": "log-html-toggle"},
 	"LogDeleteFilter": {"caption": "削除フィルタ", "hint": "設定した正規表現に合う行をログに表示しない", "kind": "delete-filter-toggle"},
 	"ImageWindow": {"caption": "画像一覧", "hint": "ログ中の画像参照の一覧を開く(選ぶと取得して表示)", "kind": "image-window"},

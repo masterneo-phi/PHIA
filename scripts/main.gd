@@ -23800,12 +23800,16 @@ func _character_folder_for_tab(tab: Dictionary) -> String:
 
 
 func _effective_log_dir() -> String:
-	## 実際にログを書くフォルダ。キャラフォルダモードでも
-	## キャラフォルダが無ければログフォルダへ落とす。
+	## 実際にログを書くフォルダ。キャラフォルダモードでは
+	## キャラフォルダ直下ではなく、その中の logs/ へ書く
+	## (○○.chara/logs)。キャラフォルダが無ければ
+	## ログフォルダへ落とす。自動保存・手動保存ともここを
+	## 通るので、両方とも同じ場所になる。logs/ 自体は
+	## PhiLogFile 側が書く時に作る。
 	if _log_save_mode == "chara" and not _tabs.is_empty():
 		var dir := _character_folder_for_tab(_tabs[_active_tab])
 		if dir != "":
-			return dir
+			return dir.path_join("logs")
 	return _log_dir_path
 
 
@@ -32299,6 +32303,16 @@ func _run_test_v012() -> void:
 			and sort_win.shown_names() == ["d", "a", "cc", "bb"]
 			and sort_win.sort_history_text()
 				== "並び: 世界→属性→文字数")
+	# World sort key is the world name only: entries in the
+	# same world keep their previous order whatever the area
+	# (a/Y stayed ahead of cc/X and d/X above), and the key
+	# itself never carries the area name.
+	check.call("appraisal world sort key excludes area",
+			PhiAppraisalWindow.sort_key_of(
+				{"world": "W1", "area": "Y"}, "world") == "W1"
+			and PhiAppraisalWindow.sort_key_of(
+				{"world": " W1 ", "area": "X"}, "world") == "W1"
+			and after_world == ["a", "cc", "d", "bb"])
 	sort_win.reset_sort()
 	check.call("appraisal sort reset to name order",
 			sort_win.shown_names() == ["a", "bb", "cc", "d"]
@@ -32364,6 +32378,27 @@ func _run_test_v012() -> void:
 	_flash_focus_override = -1
 	_flash_filter_obj = saved_flash
 	_not_flash_filter_obj = saved_not_flash
+	# Bundled samples (Config/*.ini.sample): copy to the
+	# .ini name to use.  The sample name itself is never
+	# loaded as a setting, so updating the package cannot
+	# overwrite a user's own FlashRegexp.ini /
+	# NotFlashRegexp.ini.  Patterns must compile and match.
+	var flash_sample := PhiLogFilter.new()
+	flash_sample.load_text(_load_config_text(
+			"FlashRegexp.ini.sample", ""))
+	var not_flash_sample := PhiLogFilter.new()
+	not_flash_sample.load_text(_load_config_text(
+			"NotFlashRegexp.ini.sample", ""))
+	check.call("flash regexp samples bundled and valid",
+			flash_sample.pattern_count() == 3
+			and flash_sample.bad_count == 0
+			and flash_sample.matches("[Guest] > priv")
+			and flash_sample.matches("レベル10になった")
+			and not_flash_sample.pattern_count() == 2
+			and not_flash_sample.bad_count == 0
+			and not_flash_sample.matches("DM > こんにちは")
+			and not_flash_sample.matches("現在の接続者数 >> 3")
+			and not not_flash_sample.matches("[Guest] > priv"))
 	# LogDeleteRegexp: matched line is neither shown nor saved
 	# (the filter drops it before the autosave hook).
 	var saved_filter_obj := _log_filter_obj
@@ -32403,8 +32438,22 @@ func _run_test_v012() -> void:
 	var eff_fallback := _effective_log_dir()
 	_log_save_mode = "logdir"
 	var eff_logdir := _effective_log_dir()
+	# Auto and manual save in chara mode both land in
+	# <chara>/logs (created on write), not the chara root.
+	_log_save_mode = "chara"
+	(_tabs[0] as Dictionary)["chara_dir"] = chara_dir
+	var auto_ok := PhiLogFile.append_lines(_effective_log_dir(),
+			"Test", false, ["auto line"])
+	var manual_path := PhiLogFile.save_buffer(_effective_log_dir(),
+			"Test", false, ["manual line"])
+	var auto_path := PhiLogFile.log_path(
+			chara_dir.path_join("logs"), "Test", false)
 	check.call("log save mode chara folder and fallback",
-			eff_chara == chara_dir
+			eff_chara == chara_dir.path_join("logs")
+			and auto_ok and FileAccess.file_exists(auto_path)
+			and manual_path.begins_with(
+					chara_dir.path_join("logs") + "/")
+			and FileAccess.file_exists(manual_path)
 			and eff_fallback == "user://phia_test_logs"
 			and eff_logdir == "user://phia_test_logs"
 			and _parse_log_save_mode("chara") == "chara"
@@ -32772,11 +32821,14 @@ func _choose_log_save() -> void:
 		int(dt.year), int(dt.month), int(dt.day), int(dt.hour),
 		int(dt.minute), int(dt.second), ext]
 	_show_file_dialog("ログの保存先を選択", FileDialog.FILE_MODE_SAVE_FILE,
-		_log_dir_path, file_name,
+		_effective_log_dir(), file_name,
 		["*.html ; HTML", "*.log ; テキスト"],
 		func(path: String) -> void:
-			_log_dir_path = path.get_base_dir()
-			_save_config()
+			# キャラフォルダモードでは選んだ場所で
+			# ログフォルダ設定を書き換えない。
+			if _log_save_mode != "chara":
+				_log_dir_path = path.get_base_dir()
+				_save_config()
 			_write_log_file(path, path.get_extension().to_lower() == "html"))
 
 

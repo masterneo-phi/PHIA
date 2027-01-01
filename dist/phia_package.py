@@ -4,13 +4,17 @@ base=Path.home()/'workspace'
 dist=base/'phi3d-client/dist'
 # Public README for the zip; the dev log stays in README.md.
 readme=(base/'phi3d-client/README_public.md').read_bytes()
+# Flash/NotFlash samples: shipped as .sample so extracting over an
+# existing install never overwrites the user's own .ini files.
+samples={n: (base/'phi3d-client/Config'/n).read_bytes()
+         for n in ('FlashRegexp.ini.sample','NotFlashRegexp.ini.sample')}
 # Pre-recorded BGM: substitute Ogg for every bundled .mid and
 # drop the MIDI files themselves (no realtime MIDI in PHIA).
 bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.\d+\.\d+','v0.2.12',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.2.13',text)
     text=text.replace('俯角40度','俯角45度')
     # Quality stages removed 2026-12-29 (on-demand redraw).
     text=text.replace('（画質「低」では従来の2コマ切替。初回は裏で生成するので、しばらくすると滑らかになります）','（初回は裏で生成するので、しばらくすると滑らかになります）')
@@ -32,10 +36,12 @@ def hajime(old, enc):
         text+='ログの色を見やすくしました (地 #171b23、青・赤など暗い色だけ明るく)。ログ・チャット窓の不透明度は「表示」→「フォント・アイコンのサイズ...」で 30〜100% (既定 85%) に変更できます。\n'
     # Drop the previous version note (the version regex above rewrites
     # its prefix too) and append this version's note.
-    text='\n'.join(l for l in text.split('\n') if not l.startswith('v0.2.12: IME変換中'))
-    if 'Philly差分対応' not in text:
-        if not text.endswith('\n'): text+='\n'
-        text+='v0.2.12: Philly差分対応（鑑定リストの安定ソート重ねがけ、タブフラッシュとFlashRegexp/NotFlashRegexp、ログ保存場所のキャラフォルダモード、音声URL再生のダウンロード＋キャッシュ、LogDeleteRegexp/SoundRegexpの案内）を入れ、IME一文字変換で文字が消える件を直しました。起動時の更新確認は常時ONになり、切るメニュー/トグルは無くなりました。\n'
+    # Drop prior-version notes (regex above rewrites v0.2.12 -> v0.2.13)
+    # and any existing v0.2.13 note, so re-packaging never duplicates.
+    text='\n'.join(l for l in text.split('\n') if not (l.startswith('v0.2.13: Philly差分対応') or l.startswith('v0.2.13: 発言') or l.startswith('v0.2.13: FlashRegexp') or l.startswith('v0.2.12:')))
+    if not text.endswith('\n'): text+='\n'
+    text+='v0.2.13: 発言後にEnterを押すと前回の発言が繰り返される件を直しました（空行Enterでは何も送りません）。タブフラッシュの判定順序をNeoPHIにそろえ、NotFlashRegexpを最優先にし、FlashRegexp/SoundFileが空の場合は前面でも点滅し、他人の発言も重要行として扱います。\n'
+    text+='v0.2.13: FlashRegexp.ini/NotFlashRegexp.ini の見本を Config/FlashRegexp.ini.sample と Config/NotFlashRegexp.ini.sample に同梱しました。使う時は .ini の名前へコピーして編集してください（見本のままでは読み込まれず、上書き展開してもあなたの .ini は上書きされません）。ログ保存先のキャラフォルダモードは ○○.chara/logs/ へ保存します（自動・手動とも）。\n'
     if enc=='cp932':
         return text.replace('\r\n','\n').replace('\n','\r\n').encode('cp932')
     return text.encode('utf-8')
@@ -85,6 +91,8 @@ for name,(enc,repl) in jobs.items():
                 data=repl[info.filename].read_bytes(); seen.add(info.filename)
             elif info.filename=='README.md':
                 data=readme
+            elif info.filename.startswith('Config/') and info.filename[7:] in samples:
+                data=samples[info.filename[7:]]
             elif info.filename=='はじめに.txt':
                 data=hajime(zin.read(info.filename),enc)
             else:
@@ -105,6 +113,13 @@ for name,(enc,repl) in jobs.items():
             ni.external_attr=(0o100644)<<16
             ni.create_system=3
             zout.writestr(ni, bgm_manifest.read_bytes())
+        for fn,data in samples.items():
+            if 'Config/'+fn not in zin.namelist():
+                ni=zipfile.ZipInfo('Config/'+fn)
+                ni.compress_type=zipfile.ZIP_DEFLATED
+                ni.external_attr=(0o100644)<<16
+                ni.create_system=3
+                zout.writestr(ni,data)
         for fn,path in repl.items():
             if fn not in seen:
                 ni=zipfile.ZipInfo(fn)
@@ -117,5 +132,6 @@ for name,(enc,repl) in jobs.items():
     z=zipfile.ZipFile(src)
     print(name, len(z.namelist()), src.stat().st_size)
     print(' bad',[n for n in z.namelist() if n.endswith(('phi.cd','phi.sav','phi.qst'))])
+    print(' samples',[n for n in z.namelist() if n.endswith('.ini.sample')])
     jp=[i for i in z.infolist() if any(ord(c)>127 for c in i.filename)]
     print(' jp',len(jp),'utf8',sum(1 for i in jp if i.flag_bits & 0x800))

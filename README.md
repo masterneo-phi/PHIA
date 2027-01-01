@@ -263,6 +263,15 @@ Shift＋テンキー四方向は NeoPHI では移動（go / go b / turn /
   ともLogDeleteRegexpと同じ形式・同じ置き場所
   （ユーザーデータ `Config/` 優先、次に実行ファイル隣
   `Config/` 等）。ファイルが無ければパターン無し。
+  見本を `Config/FlashRegexp.ini.sample`／
+  `Config/NotFlashRegexp.ini.sample` として同梱する
+  （SoundRegexp.ini と同じ CP932・CRLF、1行目説明文＋
+  `/パターン/` 行。NotFlash の見本は Philly 既定の
+  `DM >` 行と接続者数行）。使う時は `.ini` の名前へ
+  コピーして編集する。見本の名前のままでは読み込まれ
+  ないので、パッケージを上書き展開してもユーザーの
+  `FlashRegexp.ini`／`NotFlashRegexp.ini` は上書き
+  されない。
 - 効果音は実装済み: `SoundRegexp.ini`／`SoundFile.ini`
   （Philly互換、最初に合った行だけ、空ファイル名は点滅）。
   無ければ同梱SEの既定ルール。SoundFileの値がURLなら
@@ -279,8 +288,11 @@ Shift＋テンキー四方向は NeoPHI では移動（go / go b / turn /
   キャラフォルダ」の2択（既定ログフォルダ、NeoPHI共通
   `[Log] LogSavePlace`＝`log`/`chara`＋phia.ini `[phia]
   log_save_place`。旧キー `LogSaveMode`＝`logdir`/`chara`／
-  `log_save_mode` は読み取り互換のみ）。キャラフォルダは `.phirc` のある場所で、
-  無い場合（手入力ID等）はログフォルダへフォールバック。
+  `log_save_mode` は読み取り互換のみ）。キャラフォルダ
+  モードの保存先は `.phirc` のあるキャラフォルダ直下
+  ではなく、その中の `logs/`（`○○.chara/logs/`、
+  無ければ書く時に作る）。キャラフォルダが無い場合
+  （手入力ID等）はログフォルダへフォールバック。
   自動保存・手動保存の両方に効く。
 - 未接続画面は NeoPHI と同じタイトルだけ（ロゴ＋「未接続」）で、
   サンプル町は出さない。接続すると実マップへ切り替わる。
@@ -451,7 +463,7 @@ XvfbはGPU無しのソフトウェア描画で、フレーム時間の大半は
 | 実装済み（〜v0.1.1） | ログイン・タブ多重接続・NeoPHI設定読み込み・保存済みキャラ・新規登録・世界移動追随、歩行・チャット・リスト、HP/MP、マップセット、時間帯、境界通行、幻影ビュー、Eagle eye、ペット、攻撃／バフ、看板・落下アイテム、メニューバー、入力履歴、設定保存、オートマッピング縮小図、BGM/SE（wav/ogg/mp3）、FX・画像転送、ログ色／時刻／保存／コピー、コンパス、マウス移動、スクリーンショット |
 | 今回実装（v0.1.2） | Log Window／Chat Window を NeoPHI 新スタイル構成へ、接続ダイアログ／キャラクターメニュー／新規作成ダイアログ／メニューバー＋タブ行を NeoPHI の形へ（パスワード欄なし）、Command Pallet（NeoPHI の並び）、Talk ボタン、ステータス帯・コンパス、NeoPHI と同じキー操作と長押しリピート、カメラ別系統キー＋カメラFIX＋オートカメラ北復帰、MIDI BGM（アドオン＋SF2同梱、MIT）、鑑定リスト（アイテム／魔法、簡易検索・メモ）、unew取得（展開先設計込み）、更新確認（GitHub Releases 最新版と比較。リリース資産公開後に効く）、priv窓、タグ挿入、看板複数行編集（色／サイズ／装飾ボタン＋プレビュー）、超魔法メニュー（パレット相当、int/string/確認の段取り込み）、吹き出し3D頭上表示、ログHTML保存・削除フィルタ（Philly `LogDeleteRegexp.ini` 互換）、オートマッピング一覧（世界別・区画・削除、永続化）、キャラグラ一覧検索＋立体化プレビュー、サウンドテスト専用BGM/SEリスト（MIDI含む）、画像一覧、ショートカット設定 |
 | 除外 | 旧スタイルと切替、選択式7x7（7マス世界は表示追随のみ）、回転／ソリッドの2Dマップ様式、スムーズスクロール、マップ配置 |
-| 今回実装（v0.2.13） | 発言後Enterで前回発言が繰り返される件の修正（空行Enterでは何も送らない）、タブフラッシュの判定順序をNeoPHIにそろえる修正（NotFlashRegexp最優先、FlashRegexp／SoundFileが空の場合は前面でも点滅、他人の発言も重要行として扱う）。 |
+| 今回実装（v0.2.13） | 発言後Enterで前回発言が繰り返される件の修正（空行Enterでは何も送らない）、タブフラッシュの判定順序をNeoPHIにそろえる修正（NotFlashRegexp最優先、FlashRegexp／SoundFileが空の場合は前面でも点滅、他人の発言も重要行として扱う）、`FlashRegexp.ini.sample`／`NotFlashRegexp.ini.sample` 見本の同梱（Config/、CP932・CRLF、`.ini` へコピーして編集。上書き展開でユーザーの実ファイルは消えない）、ログ保存先キャラフォルダモードを `○○.chara/logs/` へ（自動・手動とも、フォールバックは従来どおりログフォルダ）、魔法鑑定リストの世界名ソートがエリア名を含まないことを確認（キーは世界名のみ、前後空白を除く形へ明示し自己テスト追加）。 |
 | 今回実装（v0.2.12） | Philly差分対応（鑑定リストの安定ソート重ねがけ、タブフラッシュ／`FlashRegexp.ini`／`NotFlashRegexp.ini`、ログ保存場所のキャラフォルダモード、音声URL再生のダウンロード＋キャッシュ、`LogDeleteRegexp.ini`／`SoundRegexp.ini` の案内）、IME一文字変換で文字が消える件の修正、起動時更新確認の常時ON化（メニュー／トグル削除）。 |
 | 今回実装（v0.2.11） | IME補完ガード再発修正（scripts/main.gd、WireTrace時の無効化も撤去）、チャットEnterでカーソルが最後の行へ飛ぶ件を次行へ進む形へ修正、話しかけるキーをHiからHへ戻す（Alt+Hも残す。scripts/phi_actions.gd）、地名表示（エリアバー）のサイズ固定、看板の裸URL画像をログ行内表示（scripts/phi_images.gd、同一ホスト制限撤去）。 |
 | 今回実装（v0.2.10） | ログ色D案と窓の不透明度設定（2027-01-01ユーザー決定「色はこの設定にして、透過率は変更できるようにしよう」）: Log/Chat窓の地を黒62%から#171b23・既定不透明度85%へ変え、青#7aa8ff・赤#ff7a6bなど暗い色だけ明るくした（色名・特殊カラー・任意16進・スキンLog.css色・時刻・システム色・看板のリテラルBBCode色が対象、既に明るい色は不変）。不透明度は表示メニュー「フォント・アイコンのサイズ...」で30〜100%（5%刻み）に変更でき、phia.iniの[phia] log_window_opacityとNeoPHI共通[Disp] LogWindowOpacityの両方へ保存し、NeoPHI.ini側だけにある値も読み、起動時・設定変更時・設定再読み込み時に両窓へ即時反映する。NeoPHI v1.0.6と同じ設定・同じ色。 |

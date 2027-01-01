@@ -223,9 +223,11 @@ static func sort_key_of(e: Dictionary, key: String) -> Variant:
 		"effect":
 			return _field_value(e, "Effect")
 		"world":
-			return str(e.get("world", ""))
+			# 世界名だけ。エリア名は含めない (同世界内は
+			# 安定ソートで押す前の順序を保つ)。
+			return str(e.get("world", "")).strip_edges()
 		"area":
-			return str(e.get("area", ""))
+			return str(e.get("area", "")).strip_edges()
 		"date":
 			return str(e.get("date", ""))
 	return str(e.get("name", ""))

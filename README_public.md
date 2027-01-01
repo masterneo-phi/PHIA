@@ -51,10 +51,18 @@ PHI専用の3D表示クライアントです。マップだけを3Dで表示し�
   合う行でも点滅し、`NotFlashRegexp.ini` に合う行は
   点滅しません（NotFlash優先。形式はLogDeleteRegexpと
   同じで、1行目が説明文、2行目以降が `/パターン/`）。
+  見本が `Config/FlashRegexp.ini.sample` と
+  `Config/NotFlashRegexp.ini.sample` に入っています。
+  使う時は `.ini` の名前へコピーして編集してください
+  （見本のままでは読み込まれません。上書き展開しても
+  あなたの `FlashRegexp.ini`／`NotFlashRegexp.ini` は
+  上書きされません）。
 - ログの保存先は表示メニューで「ログフォルダ／
-  キャラフォルダ（.phircのある場所）」を選べます
-  （既定はログフォルダ。キャラフォルダが無い場合は
-  ログフォルダへ保存。自動・手動保存の両方に効きます）。
+  キャラフォルダ」を選べます（既定はログフォルダ。
+  キャラフォルダの場合は `.phirc` のある
+  `○○.chara` フォルダの中の `logs/` へ保存します。
+  キャラフォルダが無い場合はログフォルダへ保存。
+  自動・手動保存の両方に効きます）。
 - 音声URL再生: `/*snd=URL*/` タグと、SoundFile.ini の
   値がURLの行は、ダウンロードして再生します
   （wav/ogg/mp3、上限5MB・15秒、キャッシュつき。
@@ -72,6 +80,10 @@ PHI専用の3D表示クライアントです。マップだけを3Dで表示し�
   点滅判定をNeoPHIにそろえ、NotFlashRegexpを最優先にし、
   FlashRegexp／SoundFileが空の場合は前面でも点滅し、他人の
   発言も重要行として扱うようにしました。
+  `FlashRegexp.ini`／`NotFlashRegexp.ini` の見本
+  （`Config/*.ini.sample`、`.ini` へコピーして編集）を
+  同梱し、ログ保存先のキャラフォルダモードは
+  `○○.chara/logs/` へ保存するようにしました。
 - v0.2.12: Philly差分対応（鑑定リストの安定ソート重ねがけ、
   タブフラッシュと FlashRegexp／NotFlashRegexp、ログ保存場所の
   キャラフォルダモード、音声URL再生のダウンロード＋キャッシュ、
