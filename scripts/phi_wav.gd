@@ -22,6 +22,23 @@ static func load_audio_file(path: String) -> AudioStream:
 	return null
 
 
+static func load_audio_buffer(data: PackedByteArray, ext: String) -> AudioStream:
+	## ダウンロードしたバイト列を AudioStream にする
+	## (音声URL再生用)。ext は wav / ogg / mp3。
+	if data.is_empty():
+		return null
+	match ext.to_lower().trim_prefix("."):
+		"wav":
+			return parse_wav(data)
+		"ogg":
+			return AudioStreamOggVorbis.load_from_buffer(data)
+		"mp3":
+			var stream := AudioStreamMP3.new()
+			stream.data = data
+			return stream
+	return null
+
+
 static func load_wav(path: String) -> AudioStreamWAV:
 	## WAV ファイルを読む。対応外の形式なら null。
 	var data := FileAccess.get_file_as_bytes(path)

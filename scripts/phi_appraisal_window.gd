@@ -2,8 +2,12 @@ class_name PhiAppraisalWindow
 extends Window
 ## 鑑定リストの窓 (第147段)。アイテム鑑定 (Detect) と魔法鑑定
 ## (Analyze) で別々の窓を開く (同じクラスを kind 違いで使う)。
-## 左に名前の一覧 (名前順、検索で絞り込み)、右に選んだ1件の
-## 全文と鑑定日時・世界名・エリア名を出す。1件ごとにメモ
+## 左に名前の一覧 (既定は名前順、検索で絞り込み)、右に選んだ1件の
+## 全文と鑑定日時・世界名・エリア名を出す。上部のソートボタン
+## (名前/文字数/属性/効果/世界/エリア/登録日時) を押すたび、
+## 現在の並びへ安定ソートを重ねがけする (同点は押す前の順序を
+## 添字タイブレークで保つ)。履歴を表示し、リセットで名前順へ
+## 戻す。魔法・アイテム両方の窓で同じ形。1件ごとにメモ
 ## (Philly の備考) を書き込め、他の人のデータの取り込み
 ## (マージ) と書き出し (JSON / Philly CsvDatabase 形式) が
 ## できる (第153段)。削除・メモ保存は PhiAppraisal 側で
@@ -48,6 +52,18 @@ var _export_philly_fn := Callable()
 var _owner_name := ""
 ## 一覧に出しているエントリ (絞り込み後、ItemList と同じ並び)。
 var _shown: Array = []
+## ソートの重ねがけ履歴 (キー名の順)。空 = 名前順。
+var _sort_history: Array[String] = []
+var _sort_label: Label = null
+var _sort_buttons: Array = []
+
+## ソートキーとボタン表示名 (押した順に重ねがけ)。
+const SORT_KEYS := ["name", "length", "fn", "effect", "world", "area", "date"]
+const SORT_LABELS := {
+	"name": "名前", "length": "文字数", "fn": "属性",
+	"effect": "効果", "world": "世界", "area": "エリア",
+	"date": "登録日時",
+}
 
 
 func _init() -> void:
@@ -105,6 +121,9 @@ func refresh() -> void:
 		var got = _entries_fn.call(_kind)
 		if got is Array:
 			_shown = got
+	# 取得元は名前順。履歴の順に安定ソートを重ねがけする。
+	_shown = sort_entries(_shown, _sort_history)
+	_update_sort_label()
 	var query := _search_edit.text.strip_edges().to_lower()
 	_list.clear()
 	var keep_index := -1
@@ -132,6 +151,101 @@ func refresh() -> void:
 	_update_io_buttons()
 
 
+func sort_by(key: String) -> void:
+	## ソートボタンを1回押した形。現在の並びへ安定ソートを
+	## 重ね、履歴へ足す (同じキーを続けて押しても履歴に残る)。
+	if not SORT_KEYS.has(key):
+		return
+	_sort_history.append(key)
+	refresh()
+
+
+func reset_sort() -> void:
+	## 名前順へ戻す。
+	_sort_history.clear()
+	refresh()
+
+
+func sort_history() -> Array:
+	return _sort_history.duplicate()
+
+
+func sort_history_text() -> String:
+	if _sort_history.is_empty():
+		return "並び: 名前順"
+	var names: Array = []
+	for key in _sort_history:
+		names.append(str(SORT_LABELS.get(key, key)))
+	return "並び: " + "→".join(names)
+
+
+func shown_names() -> Array:
+	## 一覧に出ている名前の並び (絞り込み後)。
+	var out: Array = []
+	for i in range(_list.item_count):
+		out.append(_list.get_item_text(i))
+	return out
+
+
+func _update_sort_label() -> void:
+	if _sort_label != null:
+		_sort_label.text = sort_history_text()
+
+
+static func sort_entries(entries: Array, history: Array) -> Array:
+	## 名前順の entries へ、history のキー順に安定ソートを
+	## 重ねがけする。安定性は sort_custom に頼らず、同点時に
+	## 押す前の添字で比べることで保証する。
+	var out: Array = entries.duplicate()
+	for key_v in history:
+		var key := str(key_v)
+		var decorated: Array = []
+		for i in range(out.size()):
+			decorated.append([i, out[i]])
+		decorated.sort_custom(func(a: Array, b: Array) -> bool:
+			var ka: Variant = sort_key_of(a[1], key)
+			var kb: Variant = sort_key_of(b[1], key)
+			if ka != kb:
+				return ka < kb
+			return int(a[0]) < int(b[0]))
+		out.clear()
+		for pair_v in decorated:
+			out.append((pair_v as Array)[1])
+	return out
+
+
+static func sort_key_of(e: Dictionary, key: String) -> Variant:
+	match key:
+		"length":
+			return str(e.get("name", "")).length()
+		"fn":
+			return _field_value(e, "Fn")
+		"effect":
+			return _field_value(e, "Effect")
+		"world":
+			return str(e.get("world", ""))
+		"area":
+			return str(e.get("area", ""))
+		"date":
+			return str(e.get("date", ""))
+	return str(e.get("name", ""))
+
+
+static func _field_value(e: Dictionary, label: String) -> String:
+	## 属性 (Fn) / 効果 (Effect) は鑑定全文の "Fn : 値" 行から
+	## 読む (魔法・アイテム共通)。辞書に直接あればそちら優先。
+	var direct := str(e.get(label.to_lower(), ""))
+	if not direct.is_empty():
+		return direct
+	for line_v in str(e.get("text", "")).split("\n"):
+		var t := str(line_v).strip_edges()
+		if t.begins_with(label):
+			var rest := t.substr(label.length()).strip_edges()
+			if rest.begins_with(":"):
+				return rest.substr(1).strip_edges()
+	return ""
+
+
 func _matches(e: Dictionary, query: String) -> bool:
 	for key in ["name", "world", "area", "note"]:
 		if str(e.get(key, "")).to_lower().contains(query):
@@ -151,9 +265,13 @@ func show_viewer() -> void:
 		_title_label.add_theme_font_override("font", title_font)
 		_title_label.add_theme_font_size_override("font_size", title_size)
 		var body := maxi(13, title_size - 5)
-		for label in [_owner_label, _count_label, _status_label]:
+		for label in [_owner_label, _count_label, _status_label, _sort_label]:
 			label.add_theme_font_override("font", title_font)
 			label.add_theme_font_size_override("font_size", body)
+		for ctl_v in _sort_buttons:
+			var ctl := ctl_v as Control
+			ctl.add_theme_font_override("font", title_font)
+			ctl.add_theme_font_size_override("font_size", body)
 		for list in [_list]:
 			list.add_theme_font_override("font", title_font)
 			list.add_theme_font_size_override("font_size", body)
@@ -269,6 +387,35 @@ func _build() -> void:
 	_search_edit.placeholder_text = "名前の一部を入力"
 	_search_edit.text_changed.connect(func(_t: String) -> void: refresh())
 	search_row.add_child(_search_edit)
+	var sort_row := HBoxContainer.new()
+	sort_row.add_theme_constant_override("separation", 4)
+	box.add_child(sort_row)
+	var sort_caption := Label.new()
+	sort_caption.text = "並び替え"
+	sort_row.add_child(sort_caption)
+	_sort_buttons.append(sort_caption)
+	for key_v in SORT_KEYS:
+		var key := str(key_v)
+		var b := Button.new()
+		b.text = str(SORT_LABELS[key])
+		b.focus_mode = Control.FOCUS_NONE
+		b.tooltip_text = "現在の並びへ「%s」順の安定ソートを重ねます" % b.text
+		UiStyle.apply_metal_button(b)
+		b.pressed.connect(func() -> void: sort_by(key))
+		sort_row.add_child(b)
+		_sort_buttons.append(b)
+	var reset_button := Button.new()
+	reset_button.text = "リセット"
+	reset_button.focus_mode = Control.FOCUS_NONE
+	reset_button.tooltip_text = "名前順に戻します"
+	UiStyle.apply_metal_button(reset_button)
+	reset_button.pressed.connect(reset_sort)
+	sort_row.add_child(reset_button)
+	_sort_buttons.append(reset_button)
+	_sort_label = Label.new()
+	_sort_label.text = sort_history_text()
+	_sort_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sort_row.add_child(_sort_label)
 	var cols := HBoxContainer.new()
 	cols.add_theme_constant_override("separation", 8)
 	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL

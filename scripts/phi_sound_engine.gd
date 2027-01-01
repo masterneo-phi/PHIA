@@ -16,6 +16,13 @@ var bgm_play_callback: Callable
 var bgm_stop_callback: Callable
 var bgm_current_callback: Callable
 var config_text_loader: Callable
+## 空ファイル名ルール (フラッシュ) の通知先。呼び出し側が
+## NotFlashRegexp・窓の前面判定・スロットルをまとめて行う。
+## 未設定なら従来どおり直接 window_request_attention。
+var flash_callback: Callable
+## SoundFile の値が URL の時の通知先 (ダウンロード→再生は
+## 呼び出し側)。true を返したら処理済みとみなす。
+var url_callback: Callable
 
 var _rules := PhiSeRules.new()
 var _players: Array[AudioStreamPlayer] = []
@@ -58,7 +65,10 @@ func play_for_line(line: String) -> void:
 		return
 	if bool(hit.get("flash", false)):
 		# Empty-file rule = attention flash (Philly/NeoPHI).
-		DisplayServer.window_request_attention()
+		if flash_callback.is_valid():
+			flash_callback.call(line)
+		else:
+			DisplayServer.window_request_attention()
 		return
 	play_se_entry(String(hit.get("file", "")), false)
 
@@ -67,6 +77,12 @@ func play_se_entry(entry: String, audition: bool = true) -> bool:
 	# サウンドテストの試聴は設定OFFでも鳴らす。ログ連動だけ
 	# se_enabled に従う（play_for_line側で判定）。
 	if entry.is_empty() or _players.is_empty():
+		return false
+	if entry.begins_with("http://") or entry.begins_with("https://"):
+		# SoundFile.ini に URL が書かれた形。取得と再生は
+		# 呼び出し側 (上限・キャッシュ・ON/OFF を持つ)。
+		if url_callback.is_valid():
+			return bool(url_callback.call(entry))
 		return false
 	var path := PhiSoundPaths.resolve_se(entry, roots)
 	if path.is_empty():
@@ -83,6 +99,14 @@ func play_se_entry(entry: String, audition: bool = true) -> bool:
 			push_warning("PHIA SE decode failed: " + path)
 			return false
 		_stream_cache[path] = stream
+	return play_stream(stream, path)
+
+
+func play_stream(stream: AudioStream, label: String) -> bool:
+	## 取得済みの AudioStream を効果音チャンネルで鳴らす
+	## (音声URLのダウンロード再生用)。label は通知用の名前。
+	if stream == null or _players.is_empty():
+		return false
 	var player := _players[_next]
 	_next = (_next + 1) % _players.size()
 	# Stealing a playing channel: notify the previous sound's
@@ -92,9 +116,9 @@ func play_se_entry(entry: String, audition: bool = true) -> bool:
 		se_finished.emit(prev)
 	player.stream = stream
 	player.volume_db = SE_VOLUME_DB
-	_playing_paths[player] = path
+	_playing_paths[player] = label
 	player.play()
-	se_started.emit(path)
+	se_started.emit(label)
 	return true
 
 

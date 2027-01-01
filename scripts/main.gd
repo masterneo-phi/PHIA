@@ -738,6 +738,26 @@ var _master_always := false
 var _log_html := true
 var _log_filter_on := true
 var _log_autosave := false
+# Log save destination mode: "logdir" (default, the Logs
+# folder chosen by LogSaveDir) or "chara" (the character
+# folder holding .phirc; falls back to the log folder when
+# there is none, e.g. a hand-typed ID).  Shared with NeoPHI
+# as [Log] LogSavePlace ("log"/"chara"; the old PHIA key
+# LogSaveMode with "logdir"/"chara" is still read), mirrored
+# in phia.ini [phia] log_save_place (old log_save_mode also
+# read).  Applies to auto-save and manual save.
+var _log_save_mode := "logdir"
+# Sound-URL playback (/*snd=URL*/ tag and SoundFile.ini URL
+# values): download then play, disk-cached.  Default ON;
+# bare URLs in log lines never auto-play.  Shared with
+# NeoPHI as [Sound] SoundUrlPlay (the old PHIA keys
+# PlaySoundUrl / SoundUrl are still read), mirrored in
+# phia.ini [phia] sound_url_play (old sound_url also read).
+var _sound_url_enabled := true
+var _snd_requests: Dictionary = {}
+var _snd_queue: Array = []
+var _snd_failed: Dictionary = {}
+var _snd_streams: Dictionary = {}
 var _log_filter_res: Array = []
 var _image_refs: Array = []
 var _users: Array = []
@@ -783,7 +803,6 @@ var _automap_image_pending := false
 var _automap_image_msec := 0
 var _automap_save_msec := 0
 var _preview_root: Node3D = null
-var _update_checked := false
 var _sign_edit: TextEdit
 var _sign_preview: RichTextLabel
 var _font_spin: SpinBox
@@ -864,6 +883,17 @@ var _automap_size_px := 256
 var _automap_north: Label
 var _log_entries: Array = []
 var _log_filter_obj: PhiLogFilter
+# Taskbar/Dock attention flash (Philly flash words):
+# FlashRegexp.ini lines flash, NotFlashRegexp.ini lines
+# never flash (NotFlash wins over Flash, priv, background
+# unread and the SoundFile empty-file rule).  Only while
+# the window is not in front, throttled.
+var _flash_filter_obj: PhiLogFilter
+var _not_flash_filter_obj: PhiLogFilter
+var _flash_last_msec := -1000000
+var _flash_request_count := 0
+var _flash_focus_override := -1  # test hook: -1 auto, 0 unfocused, 1 focused
+const FLASH_THROTTLE_MSEC := 1500
 var _log_tag_colors: Dictionary = {}
 var _log_css: Dictionary = {}
 var _log_delete_tag := false
@@ -2986,13 +3016,22 @@ func _log_server_line(raw: String) -> void:
 	# SE/appraisal/bubble are independent of the deletion filter.
 	_play_se_for_line(plain)
 	_maybe_log_image(raw)
+	_maybe_snd_url(raw)
 	_feed_register(plain)
 	if String(c["channel"]) in ["talk", "priv"] and String(c["from"]) != "":
 		_show_bubble(String(c["from"]), String(c["body"]))
-	if String(c["channel"]) == "priv" and String(c["from"]) != _self_name:
+	var is_priv := String(c["channel"]) == "priv" \
+			and String(c["from"]) != _self_name
+	if is_priv:
 		_priv_history.append(plain)
 		if _sound_engine != null:
 			_sound_engine.play_se_entry("sound/se/priv.wav", false)
+	# Attention flash: priv and loud (/**/ marker) lines are
+	# important; FlashRegexp.ini lines flash too.  The
+	# NotFlash/focus/throttle gate lives in one place.
+	var loud := plain.begins_with("/**/") \
+			or raw.strip_edges().begins_with("/**/")
+	_maybe_flash_attention(plain, is_priv or loud, false)
 
 
 func _log(text: String, from_server: bool = false) -> void:
@@ -18386,7 +18425,9 @@ func _paths_text() -> String:
 	return "\n".join([
 		"設定ファイル: " + _global_path(_config_file_path),
 		"キャラデータ: " + _global_path(_character_dir_path),
-		"ログ保存先: " + _global_path(_log_dir_path),
+		"ログ保存先: " + _global_path(_log_dir_path)
+			+ ("（キャラフォルダへ保存）" if _log_save_mode == "chara"
+				else "（ログフォルダへ保存）"),
 		"スクリーンショット: " + _global_path(_screenshot_dir_path),
 		"グラフィックス: " + _global_path(_graphics_dir),
 		"unew展開先: " + _global_path(_unew_root_path),
@@ -18499,6 +18540,21 @@ func _load_neophi_ini_common() -> void:
 			_log_dir_path = lsd
 		_log_html = bool(cfg.get_value("Log", "LogSaveHtml", true))
 		_log_filter_on = bool(cfg.get_value("Log", "LogDeleteFilter", true))
+		# NeoPHI common keys first; the old PHIA-only keys
+		# (LogSaveMode / PlaySoundUrl / SoundUrl) are read
+		# only when the common key is absent.
+		if cfg.has_section_key("Log", "LogSavePlace"):
+			_log_save_mode = _parse_log_save_mode(
+					cfg.get_value("Log", "LogSavePlace", "log"))
+		elif cfg.has_section_key("Log", "LogSaveMode"):
+			_log_save_mode = _parse_log_save_mode(
+					cfg.get_value("Log", "LogSaveMode", "logdir"))
+		if cfg.has_section_key("Sound", "SoundUrlPlay"):
+			_sound_url_enabled = bool(cfg.get_value("Sound", "SoundUrlPlay", true))
+		elif cfg.has_section_key("Sound", "PlaySoundUrl"):
+			_sound_url_enabled = bool(cfg.get_value("Sound", "PlaySoundUrl", true))
+		elif cfg.has_section_key("Sound", "SoundUrl"):
+			_sound_url_enabled = bool(cfg.get_value("Sound", "SoundUrl", true))
 		_move_repeat_ms = clampi(int(cfg.get_value("Disp", "MoveRepeatMs", 60)), 0, 500)
 		_move_repeat_start_ms = clampi(int(cfg.get_value("Disp", "MoveRepeatStartMs", 200)), 0, 1000)
 		_menu_font_size = clampi(int(cfg.get_value("Disp", "MenuFontSize", _menu_font_size)), 10, 48)
@@ -18597,6 +18653,34 @@ func _load_config(path: String = "") -> bool:
 	_log_html = bool(cfg.get_value("phia", "log_html", true))
 	_log_filter_on = bool(cfg.get_value("phia", "log_filter", true))
 	_log_autosave = bool(cfg.get_value("phia", "log_autosave", false))
+	# Only override the NeoPHI.ini values when phia.ini
+	# actually carries the keys (same rule as opacity).
+	# New common-key names first ([phia] log_save_place /
+	# sound_url_play and the [Log] / [Sound] mirrors); the
+	# old keys (log_save_mode / sound_url, LogSaveMode,
+	# PlaySoundUrl, SoundUrl) stay as read-only fallbacks.
+	if cfg.has_section_key("phia", "log_save_place"):
+		_log_save_mode = _parse_log_save_mode(
+				cfg.get_value("phia", "log_save_place", "log"))
+	elif cfg.has_section_key("phia", "log_save_mode"):
+		_log_save_mode = _parse_log_save_mode(
+				cfg.get_value("phia", "log_save_mode", "logdir"))
+	elif cfg.has_section_key("Log", "LogSavePlace"):
+		_log_save_mode = _parse_log_save_mode(
+				cfg.get_value("Log", "LogSavePlace", "log"))
+	elif cfg.has_section_key("Log", "LogSaveMode"):
+		_log_save_mode = _parse_log_save_mode(
+				cfg.get_value("Log", "LogSaveMode", "logdir"))
+	if cfg.has_section_key("phia", "sound_url_play"):
+		_sound_url_enabled = bool(cfg.get_value("phia", "sound_url_play", true))
+	elif cfg.has_section_key("phia", "sound_url"):
+		_sound_url_enabled = bool(cfg.get_value("phia", "sound_url", true))
+	elif cfg.has_section_key("Sound", "SoundUrlPlay"):
+		_sound_url_enabled = bool(cfg.get_value("Sound", "SoundUrlPlay", true))
+	elif cfg.has_section_key("Sound", "PlaySoundUrl"):
+		_sound_url_enabled = bool(cfg.get_value("Sound", "PlaySoundUrl", true))
+	elif cfg.has_section_key("Sound", "SoundUrl"):
+		_sound_url_enabled = bool(cfg.get_value("Sound", "SoundUrl", true))
 	_master_always = bool(cfg.get_value("phia", "master_always", false))
 	# Only override the NeoPHI.ini values read above when
 	# phia.ini actually carries the keys; the shipped default
@@ -18737,6 +18821,9 @@ func _save_config() -> void:
 	cfg.set_value("phia", "log_html", _log_html)
 	cfg.set_value("phia", "log_filter", _log_filter_on)
 	cfg.set_value("phia", "log_autosave", _log_autosave)
+	cfg.set_value("phia", "log_save_place",
+			_log_save_place_value(_log_save_mode))
+	cfg.set_value("phia", "sound_url_play", _sound_url_enabled)
 	cfg.set_value("phia", "master_always", _master_always)
 	cfg.set_value("phia", "move_repeat_ms", _move_repeat_ms)
 	cfg.set_value("phia", "move_repeat_start_ms", _move_repeat_start_ms)
@@ -18823,9 +18910,12 @@ func _save_config() -> void:
 	cfg.set_value("Disp", "InputFontSize", _chat_font_manual)
 	cfg.set_value("Disp", "LogWindowOpacity", clampi(_log_window_opacity, 30, 100))
 	cfg.set_value("Log", "LogSaveDir", _log_dir_path)
+	cfg.set_value("Log", "LogSavePlace",
+			_log_save_place_value(_log_save_mode))
 	cfg.set_value("Log", "LogAutoSave", _log_autosave)
 	cfg.set_value("Log", "LogSaveHtml", _log_html)
 	cfg.set_value("Log", "LogDeleteFilter", _log_filter_on)
+	cfg.set_value("Sound", "SoundUrlPlay", _sound_url_enabled)
 	cfg.set_value("Sound", "PlayBgm", _bgm_enabled)
 	cfg.set_value("Sound", "PlayBgmDeactivate", _bgm_deactivate)
 	cfg.set_value("MasterMagic", "MasterMagicMenu", _master_always)
@@ -18880,10 +18970,12 @@ func _apply_loaded_config() -> void:
 		_log_label.scroll_following = _log_scroll
 	_apply_log_window_opacity()
 	_refresh_log_images()
+	_load_log_filter()
 	_ensure_assets_sound()
 	if _sound_engine != null and is_instance_valid(_sound_engine):
 		_sound_engine.se_enabled = _se_enabled
 		_sound_engine.bgm_enabled = _bgm_enabled
+		_sound_engine.reload_rules()
 	if not _bgm_enabled:
 		_stop_bgm()
 	else:
@@ -19019,6 +19111,13 @@ func _show_list_panel(lines: Array) -> void:
 func _on_chat_gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
+		if mb.pressed and (_ime_composing() \
+				or Time.get_ticks_msec() - _ime_guard_last_change_msec \
+					<= IME_INTENT_RECENT_MS):
+			# Clicking in the edit cancels/commits the
+			# composition in the IME; never complete a
+			# one-char candidate across it.
+			_ime_record_cancel_intent(Time.get_ticks_msec())
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
 			_show_tag_popup()
 			get_viewport().set_input_as_handled()
@@ -20192,6 +20291,13 @@ func _ensure_assets_sound() -> void:
 		_sound_engine.se_enabled = _se_enabled
 		_sound_engine.bgm_enabled = _bgm_enabled
 		_sound_engine.config_text_loader = func(fn: String, _fb: String = "") -> String: return _load_config_text(fn, "")
+		# Empty-file SoundFile rule goes through the central
+		# flash gate (NotFlash priority, focus, throttle);
+		# a SoundFile URL goes through the sound-URL fetch.
+		_sound_engine.flash_callback = func(line: String) -> void:
+			_maybe_flash_attention(line, true, false)
+		_sound_engine.url_callback = func(url: String) -> bool:
+			return _play_sound_url(url)
 		_sound_engine.reload_rules()
 		_sound_engine.bgm_play_callback = func(path: String) -> void:
 			_bgm_override = path.get_file()
@@ -20335,7 +20441,8 @@ func _blank_tab(title: String) -> Dictionary:
 	var tab := {"id": _next_tab_id, "title": title, "net": null,
 		"online": false, "self": "", "world": "", "area": "",
 		"mapset": "", "mapset_defines": {}, "log": [], "entries": [], "last_map": {}, "automap": {},
-		"unread": false, "host": "", "port": 0, "char_id": ""}
+		"unread": false, "host": "", "port": 0, "char_id": "",
+		"chara_dir": ""}
 	_next_tab_id += 1
 	return tab
 
@@ -20534,6 +20641,9 @@ func _switch_tab(index: int) -> void:
 	_held_moves.clear()
 	_mouse_move_queue.clear()
 	_flush_log_buffer()
+	# Buffered auto-save lines belong to the tab being left
+	# (its character folder / name), not the next tab.
+	_flush_log_autosave()
 	if not _pending_map.is_empty() and not _tabs.is_empty():
 		(_tabs[_active_tab] as Dictionary)["last_map"] = _pending_map.duplicate()
 	_pending_map = {}
@@ -20797,6 +20907,9 @@ func _store_tab_entry(tab: Dictionary, raw: String) -> void:
 	while entries.size() > 2000:
 		entries.pop_front()
 	tab["entries"] = entries
+	# Background-tab unread line: flash while the window is
+	# not in front (NotFlashRegexp can exclude noisy lines).
+	_maybe_flash_attention(plain, channel == "priv", true)
 
 
 func _on_tab_log(msg: String, tab_id: int) -> void:
@@ -21177,6 +21290,10 @@ func _open_character(entry: Dictionary, connect_now: bool) -> void:
 	tab["host"] = host
 	tab["port"] = port
 	tab["char_id"] = uid
+	# Character folder (.phirc location) for log saving.
+	var entry_path := String(entry.get("path", ""))
+	tab["chara_dir"] = entry_path.get_base_dir() \
+			if entry_path != "" else ""
 	_connect_target_tab_id = int(tab["id"])
 	_refresh_tab_bar()
 	_log("キャラデータを読み込みました: " + String(entry.get("name", "")))
@@ -21273,7 +21390,10 @@ func _v012_init() -> void:
 		_run_bench_board()
 	elif _test_v012:
 		_run_test_v012()
-	elif bool(_config.get("update_check", true)):
+	else:
+		# Startup update check is always on (no toggle/menu,
+		# user decision 2027-01-01); the manual check stays
+		# in the tool menu.
 		_check_update(false)
 
 
@@ -22265,6 +22385,9 @@ func _menu_check_state(action: String) -> int:
 		"LogAutoSave": return 1 if _log_autosave else 0
 		"LogSaveHtml": return 1 if _log_html else 0
 		"LogDeleteFilter": return 1 if _log_filter_on else 0
+		"LogSaveToLogDir": return 1 if _log_save_mode != "chara" else 0
+		"LogSaveToCharaDir": return 1 if _log_save_mode == "chara" else 0
+		"PlaySoundUrl": return 1 if _sound_url_enabled else 0
 		"CameraFix": return 1 if _camera_fixed else 0
 		"Roof": return 1 if _roof_mode != "eaves" else 0
 		"VoidHatchTrans": return 1 if _void_style == "hatchtrans" else 0
@@ -22500,7 +22623,8 @@ func _build_neophi_menu_bar() -> void:
 			var caption := _action_caption(item)
 			if OS.has_feature("macos"):
 				caption = caption.replace("Alt", "Option")
-			if item in ["M21x15", "M11x11", "RenderFull", "RenderEco"]:
+			if item in ["M21x15", "M11x11", "RenderFull", "RenderEco",
+					"LogSaveToLogDir", "LogSaveToCharaDir"]:
 				popup.add_radio_check_item(caption, id)
 				_menu_check_items[item] = [popup, popup.get_item_index(id)]
 			elif _menu_check_state(item) >= 0:
@@ -23137,6 +23261,13 @@ func _do_action(action: String) -> void:
 			_save_log_format(_log_html)
 		"log-save-dir":
 			_choose_log_dir()
+		"log-save-mode-logdir":
+			_set_log_save_mode("logdir")
+		"log-save-mode-chara":
+			_set_log_save_mode("chara")
+		"sound-url-toggle":
+			_sound_url_enabled = not _sound_url_enabled
+			_save_config()
 		"log-html-toggle":
 			_log_html = not _log_html
 			_save_config()
@@ -23553,10 +23684,241 @@ func _load_log_filter() -> void:
 		_log_filter_obj = PhiLogFilter.new()
 		_log_filter_obj.load_text(text)
 	_log_filter_res.clear()
+	# Flash words (same file form): FlashRegexp.ini lines
+	# flash the taskbar/Dock, NotFlashRegexp.ini lines never
+	# do.  No file = no patterns (no default flash words).
+	_flash_filter_obj = PhiLogFilter.new()
+	_flash_filter_obj.load_text(_load_config_text("FlashRegexp.ini", ""))
+	_not_flash_filter_obj = PhiLogFilter.new()
+	_not_flash_filter_obj.load_text(
+			_load_config_text("NotFlashRegexp.ini", ""))
 
 
 func _log_filtered(plain: String) -> bool:
 	return _log_filter_obj != null and _log_filter_obj.matches(plain)
+
+
+func _window_in_front() -> bool:
+	if _flash_focus_override >= 0:
+		return _flash_focus_override == 1
+	return DisplayServer.window_is_focused()
+
+
+func _flash_decision(plain: String, important: bool,
+		background_unread: bool) -> bool:
+	## 点滅してよい行か。NotFlashRegexp 合致は Flash・priv・
+	## 裏タブ未読・SoundFile 空ファイル名のどれより優先して
+	## 点滅しない。窓が前面の時も点滅しない。
+	if _window_in_front():
+		return false
+	if _not_flash_filter_obj != null \
+			and _not_flash_filter_obj.matches(plain):
+		return false
+	if important or background_unread:
+		return true
+	return _flash_filter_obj != null \
+			and _flash_filter_obj.matches(plain)
+
+
+func _maybe_flash_attention(plain: String, important: bool,
+		background_unread: bool, now_msec: int = -1) -> bool:
+	## 条件を満たせば window_request_attention (スロットル
+	## つき)。実際に要求したら true。
+	if not _flash_decision(plain, important, background_unread):
+		return false
+	var now := now_msec if now_msec >= 0 else Time.get_ticks_msec()
+	if now - _flash_last_msec < FLASH_THROTTLE_MSEC:
+		return false
+	_flash_last_msec = now
+	_flash_request_count += 1
+	DisplayServer.window_request_attention()
+	return true
+
+
+static func _log_save_place_value(mode: String) -> String:
+	## NeoPHI [Log] LogSavePlace の値表記 ("log"/"chara")。
+	## PHIA 内部の "logdir" は保存時にこちらへ寄せる。
+	return "chara" if mode == "chara" else "log"
+
+
+static func _parse_log_save_mode(value: Variant) -> String:
+	## "chara" 系の表記だけキャラフォルダ、それ以外は
+	## 従来のログフォルダ (既定)。NeoPHI の "log" と旧
+	## PHIA の "logdir" はどちらもログフォルダ。数値/真偽
+	## の表記も受ける。
+	if value is bool:
+		return "chara" if bool(value) else "logdir"
+	if value is int or value is float:
+		return "chara" if int(value) == 1 else "logdir"
+	var s := str(value).strip_edges().to_lower()
+	if s in ["chara", "character", "charafolder", "chara_folder",
+			"characterfolder", "1", "true"]:
+		return "chara"
+	return "logdir"
+
+
+func _set_log_save_mode(mode: String) -> void:
+	# Buffered auto-save lines belong to the old destination.
+	_flush_log_autosave()
+	_log_save_mode = _parse_log_save_mode(mode)
+	_save_config()
+	_log("ログ保存先: " + ("キャラフォルダ" if _log_save_mode == "chara"
+			else "ログフォルダ") + " (" + _effective_log_dir() + ")")
+
+
+func _character_folder_for_tab(tab: Dictionary) -> String:
+	## キャラフォルダ (.phirc のある場所)。タブに記録があれば
+	## それを、無ければ登録キャラ一覧から ID+接続先で引く。
+	## 無ければ "" (手入力IDなど)。
+	var stored := String(tab.get("chara_dir", ""))
+	if stored != "" and FileAccess.file_exists(
+			_global_path(stored).path_join(".phirc")):
+		return stored
+	var uid := String(tab.get("char_id", ""))
+	var host := String(tab.get("host", ""))
+	var port := int(tab.get("port", 0))
+	if uid == "" or host == "" or port <= 0:
+		return ""
+	var entry := _find_character_entry(host, port, uid)
+	if entry.is_empty():
+		return ""
+	var path := String(entry.get("path", ""))
+	if path == "":
+		return ""
+	var dir := path.get_base_dir()
+	tab["chara_dir"] = dir
+	return dir
+
+
+func _effective_log_dir() -> String:
+	## 実際にログを書くフォルダ。キャラフォルダモードでも
+	## キャラフォルダが無ければログフォルダへ落とす。
+	if _log_save_mode == "chara" and not _tabs.is_empty():
+		var dir := _character_folder_for_tab(_tabs[_active_tab])
+		if dir != "":
+			return dir
+	return _log_dir_path
+
+
+func _maybe_snd_url(raw: String) -> void:
+	## /*snd=URL*/ タグだけを再生対象にする。裸URLは鳴らさない。
+	for url_v in PhiSoundUrl.extract_snd_urls(raw):
+		_play_sound_url(String(url_v))
+
+
+func _play_sound_url(url: String) -> bool:
+	## 音声URLをダウンロードして再生する (ディスクキャッシュ
+	## つき)。上限 5MB・15秒・同時2件。wav/ogg/mp3 のみ。
+	## 設定OFF・効果音OFF・対象外URLでは何もしない。
+	if not _sound_url_enabled or not _se_enabled:
+		return false
+	if not PhiSoundUrl.is_sound_url(url):
+		return false
+	_ensure_assets_sound()
+	if _sound_engine == null:
+		return false
+	var cached: AudioStream = _snd_streams.get(url, null)
+	if cached != null:
+		return _sound_engine.play_stream(cached, url)
+	var cache_path := "user://sound_url_cache/" \
+			+ PhiSoundUrl.cache_file_name(url)
+	if FileAccess.file_exists(cache_path):
+		var bytes := FileAccess.get_file_as_bytes(cache_path)
+		if bytes.size() > 0 \
+				and bytes.size() <= PhiSoundUrl.MAX_SOUND_BYTES:
+			var stream := PhiWav.load_audio_buffer(
+					bytes, PhiSoundUrl.ext_of(url))
+			if stream != null:
+				_snd_streams[url] = stream
+				return _sound_engine.play_stream(stream, url)
+		DirAccess.remove_absolute(
+				ProjectSettings.globalize_path(cache_path))
+	if _snd_failed.has(url) or _snd_requests.has(url) \
+			or _snd_queue.has(url):
+		return false
+	if _snd_requests.size() >= PhiSoundUrl.MAX_CONCURRENT:
+		# Bounded queue: a burst of tags must not replay
+		# minutes later.
+		if _snd_queue.size() < 8:
+			_snd_queue.append(url)
+		return true
+	var req := HTTPRequest.new()
+	req.body_size_limit = PhiSoundUrl.MAX_SOUND_BYTES
+	req.max_redirects = 5
+	req.timeout = PhiSoundUrl.TIMEOUT_SEC
+	req.request_completed.connect(_on_snd_url_fetched.bind(url))
+	add_child(req)
+	_snd_requests[url] = req
+	if req.request(url, ["User-Agent: PHIA"]) != OK:
+		_snd_requests.erase(url)
+		req.queue_free()
+		_snd_failed[url] = true
+		return false
+	return true
+
+
+func _on_snd_url_fetched(result: int, code: int,
+		_headers: PackedStringArray, body: PackedByteArray,
+		url: String) -> void:
+	var req: Variant = _snd_requests.get(url, null)
+	_snd_requests.erase(url)
+	if req != null and is_instance_valid(req):
+		req.queue_free()
+	var stream: AudioStream = null
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200 \
+			and body.size() > 0 \
+			and body.size() <= PhiSoundUrl.MAX_SOUND_BYTES:
+		stream = PhiWav.load_audio_buffer(body, PhiSoundUrl.ext_of(url))
+	if stream != null:
+		_snd_streams[url] = stream
+		DirAccess.make_dir_recursive_absolute(
+				ProjectSettings.globalize_path("user://sound_url_cache"))
+		var cache_path := "user://sound_url_cache/" \
+				+ PhiSoundUrl.cache_file_name(url)
+		var f := FileAccess.open(cache_path, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(body)
+			f.close()
+			_prune_snd_cache()
+		# Play on arrival, unless the user turned it off
+		# while the download was in flight.
+		if _sound_url_enabled and _se_enabled \
+				and _sound_engine != null:
+			_sound_engine.play_stream(stream, url)
+	else:
+		_snd_failed[url] = true
+	while not _snd_queue.is_empty() \
+			and _snd_requests.size() < PhiSoundUrl.MAX_CONCURRENT:
+		_play_sound_url(String(_snd_queue.pop_front()))
+
+
+func _prune_snd_cache() -> void:
+	# Disk cache cap 64MB, oldest first (global paths so
+	# removal actually happens under user://).
+	var dir := ProjectSettings.globalize_path("user://sound_url_cache")
+	var da := DirAccess.open(dir)
+	if da == null:
+		return
+	var files: Array = []
+	var total := 0
+	for name in da.get_files():
+		var path := dir.path_join(name)
+		var f := FileAccess.open(path, FileAccess.READ)
+		if f == null:
+			continue
+		var size := f.get_length()
+		f.close()
+		total += size
+		files.append([FileAccess.get_modified_time(path), path, size])
+	if total <= 64 * 1024 * 1024:
+		return
+	files.sort()
+	for entry_v in files:
+		if total <= 48 * 1024 * 1024:
+			break
+		var entry: Array = entry_v
+		if DirAccess.remove_absolute(String(entry[1])) == OK:
+			total -= int(entry[2])
 
 
 func _log_save_body(entry: Dictionary) -> String:
@@ -23589,7 +23951,7 @@ func _flush_log_autosave() -> void:
 		return
 	var lines := _log_autosave_buffer.duplicate()
 	_log_autosave_buffer.clear()
-	if not PhiLogFile.append_lines(_log_dir_path, _log_char_name(), _log_html, lines) and not _log_save_failed_once:
+	if not PhiLogFile.append_lines(_effective_log_dir(), _log_char_name(), _log_html, lines) and not _log_save_failed_once:
 		_log_save_failed_once = true
 		if _log_label != null:
 			_log_label.append_text("[color=#ff7a6b][lb]お知らせ[rb] ログを保存できませんでした[/color]
@@ -23609,7 +23971,7 @@ func _save_log_format(html: bool) -> void:
 		if not html:
 			line = PhiLogFile.format_text_line(line, _log_save_time, String(entry.get("save_time", "")))
 		lines.append(line)
-	var path := PhiLogFile.save_buffer(_log_dir_path, _log_char_name(), html, lines)
+	var path := PhiLogFile.save_buffer(_effective_log_dir(), _log_char_name(), html, lines)
 	if path == "":
 		_log_message("error", "ログを保存できませんでした")
 	else:
@@ -24029,19 +24391,32 @@ func _text_focused() -> bool:
 
 
 # --- IME guards (NeoPHI stages 145/159/162, ported 2026-12-29) ---
-# Windows new IME: auto-confirming a 2+ char candidate by typing
-# the next character drops the candidate's last character, and
+# Windows new IME: auto-confirming a candidate by typing the
+# next character drops the candidate's last character, and
 # composition keys reaching TextEdit corrupt committed text.
+# A one-char candidate drops to an empty commit, which alone
+# looks like an Esc/Backspace cancel; key intent observed in
+# _input (Esc/Backspace vs Enter/Space vs typing) plus proof
+# (new composition, following commit, Enter with no delivery,
+# direct jump to the next reading) separates the two.
 var _ime_test_forced := -1
 var _ime_guard_prev_text := ""
 var _ime_guard_last_ime_text := ""
 var _ime_guard_last_change_msec := -100000
+var _ime_guard_ime_since_msec := -1000000000
 var _ime_delete_intent_msec := -100000
+var _ime_cancel_intent_msec := -1000000000
+var _ime_confirm_intent_msec := -1000000000
+var _ime_conversion_intent_msec := -1000000000
+var _ime_typing_intent_msec := -1000000000
 var _ime_pre_selection := false
 var _ime_guard_restoring := false
 var _ime_complete_candidate := ""
 var _ime_complete_since_msec := -100000
 var _ime_complete_new_started := false
+var _ime_complete_enter_intent := false
+var _ime_complete_delayed := false
+var _ime_complete_token := 0
 var _ime_complete_matched_pos := -1
 var _ime_complete_last_inserted := ""
 var _ime_complete_last_insert_pos := -1
@@ -24051,6 +24426,8 @@ const IME_GUARD_WINDOW_MS := 150
 const IME_DELETE_INTENT_MS := 300
 const IME_COMPLETE_WINDOW_MS := 500
 const IME_COMPLETE_NEW_START_MS := 100
+const IME_COMPLETE_DELAY_MS := 120
+const IME_INTENT_RECENT_MS := 300
 
 
 func _ime_composing() -> bool:
@@ -24072,22 +24449,64 @@ func _ime_complete_active() -> bool:
 func _ime_complete_clear() -> void:
 	_ime_complete_candidate = ""
 	_ime_complete_new_started = false
+	_ime_complete_enter_intent = false
+	_ime_complete_delayed = false
 	_ime_complete_matched_pos = -1
 
 
+func _ime_cancel_blocks() -> bool:
+	# A cancel key (Esc/Backspace/Delete/mouse) seen since the
+	# candidate appeared, with no reconversion after it, means
+	# the composition was cancelled, not auto-confirmed. A
+	# typing key after the cancel is just the retype.
+	return _ime_cancel_intent_msec > -1000000000 \
+		and _ime_cancel_intent_msec >= _ime_guard_ime_since_msec \
+		and _ime_conversion_intent_msec <= _ime_cancel_intent_msec
+
+
 func _ime_complete_arm(candidate: String, now: int,
-		new_started: bool) -> void:
+		new_started: bool, delayed: bool = false) -> void:
 	# Remember the candidate and retro-match a commit that
 	# reached the body before the candidate was known
 	# (event order flip).
 	_ime_complete_candidate = candidate
 	_ime_complete_since_msec = now
 	_ime_complete_new_started = new_started
+	_ime_complete_delayed = delayed
+	_ime_complete_enter_intent = candidate.length() == 1 \
+		and _ime_confirm_intent_msec > -1000000000 \
+		and _ime_confirm_intent_msec >= _ime_guard_ime_since_msec
 	_ime_complete_matched_pos = -1
 	var last := _ime_complete_last_inserted
 	var last_pos := _ime_complete_last_insert_pos
 	var last_msec := _ime_complete_last_insert_msec
 	_ime_complete_last_inserted = ""
+	if candidate.length() == 1:
+		if _chat_edit == null or not _chat_edit.has_focus():
+			# Composition in another field must not complete
+			# into the chat draft.
+			_ime_complete_clear()
+			return
+		# The dropped commit is empty, so the match position
+		# is the caret the candidate would have landed at.
+		_ime_complete_matched_pos = _ime_caret_offset()
+		if _ime_complete_matched_pos < 0:
+			_ime_complete_clear()
+			return
+		# A commit that reached the body after the candidate
+		# appeared but before this notice: delivery of the
+		# candidate itself cancels, anything else is the
+		# following commit proving auto-confirm. An insert
+		# from before the candidate appeared proves nothing.
+		if now - last_msec <= IME_COMPLETE_WINDOW_MS \
+				and last_msec > _ime_guard_ime_since_msec \
+				and not last.is_empty():
+			if last.begins_with(candidate):
+				_ime_complete_clear()
+			else:
+				_ime_complete_matched_pos = last_pos
+				_ime_complete_schedule()
+		return
 	if now - last_msec > IME_COMPLETE_WINDOW_MS:
 		return
 	if last == candidate:
@@ -24106,15 +24525,62 @@ func _ime_complete_arm(candidate: String, now: int,
 		_ime_complete_schedule()
 
 
+func _ime_is_romaji(ch: String) -> bool:
+	if ch.is_empty():
+		return false
+	var code := ch.unicode_at(0)
+	return (code >= 0x41 and code <= 0x5A) \
+		or (code >= 0x61 and code <= 0x7A) \
+		or (code >= 0xFF21 and code <= 0xFF3A) \
+		or (code >= 0xFF41 and code <= 0xFF5A)
+
+
+func _ime_is_kana(ch: String) -> bool:
+	if ch.is_empty():
+		return false
+	var code := ch.unicode_at(0)
+	return (code >= 0x3041 and code <= 0x3096) \
+		or (code >= 0x30A1 and code <= 0x30FA) \
+		or code == 0x30FC \
+		or (code >= 0xFF66 and code <= 0xFF9D)
+
+
+func _ime_direct_one_char_proof(old_t: String, new_t: String) -> bool:
+	# Composition jumped straight from a one-char candidate to
+	# the next reading (empty transition coalesced away).
+	# Conversion and candidate cycling never produce a romaji
+	# reading, so that shape is proof on its own unless a
+	# cancel key explains it (Esc, then retype). A kana next
+	# reading could also be a cycle/revert back to the reading
+	# kana, so it additionally needs a typing key seen after
+	# the candidate appeared and after any conversion key.
+	if _ime_cancel_blocks():
+		return false
+	var first := new_t.substr(0, 1)
+	if _ime_is_romaji(first):
+		return true
+	if _ime_is_kana(first) and not _ime_is_romaji(old_t):
+		return _ime_typing_intent_msec > _ime_guard_ime_since_msec \
+			and _ime_typing_intent_msec > _ime_conversion_intent_msec
+	return false
+
+
 func _ime_complete_note_change(old_t: String, new_t: String, now: int) -> void:
 	if not _ime_complete_active():
 		return
-	if old_t.length() >= 2 and new_t.is_empty():
+	if old_t.length() >= 1 and new_t.is_empty():
+		# One-char candidate: arm only when no cancel key
+		# explains the emptying; completion still needs proof
+		# (new composition / following commit / Enter).
+		if old_t.length() == 1 and _ime_cancel_blocks():
+			return
 		_ime_complete_arm(old_t, now, false)
 	elif not _ime_complete_candidate.is_empty() \
 			and not _ime_complete_new_started \
 			and old_t.is_empty() and not new_t.is_empty():
-		if now - _ime_complete_since_msec > IME_COMPLETE_NEW_START_MS:
+		if now - _ime_complete_since_msec > IME_COMPLETE_NEW_START_MS \
+				and not (_ime_complete_candidate.length() == 1 \
+					and _ime_complete_enter_intent):
 			_ime_complete_clear()
 			return
 		_ime_complete_new_started = true
@@ -24129,6 +24595,13 @@ func _ime_complete_note_change(old_t: String, new_t: String, now: int) -> void:
 		# completion only fires if candidate-minus-last-char
 		# reaches the body. Shrink edits are prefixes, excluded.
 		_ime_complete_arm(old_t, now, true)
+	elif old_t.length() == 1 and not new_t.is_empty() \
+			and not new_t.begins_with(old_t) \
+			and _ime_direct_one_char_proof(old_t, new_t):
+		# One-char candidate straight to the next reading.
+		# Delayed completion lets a normal delivery of the
+		# candidate cancel it first.
+		_ime_complete_arm(old_t, now, true, true)
 	elif not new_t.is_empty():
 		_ime_complete_last_inserted = ""
 
@@ -24137,7 +24610,8 @@ func _ime_complete_schedule() -> void:
 	var candidate := _ime_complete_candidate
 	var pos := _ime_complete_matched_pos
 	_ime_complete_clear()
-	_ime_complete_insert.call_deferred(candidate, pos)
+	_ime_complete_insert.call_deferred(candidate, pos,
+		_ime_complete_token)
 
 
 func _ime_complete_check_text(old_text: String, new_text: String) -> void:
@@ -24172,10 +24646,27 @@ func _ime_complete_check_text(old_text: String, new_text: String) -> void:
 		# proves auto-confirm, so complete.
 		if removed.is_empty() and not inserted.is_empty():
 			var missing := candidate.substr(candidate.length() - 1, 1)
-			if prefix == _ime_complete_matched_pos \
-					+ candidate.length() - 1 and inserted == missing:
+			if (prefix == _ime_complete_matched_pos \
+					+ candidate.length() - 1 \
+					and (inserted == missing \
+						or inserted.begins_with(candidate))) \
+					or (candidate.length() == 1 \
+						and prefix + inserted.length() \
+							== _ime_complete_matched_pos \
+						and inserted.begins_with(candidate)):
+				# Missing char, or the whole candidate,
+				# arrived after all: nothing to complete.
 				_ime_complete_clear()
 			else:
+				if candidate.length() == 1 \
+						and prefix == _ime_complete_matched_pos \
+							- inserted.length():
+					# Following commit reached the body
+					# before the empty notice, and its
+					# text_changed arrived after arming:
+					# completion belongs before it, not
+					# at the caret it left behind.
+					_ime_complete_matched_pos = prefix
 				_ime_complete_schedule()
 		else:
 			_ime_complete_clear()
@@ -24183,7 +24674,7 @@ func _ime_complete_check_text(old_text: String, new_text: String) -> void:
 	if now - _ime_complete_since_msec > IME_COMPLETE_WINDOW_MS:
 		_ime_complete_clear()
 		return
-	if inserted == candidate:
+	if removed.is_empty() and inserted.begins_with(candidate):
 		_ime_complete_clear()
 		return
 	if removed.is_empty() \
@@ -24221,8 +24712,15 @@ func _ime_set_caret(offset: int) -> void:
 	_chat_edit.set_caret_column(offset - (head.rfind("\n") + 1))
 
 
-func _ime_complete_insert(candidate: String, pos: int) -> void:
-	if _chat_edit == null or candidate.length() < 2 or pos < 0:
+func _ime_complete_insert(candidate: String, pos: int,
+		token: int = -1) -> void:
+	# A cancel key arriving after scheduling but before this
+	# deferred insert (event order flip: the Esc that cancelled
+	# the candidate, seen late) revokes a one-char completion.
+	if candidate.length() == 1 and token >= 0 \
+			and token != _ime_complete_token:
+		return
+	if _chat_edit == null or candidate.is_empty() or pos < 0:
 		return
 	var inserted := candidate.substr(0, candidate.length() - 1)
 	var missing := candidate.substr(candidate.length() - 1, 1)
@@ -24249,6 +24747,10 @@ func _ime_guard_note_change(new_t: String, now: int) -> void:
 	_ime_guard_last_ime_text = new_t
 	_ime_guard_last_change_msec = now
 	_ime_complete_note_change(old_t, new_t, now)
+	if not new_t.is_empty():
+		# When the current composition text appeared; key
+		# intent is judged against the candidate it acted on.
+		_ime_guard_ime_since_msec = now
 
 
 func _ime_guard_poll() -> void:
@@ -24260,22 +24762,96 @@ func _ime_guard_poll() -> void:
 			_ime_guard_prev_text = _chat_edit.text
 	if _ime_test_forced < 0 and DisplayServer.has_feature(DisplayServer.FEATURE_IME):
 		_ime_guard_note_change(DisplayServer.ime_get_text(), Time.get_ticks_msec())
-	if not _ime_complete_candidate.is_empty() \
-			and Time.get_ticks_msec() - _ime_complete_since_msec \
-				> IME_COMPLETE_WINDOW_MS:
+	if not _ime_complete_candidate.is_empty():
+		var age := Time.get_ticks_msec() - _ime_complete_since_msec
+		# Proven one-char completions (Enter confirm with no
+		# delivery, direct jump to the next reading) wait a
+		# beat so a normal delivery can cancel them, then fire.
+		var proven_delayed := _ime_complete_candidate.length() == 1 \
+			and (_ime_complete_enter_intent or _ime_complete_delayed)
+		if proven_delayed and age > IME_COMPLETE_DELAY_MS \
+				and age <= 2000:
+			_ime_complete_schedule()
+		elif age > IME_COMPLETE_WINDOW_MS \
+				and not (proven_delayed and age <= 2000):
+			_ime_complete_clear()
+
+
+func _ime_record_cancel_intent(now: int) -> void:
+	_ime_cancel_intent_msec = now
+	_ime_complete_token += 1
+	# An unproven one-char candidate is revoked; a proven one
+	# (Enter / direct transition) already earned completion,
+	# and this cancel belongs to the next composition.
+	if _ime_complete_candidate.length() == 1 \
+			and not _ime_complete_enter_intent \
+			and not _ime_complete_delayed:
 		_ime_complete_clear()
+
+
+func _ime_record_key_intent(k: InputEventKey, now: int) -> void:
+	var kc := k.keycode
+	var pc := k.physical_keycode
+	var codes := [kc, pc]
+	if k.ctrl_pressed:
+		# IME shortcut forms (ATOK/MS-IME): Ctrl+M confirm,
+		# Ctrl+H delete, Ctrl+G cancel, Ctrl+U/I/O/P convert.
+		if KEY_M in codes:
+			_ime_confirm_intent_msec = now
+			if _ime_complete_candidate.length() == 1:
+				_ime_complete_enter_intent = true
+		elif KEY_H in codes or KEY_G in codes:
+			_ime_record_cancel_intent(now)
+		elif KEY_U in codes or KEY_I in codes \
+				or KEY_O in codes or KEY_P in codes:
+			_ime_conversion_intent_msec = now
+		return
+	if k.alt_pressed and KEY_QUOTELEFT in codes:
+		_ime_record_cancel_intent(now)
+		return
+	if KEY_ESCAPE in codes or KEY_BACKSPACE in codes \
+			or KEY_DELETE in codes or KEY_TAB in codes \
+			or KEY_JIS_EISU in codes or KEY_JIS_KANA in codes:
+		_ime_record_cancel_intent(now)
+	elif KEY_ENTER in codes or KEY_KP_ENTER in codes:
+		_ime_confirm_intent_msec = now
+		if _ime_complete_candidate.length() == 1:
+			_ime_complete_enter_intent = true
+	elif KEY_SPACE in codes or KEY_F6 in codes or KEY_F7 in codes \
+			or KEY_F8 in codes or KEY_F9 in codes or KEY_F10 in codes \
+			or KEY_UP in codes or KEY_DOWN in codes \
+			or KEY_PAGEUP in codes or KEY_PAGEDOWN in codes \
+			or KEY_LEFT in codes or KEY_RIGHT in codes \
+			or KEY_HOME in codes or KEY_END in codes:
+		# Conversion / candidate cycling / clause move.
+		_ime_conversion_intent_msec = now
+	elif k.unicode >= 0x21 and k.unicode != 0x7F:
+		_ime_typing_intent_msec = now
+	else:
+		for code in codes:
+			if (code >= KEY_A and code <= KEY_Z) \
+					or (code >= KEY_0 and code <= KEY_9):
+				_ime_typing_intent_msec = now
+				break
 
 
 func _ime_note_input_key(k: InputEventKey) -> void:
 	if not k.pressed or _chat_edit == null or not _chat_edit.has_focus():
 		return
+	var now := Time.get_ticks_msec()
+	# Record intent while composing, and briefly after the
+	# composition emptied (the key event can arrive after the
+	# empty notice for the same keystroke).
+	if _ime_composing() \
+			or now - _ime_guard_last_change_msec <= IME_INTENT_RECENT_MS:
+		_ime_record_key_intent(k, now)
 	if _ime_composing():
 		return
 	var kc := k.keycode
 	var pc := k.physical_keycode
 	if kc in [KEY_BACKSPACE, KEY_DELETE] or pc in [KEY_BACKSPACE, KEY_DELETE] \
 			or (k.ctrl_pressed and (kc in [KEY_X, KEY_Z, KEY_W] or pc in [KEY_X, KEY_Z, KEY_W])):
-		_ime_delete_intent_msec = Time.get_ticks_msec()
+		_ime_delete_intent_msec = now
 
 
 func _ime_swallow_key(k: InputEventKey) -> bool:
@@ -28412,7 +28988,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.11")
+	check.call("version", VERSION == "0.2.12")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -28500,7 +29076,11 @@ func _run_test_v012() -> void:
 	# transition and insertion before the empty notice.
 	var ime_saved_text := _chat_edit.text
 	var ime_saved_forced := _ime_complete_test_forced
+	var ime_saved_composing := _ime_test_forced
 	_ime_complete_test_forced = 1
+	_ime_test_forced = 1
+	_chat_edit.grab_focus()
+	await get_tree().process_frame
 	_ime_complete_clear()
 	_ime_complete_last_inserted = ""
 	_chat_edit.text = "abc"
@@ -28530,10 +29110,156 @@ func _run_test_v012() -> void:
 	await get_tree().process_frame
 	check.call("ime insertion before empty notice completed",
 		_chat_edit.text == "abc連続")
+	# One-char candidate (Kimiki report: 小 / 川 vanish). The
+	# dropped commit is empty, so completion needs proof that
+	# separates auto-confirm from Esc/Backspace cancel: a new
+	# composition, a following commit, an Enter confirm with
+	# no delivery, or a direct jump to the next reading.
+	var ime_reset := func() -> void:
+		_ime_complete_clear()
+		_ime_complete_last_inserted = ""
+		_ime_guard_last_ime_text = ""
+		_chat_edit.text = "abc"
+		_ime_guard_prev_text = "abc"
+		_chat_edit.set_caret_line(0, true, true, 0, false)
+		_chat_edit.set_caret_column(3)
+	var ime_key := func(code) -> void:
+		var ev := InputEventKey.new()
+		ev.pressed = true
+		ev.keycode = code
+		ev.physical_keycode = code
+		_ime_note_input_key(ev)
+	# Auto-confirm by typing the next character: composition
+	# empties, then the next reading starts, body got nothing.
+	ime_reset.call()
+	for ime_t in ["こ", "小", "", "ｓ"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check.call("ime one-char auto-confirm completed",
+		_chat_edit.text == "abc小")
+	# Same, with the empty transition coalesced away.
+	ime_reset.call()
+	for ime_t in ["こ", "小", "ｓ"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char direct transition completed",
+		_chat_edit.text == "abc小")
+	# Auto-confirm by punctuation: following commit proves it.
+	ime_reset.call()
+	for ime_t in ["こ", "小", ""]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	_chat_edit.insert_text_at_caret("。")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check.call("ime one-char punctuation commit completed",
+		_chat_edit.text == "abc小。")
+	# Punctuation reached the body before the empty notice.
+	ime_reset.call()
+	for ime_t in ["こ", "小"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	await get_tree().create_timer(0.01).timeout
+	_chat_edit.insert_text_at_caret("。")
+	_ime_guard_note_change("", Time.get_ticks_msec())
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check.call("ime one-char commit before empty notice completed",
+		_chat_edit.text == "abc小。")
+	# Enter confirm whose delivery dropped the sole character.
+	ime_reset.call()
+	for ime_t in ["こ", "小"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	ime_key.call(KEY_ENTER)
+	_ime_guard_note_change("", Time.get_ticks_msec())
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char enter confirm completed",
+		_chat_edit.text == "abc小")
+	# Enter confirm delivered normally: no duplicate.
+	ime_reset.call()
+	for ime_t in ["こ", "小"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	ime_key.call(KEY_ENTER)
+	_ime_guard_note_change("", Time.get_ticks_msec())
+	_chat_edit.insert_text_at_caret("小")
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char enter delivered not duplicated",
+		_chat_edit.text == "abc小")
+	# Same delivery reaching the body before the empty notice.
+	ime_reset.call()
+	for ime_t in ["こ", "小"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	ime_key.call(KEY_ENTER)
+	await get_tree().create_timer(0.01).timeout
+	_chat_edit.insert_text_at_caret("小")
+	_ime_guard_note_change("", Time.get_ticks_msec())
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char enter delivery before empty not duplicated",
+		_chat_edit.text == "abc小")
+	# Plain conversion must not complete the reading.
+	ime_reset.call()
+	_ime_guard_note_change("こ", Time.get_ticks_msec())
+	ime_key.call(KEY_SPACE)
+	_ime_guard_note_change("小", Time.get_ticks_msec())
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char conversion not completed",
+		_chat_edit.text == "abc")
+	# Candidate cycled back to the kana, then auto-confirmed
+	# by the next character: the kana is what completes.
+	ime_reset.call()
+	for ime_t in ["こ", "小"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	ime_key.call(KEY_SPACE)
+	_ime_guard_note_change("こ", Time.get_ticks_msec())
+	_ime_guard_note_change("ｓ", Time.get_ticks_msec())
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char cycled kana auto-confirm completed",
+		_chat_edit.text == "abcこ")
+	# Esc cancel, then retype: never complete the cancelled char.
+	ime_reset.call()
+	for ime_t in ["こ", "小"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	ime_key.call(KEY_ESCAPE)
+	for ime_t in ["", "ｓ"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char esc cancel not completed",
+		_chat_edit.text == "abc")
+	# Esc notice arriving after the empty transition (order
+	# flip) still cancels before the next reading proves it.
+	ime_reset.call()
+	for ime_t in ["こ", "小", ""]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	ime_key.call(KEY_ESCAPE)
+	_ime_guard_note_change("ｓ", Time.get_ticks_msec())
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char late esc cancel not completed",
+		_chat_edit.text == "abc")
+	# Backspace deleting the sole kana, then retype.
+	ime_reset.call()
+	_ime_guard_note_change("こ", Time.get_ticks_msec())
+	ime_key.call(KEY_BACKSPACE)
+	for ime_t in ["", "ｓ"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char backspace delete not completed",
+		_chat_edit.text == "abc")
+	# An unrelated insert from before the composition is not
+	# a following commit; with no proof nothing completes.
+	ime_reset.call()
+	_chat_edit.insert_text_at_caret("x")
+	await get_tree().create_timer(0.01).timeout
+	for ime_t in ["こ", "小", ""]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	await get_tree().create_timer(0.25).timeout
+	check.call("ime one-char no proof not completed",
+		_chat_edit.text == "abcx")
 	_ime_complete_test_forced = ime_saved_forced
+	_ime_test_forced = ime_saved_composing
 	_ime_complete_clear()
+	_ime_guard_last_ime_text = ""
 	_chat_edit.text = ime_saved_text
 	_ime_guard_prev_text = ime_saved_text
+	_chat_edit.release_focus()
 	check.call("sample town built in cli mode", _map_w == 21 and _map_h == 15)
 	check.call("cloud shader fade uniform",
 		_cloud_mat(Color(0.3, 0.6, 1.0)).shader.code.contains(
@@ -29319,7 +30045,7 @@ func _run_test_v012() -> void:
 	_config_file_path = audit_cfg_path
 	var audit_toggle_ok := true
 	for audit_action in ["Loud", "LogScrollStop", "AutoMap",
-			"DispMagic", "LogImage", "PlayBGM", "PlaySE",
+			"DispMagic", "LogImage", "PlayBGM", "PlaySE", "PlaySoundUrl",
 			"MasterMagicAlways", "LogAutoSave", "LogSaveHtml",
 			"LogDeleteFilter", "CameraFix", "Roof",
 			"VoidHatchTrans", "Shadow", "HD2D", "SmoothScroll"]:
@@ -29348,6 +30074,12 @@ func _run_test_v012() -> void:
 	audit_render_ok = audit_render_ok and _map_align == 2
 	_do_action("MapAlignCenter")
 	audit_render_ok = audit_render_ok and _map_align == 0
+	_do_action("LogSaveToCharaDir")
+	audit_render_ok = audit_render_ok and _log_save_mode == "chara" \
+			and _menu_check_state("LogSaveToCharaDir") == 1
+	_do_action("LogSaveToLogDir")
+	audit_render_ok = audit_render_ok and _log_save_mode == "logdir" \
+			and _menu_check_state("LogSaveToLogDir") == 1
 	check.call("settings audit render mode and map align",
 		audit_render_ok)
 	# Distinctive values, save, scramble, load, apply.
@@ -29394,6 +30126,8 @@ func _run_test_v012() -> void:
 	_toolbar_cols = 3
 	_map_align = 2
 	_skin_name = "AuditSkin"
+	_log_save_mode = "chara"
+	_sound_url_enabled = false
 	# _save_config captures the actual window size.
 	var audit_win := get_window().size
 	_save_config()
@@ -29440,6 +30174,8 @@ func _run_test_v012() -> void:
 	_toolbar_cols = 0
 	_map_align = 0
 	_skin_name = "Mine"
+	_log_save_mode = "logdir"
+	_sound_url_enabled = true
 	var audit_loaded := _load_config(audit_cfg_path)
 	_apply_loaded_config()
 	var audit_roundtrip_ok := audit_loaded \
@@ -29466,7 +30202,8 @@ func _run_test_v012() -> void:
 		and _window_width == audit_win.x \
 		and _window_height == audit_win.y \
 		and _toolbar_cols == 3 and _map_align == 2 \
-		and _skin_name == "AuditSkin"
+		and _skin_name == "AuditSkin" \
+		and _log_save_mode == "chara" and not _sound_url_enabled
 	if not audit_roundtrip_ok:
 		print("PHIA settings audit roundtrip state: view=", _view_size,
 			" bgm=", _bgm_enabled, " se=", _se_enabled,
@@ -29606,6 +30343,82 @@ func _run_test_v012() -> void:
 	check.call("fx audit glow", fx_glow_ok)
 	check.call("fx audit img L log / M map fit and colorkey", fx_img_ok)
 	check.call("fx audit separate expiries", fx_sep_ok)
+	# Config key unification (NeoPHI LogSavePlace /
+	# SoundUrlPlay): saves write only the common keys
+	# (plus the [phia] log_save_place / sound_url_play
+	# mirrors), and the old PHIA keys (LogSaveMode /
+	# PlaySoundUrl / SoundUrl, log_save_mode / sound_url)
+	# still load when the common key is absent.  When both
+	# are present the common key wins.
+	var key_saved_cfg := ConfigFile.new()
+	var key_save_ok := key_saved_cfg.load(audit_cfg_path) == OK \
+		and String(key_saved_cfg.get_value("Log",
+			"LogSavePlace", "")) == "chara" \
+		and not bool(key_saved_cfg.get_value("Sound",
+			"SoundUrlPlay", true)) \
+		and String(key_saved_cfg.get_value("phia",
+			"log_save_place", "")) == "chara" \
+		and not bool(key_saved_cfg.get_value("phia",
+			"sound_url_play", true)) \
+		and not key_saved_cfg.has_section_key("Log",
+			"LogSaveMode") \
+		and not key_saved_cfg.has_section_key("Sound",
+			"PlaySoundUrl") \
+		and not key_saved_cfg.has_section_key("Sound",
+			"SoundUrl") \
+		and not key_saved_cfg.has_section_key("phia",
+			"log_save_mode") \
+		and not key_saved_cfg.has_section_key("phia",
+			"sound_url")
+	check.call("config save writes common keys only", key_save_ok)
+	var key_old_path := "user://phia_oldkey_audit.ini"
+	var key_old_cfg := ConfigFile.new()
+	key_old_cfg.set_value("phia", "log_save_mode", "chara")
+	key_old_cfg.set_value("phia", "sound_url", false)
+	key_old_cfg.save(key_old_path)
+	_log_save_mode = "logdir"
+	_sound_url_enabled = true
+	var key_old_ok := _load_config(key_old_path) \
+		and _log_save_mode == "chara" \
+		and not _sound_url_enabled
+	var key_mirror_cfg := ConfigFile.new()
+	key_mirror_cfg.set_value("Log", "LogSaveMode", "chara")
+	key_mirror_cfg.set_value("Sound", "SoundUrl", false)
+	key_mirror_cfg.save(key_old_path)
+	_log_save_mode = "logdir"
+	_sound_url_enabled = true
+	key_old_ok = key_old_ok and _load_config(key_old_path) \
+		and _log_save_mode == "chara" \
+		and not _sound_url_enabled
+	check.call("config old keys still load", key_old_ok)
+	var key_both_cfg := ConfigFile.new()
+	key_both_cfg.set_value("phia", "log_save_place", "log")
+	key_both_cfg.set_value("phia", "log_save_mode", "chara")
+	key_both_cfg.set_value("phia", "sound_url_play", true)
+	key_both_cfg.set_value("phia", "sound_url", false)
+	key_both_cfg.set_value("Log", "LogSavePlace", "chara")
+	key_both_cfg.set_value("Log", "LogSaveMode", "logdir")
+	key_both_cfg.set_value("Sound", "SoundUrlPlay", false)
+	key_both_cfg.set_value("Sound", "PlaySoundUrl", true)
+	key_both_cfg.save(key_old_path)
+	_log_save_mode = "chara"
+	_sound_url_enabled = false
+	var key_both_ok := _load_config(key_old_path) \
+		and _log_save_mode == "logdir" \
+		and _sound_url_enabled
+	# Mirror-only common keys (no [phia] keys) also load.
+	var key_new_cfg := ConfigFile.new()
+	key_new_cfg.set_value("Log", "LogSavePlace", "chara")
+	key_new_cfg.set_value("Sound", "SoundUrlPlay", false)
+	key_new_cfg.save(key_old_path)
+	_log_save_mode = "logdir"
+	_sound_url_enabled = true
+	key_both_ok = key_both_ok and _load_config(key_old_path) \
+		and _log_save_mode == "chara" \
+		and not _sound_url_enabled
+	check.call("config common keys win over old", key_both_ok)
+	DirAccess.remove_absolute(
+		ProjectSettings.globalize_path(key_old_path))
 	# Restore the pre-audit config path and file bytes.
 	_config_file_path = audit_saved_path
 	DirAccess.remove_absolute(
@@ -31436,6 +32249,231 @@ func _run_test_v012() -> void:
 		and PhiCharacters.is_ip_literal("127.0.0.1"))
 	check.call("status panel", _status_view != null)
 	check.call("sound engine", _sound_engine != null)
+	# Philly diff bundle (2027-01-01): appraisal sort overlay,
+	# flash words, log save mode, sound-URL playback.
+	var sort_entries: Array = [
+		{"id": "1", "name": "a", "world": "W1", "area": "Y",
+			"date": "2026/01/03", "note": "",
+			"text": "  Fn    : Ice\n Effect : Attack"},
+		{"id": "2", "name": "bb", "world": "W2", "area": "Z",
+			"date": "2026/01/02", "note": "",
+			"text": "  Fn    : Fire\n Effect : Heal"},
+		{"id": "3", "name": "cc", "world": "W1", "area": "X",
+			"date": "2026/01/01", "note": "",
+			"text": "  Fn    : Fire\n Effect : Attack"},
+		{"id": "4", "name": "d", "world": "W1", "area": "X",
+			"date": "2026/01/04", "note": "",
+			"text": "  Fn    : Fire\n Effect : Heal"},
+	]
+	var sort_win := PhiAppraisalWindow.new()
+	sort_win.setup_kind(PhiAppraisal.KIND_MAGIC)
+	add_child(sort_win)
+	sort_win.bind("Guest",
+			func(_k: String) -> Array: return sort_entries.duplicate(),
+			func(_k: String, _n: String) -> void: pass)
+	check.call("appraisal sort default name order",
+			sort_win.shown_names() == ["a", "bb", "cc", "d"]
+			and sort_win.sort_history_text() == "並び: 名前順")
+	sort_win.sort_by("world")
+	var after_world := sort_win.shown_names()
+	sort_win.sort_by("fn")
+	var after_fn := sort_win.shown_names()
+	sort_win.sort_by("length")
+	check.call("appraisal sort stable overlay world-fn-length",
+			after_world == ["a", "cc", "d", "bb"]
+			and after_fn == ["cc", "d", "bb", "a"]
+			and sort_win.shown_names() == ["d", "a", "cc", "bb"]
+			and sort_win.sort_history_text()
+				== "並び: 世界→属性→文字数")
+	sort_win.reset_sort()
+	check.call("appraisal sort reset to name order",
+			sort_win.shown_names() == ["a", "bb", "cc", "d"]
+			and sort_win.sort_history().is_empty())
+	sort_win.sort_by("effect")
+	check.call("appraisal sort by effect",
+			sort_win.shown_names() == ["a", "cc", "bb", "d"])
+	sort_win.sort_by("date")
+	check.call("appraisal sort by date overlay",
+			sort_win.shown_names() == ["cc", "bb", "a", "d"])
+	sort_win.sort_by("area")
+	check.call("appraisal sort by area overlay",
+			sort_win.shown_names() == ["cc", "d", "a", "bb"])
+	sort_win.queue_free()
+	var item_sort_win := PhiAppraisalWindow.new()
+	item_sort_win.setup_kind(PhiAppraisal.KIND_ITEM)
+	add_child(item_sort_win)
+	item_sort_win.bind("Guest",
+			func(_k: String) -> Array: return sort_entries.duplicate(),
+			func(_k: String, _n: String) -> void: pass)
+	item_sort_win.sort_by("fn")
+	check.call("item appraisal sort buttons work too",
+			item_sort_win.shown_names() == ["bb", "cc", "d", "a"])
+	item_sort_win.queue_free()
+	# Flash decision: NotFlash wins over everything, focus
+	# gate, throttle, priv/background/flash-regexp triggers.
+	var saved_flash := _flash_filter_obj
+	var saved_not_flash := _not_flash_filter_obj
+	_flash_filter_obj = PhiLogFilter.new()
+	_flash_filter_obj.load_text("desc\n/フラッシュ語/\n/DM >/\n")
+	_not_flash_filter_obj = PhiLogFilter.new()
+	_not_flash_filter_obj.load_text(
+			"desc\n/^(?:\\/\\*.*?\\*\\/)?DM >/\n")
+	_flash_focus_override = 0
+	_flash_last_msec = -1000000
+	var flash_count0 := _flash_request_count
+	var flash_plain := _maybe_flash_attention("通常行", false, false, 100000)
+	var flash_word := _maybe_flash_attention(
+			"フラッシュ語が来た", false, false, 100100)
+	var flash_throttled := _maybe_flash_attention(
+			"[Guest] > priv", true, false, 100200)
+	var flash_priv := _maybe_flash_attention(
+			"[Guest] > priv", true, false, 102000)
+	var flash_bg := _maybe_flash_attention(
+			"裏タブの行", false, true, 104000)
+	var flash_not := _maybe_flash_attention(
+			"DM > フラッシュ語", true, true, 106000)
+	_flash_focus_override = 1
+	var flash_focused := _maybe_flash_attention(
+			"[Guest] > priv", true, true, 108000)
+	check.call("flash words priv background throttle focus",
+			not flash_plain and flash_word and not flash_throttled
+			and flash_priv and flash_bg and not flash_not
+			and not flash_focused
+			and _flash_request_count == flash_count0 + 3)
+	_flash_focus_override = -1
+	_flash_filter_obj = saved_flash
+	_not_flash_filter_obj = saved_not_flash
+	# LogDeleteRegexp: matched line is neither shown nor saved
+	# (the filter drops it before the autosave hook).
+	var saved_filter_obj := _log_filter_obj
+	var saved_filter_on := _log_filter_on
+	_log_filter_obj = PhiLogFilter.new()
+	_log_filter_obj.load_text("desc\n/消える行/\n")
+	_log_filter_on = true
+	var entries_before_filter := _log_entries.size()
+	_log_message("log", "これは消える行です")
+	var filter_dropped := _log_entries.size() == entries_before_filter
+	_log_message("log", "残る行です")
+	check.call("log delete regexp drops line",
+			filter_dropped
+			and _log_entries.size() == entries_before_filter + 1
+			and PhiLogFilter.default_filter().pattern_count() == 5)
+	_log_filter_obj = saved_filter_obj
+	_log_filter_on = saved_filter_on
+	# Log save mode: chara folder when present, fallback else.
+	var saved_mode := _log_save_mode
+	var saved_log_dir := _log_dir_path
+	var saved_tabs_philly := _tabs
+	var saved_active_philly := _active_tab
+	_log_dir_path = "user://phia_test_logs"
+	_log_save_mode = "chara"
+	var chara_dir := "user://phia_test_chara/01_Test.chara"
+	DirAccess.make_dir_recursive_absolute(
+			ProjectSettings.globalize_path(chara_dir))
+	var phirc_f := FileAccess.open(
+			chara_dir.path_join(".phirc"), FileAccess.WRITE)
+	phirc_f.store_string("testid\nexample.invalid:20017\n")
+	phirc_f.close()
+	_tabs = [_blank_tab("Test")]
+	_active_tab = 0
+	(_tabs[0] as Dictionary)["chara_dir"] = chara_dir
+	var eff_chara := _effective_log_dir()
+	(_tabs[0] as Dictionary)["chara_dir"] = ""
+	var eff_fallback := _effective_log_dir()
+	_log_save_mode = "logdir"
+	var eff_logdir := _effective_log_dir()
+	check.call("log save mode chara folder and fallback",
+			eff_chara == chara_dir
+			and eff_fallback == "user://phia_test_logs"
+			and eff_logdir == "user://phia_test_logs"
+			and _parse_log_save_mode("chara") == "chara"
+			and _parse_log_save_mode(1) == "chara"
+			and _parse_log_save_mode("logdir") == "logdir"
+			and _parse_log_save_mode("log") == "logdir"
+			and _parse_log_save_mode("") == "logdir"
+			and _log_save_place_value("chara") == "chara"
+			and _log_save_place_value("logdir") == "log")
+	_tabs = saved_tabs_philly
+	_active_tab = saved_active_philly
+	_log_save_mode = saved_mode
+	_log_dir_path = saved_log_dir
+	# SoundRegexp/SoundFile: first match, empty = flash,
+	# URL value is handed to the URL player.
+	var se_rules := PhiSeRules.new()
+	se_rules.load_texts(
+			"desc\n/点滅して/\n/音声URL/\n/通常SE/\n",
+			"desc\n\nhttps://example.invalid/voice.ogg\nsound\\se\\get.wav\n")
+	var se_flash_hit := se_rules.match_entry("点滅してほしい")
+	var se_url_hit := se_rules.match_entry("音声URLを鳴らして")
+	var se_plain_hit := se_rules.match_entry("通常SEを鳴らして")
+	check.call("sound regexp flash and url entries",
+			bool(se_flash_hit.get("flash", false))
+			and String(se_url_hit.get("file", ""))
+				== "https://example.invalid/voice.ogg"
+			and String(se_plain_hit.get("file", ""))
+				== "sound\\se\\get.wav"
+			and se_rules.match_entry("合わない行").is_empty())
+	# Sound-URL tag extraction: tag only, never bare URLs.
+	var snd_urls := PhiSoundUrl.extract_snd_urls(
+			"hi /*snd=https://example.invalid/a.wav*/ and "
+			+ "https://example.invalid/bare.mp3 end")
+	check.call("snd tag extraction and url validation",
+			snd_urls.size() == 1
+			and snd_urls[0] == "https://example.invalid/a.wav"
+			and PhiSoundUrl.is_sound_url(
+				"https://example.invalid/a.ogg?x=1")
+			and PhiSoundUrl.is_sound_url(
+				"http://example.invalid/a.mp3")
+			and not PhiSoundUrl.is_sound_url(
+				"https://example.invalid/a.txt")
+			and not PhiSoundUrl.is_sound_url(
+				"https://user@example.invalid/a.wav")
+			and PhiSoundUrl.MAX_SOUND_BYTES == 5 * 1024 * 1024
+			and PhiSoundUrl.TIMEOUT_SEC == 15.0
+			and PhiTags.plain_text(
+				"x /*snd=https://example.invalid/a.wav*/ y")
+				== "x [音声: https://example.invalid/a.wav] y")
+	var saved_snd_enabled := _sound_url_enabled
+	_sound_url_enabled = false
+	var snd_req_before := _snd_requests.size()
+	_maybe_snd_url("/*snd=https://example.invalid/a.wav*/")
+	_maybe_snd_url("https://example.invalid/bare.wav")
+	check.call("snd url off and bare url never fetch",
+			_snd_requests.size() == snd_req_before
+			and not _play_sound_url("https://example.invalid/a.wav"))
+	_sound_url_enabled = true
+	check.call("snd url invalid ext rejected",
+			not _play_sound_url("https://example.invalid/a.txt"))
+	_sound_url_enabled = saved_snd_enabled
+	# WAV bytes decode through the buffer path (downloaded
+	# sound).  Minimal 8kHz 16-bit mono WAV built by hand.
+	var snd_wav := PackedByteArray()
+	snd_wav.resize(44 + 16)
+	var snd_wav_head := "RIFF....WAVEfmt ".to_ascii_buffer()
+	for i in snd_wav_head.size():
+		snd_wav[i] = snd_wav_head[i]
+	snd_wav.encode_u32(4, 36 + 16)
+	snd_wav.encode_u32(16, 16)
+	snd_wav.encode_u16(20, 1)
+	snd_wav.encode_u16(22, 1)
+	snd_wav.encode_u32(24, 8000)
+	snd_wav.encode_u32(28, 16000)
+	snd_wav.encode_u16(32, 2)
+	snd_wav.encode_u16(34, 16)
+	var snd_wav_data_tag := "data".to_ascii_buffer()
+	for i in snd_wav_data_tag.size():
+		snd_wav[36 + i] = snd_wav_data_tag[i]
+	snd_wav.encode_u32(40, 16)
+	var snd_wav_stream := PhiWav.load_audio_buffer(snd_wav, "wav")
+	check.call("sound url wav buffer decode",
+			snd_wav_stream != null and snd_wav_stream is AudioStreamWAV
+			and PhiWav.load_audio_buffer(snd_wav, "txt") == null)
+	check.call("philly diff menu actions exist",
+			_action_defs().has("LogSaveToLogDir")
+			and _action_defs().has("LogSaveToCharaDir")
+			and _action_defs().has("PlaySoundUrl")
+			and _menu_check_state("PlaySoundUrl") >= 0
+			and _menu_check_state("LogSaveToCharaDir") >= 0)
 	_show_connect_dialog(-1)
 	_log_message("system", "PHIA v" + VERSION + " テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)

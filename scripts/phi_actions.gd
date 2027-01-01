@@ -114,6 +114,8 @@ const ACTIONS := {
 	"LogAutoSave": {"caption": "ログの自動保存", "hint": "ログを自動でファイルに保存し続ける", "kind": "autosave-toggle"},
 	"LogSave": {"caption": "ログを保存", "hint": "今表示しているログをファイルに保存する", "kind": "log-save"},
 	"LogSaveDir": {"caption": "ログの保存先...", "hint": "ログを保存するフォルダを指定する", "kind": "log-save-dir"},
+	"LogSaveToLogDir": {"caption": "ログ保存先: ログフォルダ", "hint": "自動・手動保存をログフォルダへ書く (既定)", "kind": "log-save-mode-logdir"},
+	"LogSaveToCharaDir": {"caption": "ログ保存先: キャラフォルダ", "hint": "自動・手動保存をキャラフォルダ (.phirc のある場所) へ書く。キャラフォルダが無い場合はログフォルダへ保存する", "kind": "log-save-mode-chara"},
 	"LogSaveHtml": {"caption": "ログをHTMLで保存", "hint": "ログの保存形式を HTML にする (外すとテキスト形式)", "kind": "log-html-toggle"},
 	"LogDeleteFilter": {"caption": "削除フィルタ", "hint": "設定した正規表現に合う行をログに表示しない", "kind": "delete-filter-toggle"},
 	"ImageWindow": {"caption": "画像一覧", "hint": "ログ中の画像参照の一覧を開く(選ぶと取得して表示)", "kind": "image-window"},
@@ -137,6 +139,7 @@ const ACTIONS := {
 	"LogImage": {"caption": "ログに画像を表示", "hint": "ログ中の画像タグを画像そのもので表示する", "kind": "image-toggle"},
 	"PlayBGM": {"caption": "BGM を再生する", "hint": "サーバーから指定されたBGM（録音済み音声）を再生する", "kind": "bgm-toggle"},
 	"PlaySE": {"caption": "効果音を再生する", "hint": "ログに合わせて効果音 (SoundRegexp.ini / SoundFile.ini) を再生する", "kind": "se-toggle"},
+	"PlaySoundUrl": {"caption": "音声URLを再生する", "hint": "/*snd=URL*/ タグと SoundFile.ini のURLをダウンロードして再生する (wav/ogg/mp3、上限5MB)。裸URLは自動再生しない", "kind": "sound-url-toggle"},
 	"MasterMagicAlways": {"caption": "超魔法メニューを常に出す", "hint": "マスター (EXP 99999999) でなくても超魔法メニューを表示する", "kind": "master-magic-toggle"},
 	"CameraReset": {"caption": "カメラリセット（北向き）", "hint": "カメラを北向き・俯角45度に戻す [Shift+R]", "kind": "camera-reset"},
 	"CameraFix": {"caption": "カメラFIX（北向き固定）", "hint": "カメラを北向きに固定する", "kind": "camera-fix"},
@@ -157,7 +160,7 @@ const MENUS := [
 	{"name": "操作", "items": ["NewPrivWindow", "Loud", "TalkAdd", "SayAllTabs", "-", "SetCG", "ActionSay", "FakeAction", "-", "SendMail", "ReadMail", "DelMail", "-", "ChatMode", "Address", "ServerVersion"]},
 	{"name": "行動", "items": ["Equip", "Unequip", "-", "Talk", "Read", "Write", "Erase", "Board", "-", "Get", "Put", "Use", "Sort", "FloorItem", "-", "Spells", "Pay", "Hit", "Check", "Level", "Skills"]},
 	{"name": "魔法", "items": ["WizardEye", "PartyEye", "EagleEye", "Identify", "Search", "WizardLock", "Unlock", "Detect", "Create", "Analyze", "Forget", "Call", "Return", "-", "WizardLight", "EagleEyeText", "List", "WizList", "WizEye", "Destroy", "ChargeSpell", "Appear", "Disappear", "-", "Cast", "Cast1", "Cast2", "Cast3", "Cast4", "Cast5", "Cast6", "Cast7"]},
-	{"name": "表示", "items": ["M21x15", "M11x11", "MapSizeSetting", "DisplaySizeSetting", "CameraReset", "CameraFix", "Roof", "Shadow", "HD2D", "VoidHatchTrans", "RenderFull", "RenderEco", "-", "LayoutToAllTabs", "-", "SSMap", "LogScrollStop", "AutoMap", "AutoMapSize", "AutoMapList", "DispMagic", "LogImage", "PlayBGM", "PlaySE", "MasterMagicAlways", "-", "LogAutoSave", "LogSave", "LogSaveDir", "LogSaveHtml", "LogDeleteFilter", "ImageWindow"]},
+	{"name": "表示", "items": ["M21x15", "M11x11", "MapSizeSetting", "DisplaySizeSetting", "CameraReset", "CameraFix", "Roof", "Shadow", "HD2D", "VoidHatchTrans", "RenderFull", "RenderEco", "-", "LayoutToAllTabs", "-", "SSMap", "LogScrollStop", "AutoMap", "AutoMapSize", "AutoMapList", "DispMagic", "LogImage", "PlayBGM", "PlaySE", "PlaySoundUrl", "MasterMagicAlways", "-", "LogAutoSave", "LogSave", "LogSaveDir", "LogSaveToLogDir", "LogSaveToCharaDir", "LogSaveHtml", "LogDeleteFilter", "ImageWindow"]},
 	{"name": "ツール", "items": ["UnewPanel", "SoundTest", "ChipViewer", "CharaViewer", "DetectList", "AnalyzeList", "ShortcutConfig", "OpenConfigFolder", "CheckUpdate", "VersionInfo"]},
 ]
 

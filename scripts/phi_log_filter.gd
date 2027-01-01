@@ -1,6 +1,9 @@
 class_name PhiLogFilter
 extends RefCounted
 ## ログ削除フィルタ。Philly の `LogDeleteRegexp.ini` 互換。
+## 同じ形式の `FlashRegexp.ini` (合う行でタスクバー/Dockを
+## 点滅) と `NotFlashRegexp.ini` (合う行は点滅しない。Flash
+## より優先) の照合にもこのクラスを使う。
 ##
 ## ファイル形式: 1行目は説明文、2行目以降が `/パターン/` 形式の
 ## 正規表現(perl5 準拠)。合う行をログに表示しない。
