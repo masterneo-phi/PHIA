@@ -14,7 +14,7 @@ bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.\d+\.\d+','v0.2.13',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.2.14',text)
     text=text.replace('俯角40度','俯角45度')
     # Quality stages removed 2026-12-29 (on-demand redraw).
     text=text.replace('（画質「低」では従来の2コマ切替。初回は裏で生成するので、しばらくすると滑らかになります）','（初回は裏で生成するので、しばらくすると滑らかになります）')
@@ -36,12 +36,12 @@ def hajime(old, enc):
         text+='ログの色を見やすくしました (地 #171b23、青・赤など暗い色だけ明るく)。ログ・チャット窓の不透明度は「表示」→「フォント・アイコンのサイズ...」で 30〜100% (既定 85%) に変更できます。\n'
     # Drop the previous version note (the version regex above rewrites
     # its prefix too) and append this version's note.
-    # Drop prior-version notes (regex above rewrites v0.2.12 -> v0.2.13)
-    # and any existing v0.2.13 note, so re-packaging never duplicates.
-    text='\n'.join(l for l in text.split('\n') if not (l.startswith('v0.2.13: Philly差分対応') or l.startswith('v0.2.13: 発言') or l.startswith('v0.2.13: FlashRegexp') or l.startswith('v0.2.12:')))
+    # Drop prior-version notes (regex above rewrites v0.2.13 -> v0.2.14)
+    # and any existing v0.2.14 note, so re-packaging never duplicates.
+    text='\n'.join(l for l in text.split('\n') if not (l.startswith('v0.2.14: Philly差分対応') or l.startswith('v0.2.14: 発言後') or l.startswith('v0.2.14: FlashRegexp') or l.startswith('v0.2.14: Enter') or l.startswith('v0.2.14: 窓が前面') or l.startswith('v0.2.13:') or l.startswith('v0.2.12:')))
     if not text.endswith('\n'): text+='\n'
-    text+='v0.2.13: 発言後にEnterを押すと前回の発言が繰り返される件を直しました（空行Enterでは何も送りません）。タブフラッシュの判定順序をNeoPHIにそろえ、NotFlashRegexpを最優先にし、FlashRegexp/SoundFileが空の場合は前面でも点滅し、他人の発言も重要行として扱います。\n'
-    text+='v0.2.13: FlashRegexp.ini/NotFlashRegexp.ini の見本を Config/FlashRegexp.ini.sample と Config/NotFlashRegexp.ini.sample に同梱しました。使う時は .ini の名前へコピーして編集してください（見本のままでは読み込まれず、上書き展開してもあなたの .ini は上書きされません）。ログ保存先のキャラフォルダモードは ○○.chara/logs/ へ保存します（自動・手動とも）。\n'
+    text+='v0.2.14: Enterを長押しすると、貼り付けた複数行を順に発言します（末尾の空行で止まります。定型文の自動入力だけは長押しでは送りません）。\n'
+    text+='v0.2.14: 窓が前面でない時は、メイン/サブタブやBotの発言を含め、受信した行で基本全部タスクバー/Dockが点滅します（空行を除く）。NotFlashRegexp.ini に合う行は点滅しません（最優先）。除外したい行はそちらで指定してください。\n'
     if enc=='cp932':
         return text.replace('\r\n','\n').replace('\n','\r\n').encode('cp932')
     return text.encode('utf-8')

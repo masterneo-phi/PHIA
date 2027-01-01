@@ -644,6 +644,12 @@ var _loud := false
 var _loud_confirmed := false
 var _loud_pending := ""
 var _talk_add := ""
+# NeoPHI: snapshot of the chat text right after the talk-add
+# words were pre-filled into the draft.  Enter key-repeat must
+# not send that pre-filled line alone, or it refills and repeats
+# at the end of pasted lines.  Any manual edit changes the text
+# and lifts the guard; a fresh Enter press still sends it.
+var _talk_add_prefill_snapshot := ""
 var _talk_button: Button
 var _talk_dragging := false
 var _talk_moved := false
@@ -883,10 +889,13 @@ var _automap_north: Label
 var _log_entries: Array = []
 var _log_filter_obj: PhiLogFilter
 # Taskbar/Dock attention flash (Philly flash words):
-# FlashRegexp.ini lines flash, NotFlashRegexp.ini lines
-# never flash (NotFlash wins over Flash, priv, background
-# unread and the SoundFile empty-file rule).  Only while
-# the window is not in front, throttled.
+# while the window is not in front every received line
+# flashes by default (2027-01-02 user direction), and
+# NotFlashRegexp.ini lines never flash (NotFlash wins
+# over Flash, priv, background unread and the SoundFile
+# empty-file rule).  FlashRegexp.ini lines and the
+# SoundFile empty-file rule flash even in front.
+# Throttled.
 var _flash_filter_obj: PhiLogFilter
 var _not_flash_filter_obj: PhiLogFilter
 var _flash_last_msec := -1000000
@@ -3025,9 +3034,9 @@ func _log_server_line(raw: String) -> void:
 		_priv_history.append(plain)
 		if _sound_engine != null:
 			_sound_engine.play_se_entry("sound/se/priv.wav", false)
-	# Attention flash: priv, other people's talk and loud
-	# (/**/ marker) lines are important (NeoPHI parity);
-	# FlashRegexp.ini lines flash too.  The
+	# Attention flash: every received line flashes while
+	# the window is not in front (NeoPHI parity);
+	# FlashRegexp.ini lines flash even in front.  The
 	# NotFlash/focus/throttle gate lives in one place.
 	var loud := plain.begins_with("/**/") \
 			or raw.strip_edges().begins_with("/**/")
@@ -20910,8 +20919,9 @@ func _store_tab_entry(tab: Dictionary, raw: String) -> void:
 	while entries.size() > 2000:
 		entries.pop_front()
 	tab["entries"] = entries
-	# Background-tab unread line: flash while the window is
-	# not in front (NotFlashRegexp can exclude noisy lines).
+	# Background-tab line: flash while the window is not
+	# in front, like every other line (NotFlashRegexp can
+	# exclude noisy lines).
 	_maybe_flash_attention(plain, channel == "priv", true)
 
 
@@ -23707,14 +23717,17 @@ func _window_in_front() -> bool:
 	return DisplayServer.window_is_focused()
 
 
-func _flash_decision(plain: String, important: bool,
-		background_unread: bool, explicit: bool = false) -> bool:
+func _flash_decision(plain: String, _important: bool,
+		_background_unread: bool, explicit: bool = false) -> bool:
 	## 点滅してよい行か (NeoPHI PhiFlashRules と同じ順序)。
 	## NotFlashRegexp 合致は Flash・priv・裏タブ未読・SoundFile
 	## 空ファイル名のどれより優先して点滅しない。FlashRegexp
 	## 合致と SoundFile 空ファイル名 (explicit) は明示指定なので
-	## 窓が前面でも点滅する。それ以外は前面でない時の
-	## 重要行・裏タブ未読だけ。
+	## 窓が前面でも点滅する。それ以外は窓が前面でない時に
+	## 全部点滅する (ベースで全部。重要行・裏タブかは判定に
+	## 使わない)。空行だけは点滅させない。
+	if plain.strip_edges().is_empty():
+		return false
 	if _not_flash_filter_obj != null \
 			and _not_flash_filter_obj.matches(plain):
 		return false
@@ -23723,9 +23736,7 @@ func _flash_decision(plain: String, important: bool,
 	if _flash_filter_obj != null \
 			and _flash_filter_obj.matches(plain):
 		return true
-	if _window_in_front():
-		return false
-	return important or background_unread
+	return not _window_in_front()
 
 
 func _maybe_flash_attention(plain: String, important: bool,
@@ -24144,6 +24155,7 @@ func _fill_draft_with_talk_add() -> void:
 		_chat_edit.text += "\n"
 		_history_boundary = _chat_edit.text.length()
 	_chat_edit.text += _talk_add
+	_talk_add_prefill_snapshot = _chat_edit.text
 	var last := maxi(_chat_edit.get_line_count() - 1, 0)
 	_chat_edit.set_caret_line(last, true, true, 0, false)
 	_chat_edit.set_caret_column(_chat_edit.get_line(last).length())
@@ -24202,7 +24214,7 @@ func _advance_chat_history() -> void:
 		_fill_draft_with_talk_add()
 
 
-func _submit_input(party: bool = false) -> void:
+func _submit_input(party: bool = false, repeat: bool = false) -> void:
 	# NeoPHI: Enter sends only the caret line; an empty line
 	# (including the new draft line after sending) sends
 	# nothing -- it must not resend the previous line
@@ -24212,6 +24224,16 @@ func _submit_input(party: bool = false) -> void:
 	var caret_line := _chat_edit.get_caret_line()
 	var line := _chat_edit.get_line(caret_line) \
 		if caret_line < _chat_edit.get_line_count() else ""
+	if repeat and _talk_add != "" and line == _talk_add \
+			and caret_line == _chat_edit.get_line_count() - 1 \
+			and _chat_edit.text == _talk_add_prefill_snapshot:
+		# Enter repeat must not send the pre-filled talk-add
+		# line alone (it refills after every send).
+		return
+	if _loud_pending != "":
+		# Loud confirmation is already waiting; do not stack
+		# another line or dialog from a held Enter.
+		return
 	if line.is_empty():
 		return
 	if _loud and party == false:
@@ -24390,6 +24412,24 @@ func _input(event: InputEvent) -> void:
 		return
 	if k.echo:
 		_trace_key_event(k, "KEYECHO")
+		# NeoPHI: Enter repeat is the exception -- holding
+		# Enter sends pasted lines in order, so chat-focused
+		# repeats submit the next line (empty lines and the
+		# pre-filled talk-add line stop in _submit_input).
+		# Mark it handled so it cannot fall through to the
+		# TextEdit (blank-line insertion) or re-fire the
+		# focused control (2027-01-02 live report: holding
+		# Enter spammed "no item here").  Shift+Enter repeat
+		# still inserts newlines as before.
+		var echo_enter := k.keycode == KEY_ENTER \
+			or k.keycode == KEY_KP_ENTER \
+			or k.physical_keycode == KEY_ENTER \
+			or k.physical_keycode == KEY_KP_ENTER
+		if echo_enter and not k.shift_pressed:
+			if not _ime_composing() and _chat_edit != null \
+					and _chat_edit.has_focus():
+				_submit_input(k.ctrl_pressed, true)
+			get_viewport().set_input_as_handled()
 		return
 	_trace_key_event(k, "KEY")
 	if _handle_key(k):
@@ -28999,7 +29039,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.13")
+	check.call("version", VERSION == "0.2.14")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -32224,10 +32264,31 @@ func _run_test_v012() -> void:
 	_submit_input()
 	var empty_no_resend := _chat_edit.text == text_before_empty \
 		and _chat_edit.get_caret_line() == 3
+	# Enter hold (key repeat) sends pasted lines in order and
+	# stops at the empty end line; the pre-filled talk-add
+	# line is not sent by repeats alone (2027-01-02 report).
+	_talk_add = ""
+	_chat_edit.text = "hold1\nhold2"
+	_history_boundary = 0
+	_chat_edit.set_caret_line(0, true, true, 0, false)
+	_chat_edit.set_caret_column(0)
+	_submit_input()
+	_submit_input(false, true)
+	var hold_text := _chat_edit.text
+	_submit_input(false, true)
+	_submit_input(false, true)
+	var hold_stops := _chat_edit.text == hold_text \
+		and _chat_edit.get_caret_line() == 2
+	_set_talk_add("（定型）")
+	var prefill_text := _chat_edit.text
+	_submit_input(false, true)
+	var prefill_repeat_blocked := _chat_edit.text == prefill_text
 	_talk_add = saved_talk_add
 	_chat_edit.text = saved_chat
 	_history_boundary = saved_boundary
 	check.call("talk-add draft fill + down recall", talk_filled and talk_recalled)
+	check.call("enter hold sends lines and stops at end",
+		hold_stops and prefill_repeat_blocked)
 	check.call("chat enter caret to next line not last",
 		caret_next and caret_next2 and caret_new_line
 			and empty_no_resend)
@@ -32337,8 +32398,9 @@ func _run_test_v012() -> void:
 	check.call("item appraisal sort buttons work too",
 			item_sort_win.shown_names() == ["bb", "cc", "d", "a"])
 	item_sort_win.queue_free()
-	# Flash decision: NotFlash wins over everything, focus
-	# gate, throttle, priv/background/flash-regexp triggers.
+	# Flash decision: NotFlash wins over everything, every
+	# line flashes while unfocused (base flash), focus gate,
+	# throttle, priv/background/flash-regexp triggers.
 	var saved_flash := _flash_filter_obj
 	var saved_not_flash := _not_flash_filter_obj
 	_flash_filter_obj = PhiLogFilter.new()
@@ -32360,19 +32422,30 @@ func _run_test_v012() -> void:
 			"裏タブの行", false, true, 104000)
 	var flash_not := _maybe_flash_attention(
 			"DM > フラッシュ語", true, true, 106000)
+	var flash_not_base := _maybe_flash_attention(
+			"DM > 通常の行", false, false, 106500)
+	var flash_empty := _maybe_flash_attention(
+			"", false, false, 107000)
 	_flash_focus_override = 1
 	var flash_focused := _maybe_flash_attention(
 			"[Guest] > priv", true, true, 108000)
+	var flash_plain_focused := _maybe_flash_attention(
+			"通常行", false, false, 109000)
 	# FlashRegexp / SoundFile explicit flash even when focused
 	# (NeoPHI parity, 2027-01-01 live report).
 	var flash_word_focused := _maybe_flash_attention(
 			"フラッシュ語が来た", false, false, 110000)
 	var flash_explicit_focused := _maybe_flash_attention(
 			"通常行", false, false, 112000, true)
+	# flash_plain (normal line, unfocused) now flashes as
+	# the base rule, so the flash word right after it is
+	# the one the throttle suppresses.
 	check.call("flash words priv background throttle focus",
-			not flash_plain and flash_word and not flash_throttled
+			flash_plain and not flash_word and not flash_throttled
 			and flash_priv and flash_bg and not flash_not
-			and not flash_focused and flash_word_focused
+			and not flash_not_base and not flash_empty
+			and not flash_focused and not flash_plain_focused
+			and flash_word_focused
 			and flash_explicit_focused
 			and _flash_request_count == flash_count0 + 5)
 	_flash_focus_override = -1
