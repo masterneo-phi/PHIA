@@ -640,7 +640,6 @@ var _chat_font_manual := 0
 # NeoPHI as [Disp] LogWindowOpacity.
 var _log_window_opacity := 85
 var _history_boundary := 0
-var _last_sent_text := ""
 var _loud := false
 var _loud_confirmed := false
 var _loud_pending := ""
@@ -3026,12 +3025,16 @@ func _log_server_line(raw: String) -> void:
 		_priv_history.append(plain)
 		if _sound_engine != null:
 			_sound_engine.play_se_entry("sound/se/priv.wav", false)
-	# Attention flash: priv and loud (/**/ marker) lines are
-	# important; FlashRegexp.ini lines flash too.  The
+	# Attention flash: priv, other people's talk and loud
+	# (/**/ marker) lines are important (NeoPHI parity);
+	# FlashRegexp.ini lines flash too.  The
 	# NotFlash/focus/throttle gate lives in one place.
 	var loud := plain.begins_with("/**/") \
 			or raw.strip_edges().begins_with("/**/")
-	_maybe_flash_attention(plain, is_priv or loud, false)
+	var other_talk := String(c["channel"]) == "talk" \
+			and String(c["from"]) != "" \
+			and String(c["from"]) != _self_name
+	_maybe_flash_attention(plain, is_priv or loud or other_talk, false)
 
 
 func _log(text: String, from_server: bool = false) -> void:
@@ -20295,7 +20298,7 @@ func _ensure_assets_sound() -> void:
 		# flash gate (NotFlash priority, focus, throttle);
 		# a SoundFile URL goes through the sound-URL fetch.
 		_sound_engine.flash_callback = func(line: String) -> void:
-			_maybe_flash_attention(line, true, false)
+			_maybe_flash_attention(line, true, false, -1, true)
 		_sound_engine.url_callback = func(url: String) -> bool:
 			return _play_sound_url(url)
 		_sound_engine.reload_rules()
@@ -23705,26 +23708,32 @@ func _window_in_front() -> bool:
 
 
 func _flash_decision(plain: String, important: bool,
-		background_unread: bool) -> bool:
-	## 点滅してよい行か。NotFlashRegexp 合致は Flash・priv・
-	## 裏タブ未読・SoundFile 空ファイル名のどれより優先して
-	## 点滅しない。窓が前面の時も点滅しない。
-	if _window_in_front():
-		return false
+		background_unread: bool, explicit: bool = false) -> bool:
+	## 点滅してよい行か (NeoPHI PhiFlashRules と同じ順序)。
+	## NotFlashRegexp 合致は Flash・priv・裏タブ未読・SoundFile
+	## 空ファイル名のどれより優先して点滅しない。FlashRegexp
+	## 合致と SoundFile 空ファイル名 (explicit) は明示指定なので
+	## 窓が前面でも点滅する。それ以外は前面でない時の
+	## 重要行・裏タブ未読だけ。
 	if _not_flash_filter_obj != null \
 			and _not_flash_filter_obj.matches(plain):
 		return false
-	if important or background_unread:
+	if explicit:
 		return true
-	return _flash_filter_obj != null \
-			and _flash_filter_obj.matches(plain)
+	if _flash_filter_obj != null \
+			and _flash_filter_obj.matches(plain):
+		return true
+	if _window_in_front():
+		return false
+	return important or background_unread
 
 
 func _maybe_flash_attention(plain: String, important: bool,
-		background_unread: bool, now_msec: int = -1) -> bool:
+		background_unread: bool, now_msec: int = -1,
+		explicit: bool = false) -> bool:
 	## 条件を満たせば window_request_attention (スロットル
 	## つき)。実際に要求したら true。
-	if not _flash_decision(plain, important, background_unread):
+	if not _flash_decision(plain, important, background_unread, explicit):
 		return false
 	var now := now_msec if now_msec >= 0 else Time.get_ticks_msec()
 	if now - _flash_last_msec < FLASH_THROTTLE_MSEC:
@@ -24068,7 +24077,6 @@ func _show_log_copy_popup() -> void:
 func _submit_chat_text(text: String, party: bool) -> void:
 	if text.strip_edges().is_empty():
 		return
-	_last_sent_text = text
 	var out := text
 	if _loud and not _loud_confirmed and not party:
 		_loud_pending = text
@@ -24191,17 +24199,17 @@ func _advance_chat_history() -> void:
 
 
 func _submit_input(party: bool = false) -> void:
-	# NeoPHI: Enter sends only the caret line; empty last line
-	# resends the previous line; focus stays in the chat window.
+	# NeoPHI: Enter sends only the caret line; an empty line
+	# (including the new draft line after sending) sends
+	# nothing -- it must not resend the previous line
+	# (2027-01-01 live report).  To repeat a line, put the
+	# caret on that history line and press Enter.  Focus
+	# stays in the chat window.
 	var caret_line := _chat_edit.get_caret_line()
 	var line := _chat_edit.get_line(caret_line) \
 		if caret_line < _chat_edit.get_line_count() else ""
 	if line.is_empty():
-		if caret_line < _chat_edit.get_line_count() - 1:
-			return
-		line = _last_sent_text
-		if line.is_empty():
-			return
+		return
 	if _loud and party == false:
 		# Loud toggle already marks with * in _submit_chat_text.
 		pass
@@ -24243,8 +24251,7 @@ func _show_tag_popup() -> void:
 			var cleared := PhiInputHistory.clear_history(
 				_chat_edit.text, _history_boundary)
 			_chat_edit.text = String(cleared["text"])
-			_history_boundary = int(cleared["boundary"])
-			_last_sent_text = "")
+			_history_boundary = int(cleared["boundary"]))
 	_ui_layer.add_child(popup)
 	_wire_popup(popup)
 	popup.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i(1, 1)))
@@ -28988,7 +28995,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.12")
+	check.call("version", VERSION == "0.2.13")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -32207,12 +32214,19 @@ func _run_test_v012() -> void:
 	_submit_input()
 	var caret_new_line := _chat_edit.get_caret_line() == 3 \
 		and _chat_edit.get_caret_column() == 0
+	# Empty-line Enter must not resend the previous line
+	# (2027-01-01 live report): text and caret stay put.
+	var text_before_empty := _chat_edit.text
+	_submit_input()
+	var empty_no_resend := _chat_edit.text == text_before_empty \
+		and _chat_edit.get_caret_line() == 3
 	_talk_add = saved_talk_add
 	_chat_edit.text = saved_chat
 	_history_boundary = saved_boundary
 	check.call("talk-add draft fill + down recall", talk_filled and talk_recalled)
 	check.call("chat enter caret to next line not last",
-		caret_next and caret_next2 and caret_new_line)
+		caret_next and caret_next2 and caret_new_line
+			and empty_no_resend)
 	check.call("mouse hold keys diagonal",
 		_mouse_hold_keys_for(Vector2i(1, -1)) == ["8", "6"]
 		and _mouse_hold_keys_for(Vector2i(0, 1)) == ["2"]
@@ -32335,11 +32349,18 @@ func _run_test_v012() -> void:
 	_flash_focus_override = 1
 	var flash_focused := _maybe_flash_attention(
 			"[Guest] > priv", true, true, 108000)
+	# FlashRegexp / SoundFile explicit flash even when focused
+	# (NeoPHI parity, 2027-01-01 live report).
+	var flash_word_focused := _maybe_flash_attention(
+			"フラッシュ語が来た", false, false, 110000)
+	var flash_explicit_focused := _maybe_flash_attention(
+			"通常行", false, false, 112000, true)
 	check.call("flash words priv background throttle focus",
 			not flash_plain and flash_word and not flash_throttled
 			and flash_priv and flash_bg and not flash_not
-			and not flash_focused
-			and _flash_request_count == flash_count0 + 3)
+			and not flash_focused and flash_word_focused
+			and flash_explicit_focused
+			and _flash_request_count == flash_count0 + 5)
 	_flash_focus_override = -1
 	_flash_filter_obj = saved_flash
 	_not_flash_filter_obj = saved_not_flash
