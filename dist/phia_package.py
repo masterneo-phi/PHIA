@@ -38,10 +38,11 @@ def hajime(old, enc):
     # its prefix too) and append this version's note.
     # Drop prior-version notes (regex above rewrites v0.2.13 -> v0.2.14)
     # and any existing v0.2.14 note, so re-packaging never duplicates.
-    text='\n'.join(l for l in text.split('\n') if not (l.startswith('v0.2.14: Philly差分対応') or l.startswith('v0.2.14: 発言後') or l.startswith('v0.2.14: FlashRegexp') or l.startswith('v0.2.14: Enter') or l.startswith('v0.2.14: 窓が前面') or l.startswith('v0.2.13:') or l.startswith('v0.2.12:')))
+    text='\n'.join(l for l in text.split('\n') if not (l.startswith('v0.2.14: Philly差分対応') or l.startswith('v0.2.14: 発言後') or l.startswith('v0.2.14: FlashRegexp') or l.startswith('v0.2.14: Enter') or l.startswith('v0.2.14: 窓が前面') or l.startswith('v0.2.14: 音声URL') or l.startswith('v0.2.13:') or l.startswith('v0.2.12:')))
     if not text.endswith('\n'): text+='\n'
     text+='v0.2.14: Enterを長押しすると、貼り付けた複数行を順に発言します（末尾の空行で止まります。定型文の自動入力だけは長押しでは送りません）。\n'
     text+='v0.2.14: 窓が前面でない時は、メイン/サブタブやBotの発言を含め、受信した行で基本全部タスクバー/Dockが点滅します（空行を除く）。NotFlashRegexp.ini に合う行は点滅しません（最優先）。除外したい行はそちらで指定してください。\n'
+    text+='v0.2.14: 音声URL再生（/*snd=URL*/ タグ）は個人の発言に含めた場合も再生されます（wav/ogg/mp3。.mid はPHIAでは対象外です）。SoundRegexp.ini の sound/s.e/職員1.wav のような指定も、sound/se/ 側に置いたファイルから探せるようにしました。\n'
     if enc=='cp932':
         return text.replace('\r\n','\n').replace('\n','\r\n').encode('cp932')
     return text.encode('utf-8')

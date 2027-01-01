@@ -32586,7 +32586,26 @@ func _run_test_v012() -> void:
 			and not _play_sound_url("https://example.invalid/a.wav"))
 	_sound_url_enabled = true
 	check.call("snd url invalid ext rejected",
-			not _play_sound_url("https://example.invalid/a.txt"))
+			not _play_sound_url("https://example.invalid/a.txt")
+			# PHIA は MIDI 合成を持たない (addon/sf2 を配布から
+			# 除外済み) ので .mid は対象外。NeoPHI は対応。
+			and not PhiSoundUrl.is_sound_url(
+				"http://example.invalid/sol_forest001.mid"))
+	# SoundRegexp の sound/s.e/職員1.wav 登録は、置き場所が
+	# sound/se 側でも解決できる (NeoPHI と同じ救済)。
+	var se_root := "user://v012_se"
+	DirAccess.make_dir_recursive_absolute(
+			ProjectSettings.globalize_path(se_root + "/sound/se"))
+	var se_f := FileAccess.open(se_root + "/sound/se/職員1.wav",
+			FileAccess.WRITE)
+	se_f.store_buffer(PackedByteArray([82, 73, 70, 70]))
+	se_f.close()
+	check.call("s.e entry resolves to sound/se file",
+			PhiSoundPaths.resolve_se("sound/s.e/職員1.wav", [se_root])
+				== se_root + "/sound/se/職員1.wav"
+			and PhiSoundPaths.resolve_se(
+				"sound\\s.e\\職員1.wav", [se_root])
+				== se_root + "/sound/se/職員1.wav")
 	_sound_url_enabled = saved_snd_enabled
 	# WAV bytes decode through the buffer path (downloaded
 	# sound).  Minimal 8kHz 16-bit mono WAV built by hand.

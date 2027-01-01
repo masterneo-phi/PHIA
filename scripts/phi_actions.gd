@@ -139,7 +139,7 @@ const ACTIONS := {
 	"LogImage": {"caption": "ログに画像を表示", "hint": "ログ中の画像タグを画像そのもので表示する", "kind": "image-toggle"},
 	"PlayBGM": {"caption": "BGM を再生する", "hint": "サーバーから指定されたBGM（録音済み音声）を再生する", "kind": "bgm-toggle"},
 	"PlaySE": {"caption": "効果音を再生する", "hint": "ログに合わせて効果音 (SoundRegexp.ini / SoundFile.ini) を再生する", "kind": "se-toggle"},
-	"PlaySoundUrl": {"caption": "音声URLを再生する", "hint": "/*snd=URL*/ タグと SoundFile.ini のURLをダウンロードして再生する (wav/ogg/mp3、上限5MB)。裸URLは自動再生しない", "kind": "sound-url-toggle"},
+	"PlaySoundUrl": {"caption": "音声URLを再生する", "hint": "/*snd=URL*/ タグと SoundFile.ini のURLをダウンロードして再生する (wav/ogg/mp3、上限5MB。mid はNeoPHIのみ)。裸URLは自動再生しない", "kind": "sound-url-toggle"},
 	"MasterMagicAlways": {"caption": "超魔法メニューを常に出す", "hint": "マスター (EXP 99999999) でなくても超魔法メニューを表示する", "kind": "master-magic-toggle"},
 	"CameraReset": {"caption": "カメラリセット（北向き）", "hint": "カメラを北向き・俯角45度に戻す [Shift+R]", "kind": "camera-reset"},
 	"CameraFix": {"caption": "カメラFIX（北向き固定）", "hint": "カメラを北向きに固定する", "kind": "camera-fix"},
