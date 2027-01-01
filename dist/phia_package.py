@@ -10,7 +10,7 @@ bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.\d+\.\d+','v0.2.10',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.2.11',text)
     text=text.replace('俯角40度','俯角45度')
     # Quality stages removed 2026-12-29 (on-demand redraw).
     text=text.replace('（画質「低」では従来の2コマ切替。初回は裏で生成するので、しばらくすると滑らかになります）','（初回は裏で生成するので、しばらくすると滑らかになります）')
@@ -30,6 +30,9 @@ def hajime(old, enc):
     if 'ログ・チャット窓の不透明度' not in text:
         if not text.endswith('\n'): text+='\n'
         text+='ログの色を見やすくしました (地 #171b23、青・赤など暗い色だけ明るく)。ログ・チャット窓の不透明度は「表示」→「フォント・アイコンのサイズ...」で 30〜100% (既定 85%) に変更できます。\n'
+    if '看板の裸URL画像' not in text:
+        if not text.endswith('\n'): text+='\n'
+        text+='v0.2.11: IME変換中の補完ガード再発を修正し、チャットでEnterを押したときカーソルが次行へ進むようにしました。話しかけるキーはH（Alt+Hも可）に戻し、地名表示（エリアバー）のサイズを固定しました。看板の裸URL画像はログ行内に表示します。\n'
     if enc=='cp932':
         return text.replace('\r\n','\n').replace('\n','\r\n').encode('cp932')
     return text.encode('utf-8')

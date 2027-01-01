@@ -2712,7 +2712,7 @@ func _append_log_entry_segments(entry: Dictionary) -> void:
 	var raw := String(entry.get("raw", ""))
 	var spans: Array = []
 	if _log_image_enabled:
-		for span_v in PhiImages.tag_spans(raw):
+		for span_v in PhiImages.inline_spans(raw):
 			if _log_img_textures.has(String((span_v as Dictionary)["url"])):
 				spans.append(span_v)
 	if spans.is_empty() or _log_label == null:
@@ -2785,8 +2785,12 @@ func _ensure_log_image(url: String) -> void:
 	if _log_img_textures.has(url) or _log_img_failed.has(url) \
 			or _log_img_requests.has(url) or _log_img_queue.has(url):
 		return
-	var host := _host_edit.text.strip_edges() if _host_edit != null else ""
-	if not PhiImages.can_fetch(url, host):
+	# NeoPHI parity: inline log images (tag or bare image URL,
+	# e.g. a signboard map on another host) fetch over http/https
+	# with the size cap; the image-list window keeps its
+	# same-host rule (PhiImages.can_fetch).
+	var parsed := PhiImages.parse_url(url)
+	if parsed.is_empty() or not (String(parsed["scheme"]) in ["http", "https"]):
 		_log_img_failed[url] = true
 		return
 	if _log_img_requests.size() >= 4:
@@ -2794,7 +2798,7 @@ func _ensure_log_image(url: String) -> void:
 		return
 	var req := HTTPRequest.new()
 	req.body_size_limit = PhiImages.MAX_IMAGE_BYTES
-	req.max_redirects = 0
+	req.max_redirects = 5
 	req.timeout = 15.0
 	req.request_completed.connect(_on_log_image_fetched.bind(url))
 	add_child(req)
@@ -2919,7 +2923,7 @@ func _log_message(channel: String, plain: String, raw: String = "") -> void:
 			"time": "%02d:%02d" % [int(dt.hour), int(dt.minute)],
 			"save_time": "%02d:%02d:%02d" % [int(dt.hour), int(dt.minute), int(dt.second)],
 		}
-		var img_spans := PhiImages.tag_spans(r_line)
+		var img_spans := PhiImages.inline_spans(r_line)
 		if not img_spans.is_empty():
 			var urls: Array = []
 			for span_v in img_spans:
@@ -19993,7 +19997,7 @@ func _maybe_log_image(text: String) -> void:
 	# entries.  No separate panel, no fetch chatter (NeoPHI).
 	if not _log_image_enabled:
 		return
-	for span_v in PhiImages.tag_spans(text):
+	for span_v in PhiImages.inline_spans(text):
 		_ensure_log_image(String((span_v as Dictionary)["url"]))
 
 
@@ -22537,7 +22541,7 @@ func _build_neophi_menu_bar() -> void:
 	rows.add_child(area_band)
 	_area_bar_label = Label.new()
 	_area_bar_label.text = ""
-	_area_bar_label.add_theme_font_size_override("font_size", _ui_size())
+	_area_bar_label.add_theme_font_size_override("font_size", _menu_font_size)
 	_area_bar_label.add_theme_color_override("font_color", Color(0.08, 0.1, 0.16))
 	area_band.add_child(_area_bar_label)
 	bar.resized.connect(_layout_neophi_chrome)
@@ -22575,7 +22579,7 @@ func _apply_chrome_size() -> void:
 					popup.set_item_icon(i, icon)
 					popup.set_item_icon_max_width(i, maxi(24, _menu_font_size))
 	if _area_bar_label != null:
-		_area_bar_label.add_theme_font_size_override("font_size", _ui_size())
+		_area_bar_label.add_theme_font_size_override("font_size", _menu_font_size)
 	_refresh_tab_bar()
 	_refresh_toolbar()
 	_layout_neophi_chrome()
@@ -23798,14 +23802,30 @@ func _try_talk_add_recall(code: String, shift: bool, ctrl: bool,
 func _advance_chat_history() -> void:
 	if _chat_edit == null:
 		return
-	var result := PhiInputHistory.advance(_chat_edit.text, _history_boundary)
+	# NeoPHI: the caret moves to the line after the sent line,
+	# not to the last line, so pasted lines can be sent in
+	# order. Sending the last line lands on the new empty line.
+	var caret_line := _chat_edit.get_caret_line()
+	var caret_col := _chat_edit.get_caret_column()
+	var old_text := _chat_edit.text
+	var lines_before := _chat_edit.get_line_count()
+	var result := PhiInputHistory.advance(old_text, _history_boundary)
 	_chat_edit.text = String(result["text"])
 	_history_boundary = int(result["boundary"])
 	var last := maxi(_chat_edit.get_line_count() - 1, 0)
-	_chat_edit.set_caret_line(last, true, true, 0, false)
-	_chat_edit.set_caret_column(_chat_edit.get_line(last).length())
-	# NeoPHI: talk-add words pre-fill the next draft.
-	_fill_draft_with_talk_add()
+	var appended := 1 if not old_text.is_empty() \
+		and not old_text.ends_with("\n") else 0
+	var dropped := maxi(lines_before + appended \
+		- _chat_edit.get_line_count(), 0)
+	var target := clampi(caret_line - dropped + 1, 0, last)
+	_chat_edit.set_caret_line(target, true, true, 0, false)
+	_chat_edit.set_caret_column(
+		mini(caret_col, _chat_edit.get_line(target).length()))
+	# NeoPHI: talk-add words pre-fill the next draft, but only
+	# once the last line has been sent; mid-lines they must not
+	# pull the caret to the end.
+	if target == last:
+		_fill_draft_with_talk_add()
 
 
 func _submit_input(party: bool = false) -> void:
@@ -24023,10 +24043,13 @@ var _ime_complete_candidate := ""
 var _ime_complete_since_msec := -100000
 var _ime_complete_new_started := false
 var _ime_complete_matched_pos := -1
+var _ime_complete_last_inserted := ""
+var _ime_complete_last_insert_pos := -1
+var _ime_complete_last_insert_msec := -100000
 var _ime_complete_test_forced := -1
 const IME_GUARD_WINDOW_MS := 150
 const IME_DELETE_INTENT_MS := 300
-const IME_COMPLETE_WINDOW_MS := 200
+const IME_COMPLETE_WINDOW_MS := 500
 const IME_COMPLETE_NEW_START_MS := 100
 
 
@@ -24041,10 +24064,8 @@ func _ime_composing() -> bool:
 func _ime_complete_active() -> bool:
 	if _ime_complete_test_forced >= 0:
 		return _ime_complete_test_forced == 1
-	# NeoPHI: completion is off while WireTrace is on, so the
-	# trace shows the raw behaviour.
-	if _wire_trace:
-		return false
+	# NeoPHI does not disable completion while WireTrace is on;
+	# disabling it here made the bug return for anyone tracing.
 	return OS.has_feature("windows")
 
 
@@ -24054,14 +24075,42 @@ func _ime_complete_clear() -> void:
 	_ime_complete_matched_pos = -1
 
 
+func _ime_complete_arm(candidate: String, now: int,
+		new_started: bool) -> void:
+	# Remember the candidate and retro-match a commit that
+	# reached the body before the candidate was known
+	# (event order flip).
+	_ime_complete_candidate = candidate
+	_ime_complete_since_msec = now
+	_ime_complete_new_started = new_started
+	_ime_complete_matched_pos = -1
+	var last := _ime_complete_last_inserted
+	var last_pos := _ime_complete_last_insert_pos
+	var last_msec := _ime_complete_last_insert_msec
+	_ime_complete_last_inserted = ""
+	if now - last_msec > IME_COMPLETE_WINDOW_MS:
+		return
+	if last == candidate:
+		_ime_complete_clear()
+	elif last == candidate.substr(0, candidate.length() - 1):
+		_ime_complete_matched_pos = last_pos
+		if new_started:
+			_ime_complete_schedule()
+	elif last.begins_with(candidate.substr(0, candidate.length() - 1)) \
+			and last.length() > candidate.length() - 1 \
+			and last.substr(candidate.length() - 1, 1) \
+				!= candidate.substr(candidate.length() - 1, 1):
+		# Missing-char commit and the following commit arrived
+		# as one coalesced text change.
+		_ime_complete_matched_pos = last_pos
+		_ime_complete_schedule()
+
+
 func _ime_complete_note_change(old_t: String, new_t: String, now: int) -> void:
 	if not _ime_complete_active():
 		return
 	if old_t.length() >= 2 and new_t.is_empty():
-		_ime_complete_candidate = old_t
-		_ime_complete_since_msec = now
-		_ime_complete_new_started = false
-		_ime_complete_matched_pos = -1
+		_ime_complete_arm(old_t, now, false)
 	elif not _ime_complete_candidate.is_empty() \
 			and not _ime_complete_new_started \
 			and old_t.is_empty() and not new_t.is_empty():
@@ -24071,6 +24120,17 @@ func _ime_complete_note_change(old_t: String, new_t: String, now: int) -> void:
 		_ime_complete_new_started = true
 		if _ime_complete_matched_pos >= 0:
 			_ime_complete_schedule()
+	elif old_t.length() >= 2 and not new_t.is_empty() \
+			and not old_t.begins_with(new_t) \
+			and not new_t.begins_with(old_t):
+		# Empty transition missed (frame drop / coalesced
+		# notification): candidate went straight to the next
+		# composition. Plain conversion also lands here, but
+		# completion only fires if candidate-minus-last-char
+		# reaches the body. Shrink edits are prefixes, excluded.
+		_ime_complete_arm(old_t, now, true)
+	elif not new_t.is_empty():
+		_ime_complete_last_inserted = ""
 
 
 func _ime_complete_schedule() -> void:
@@ -24081,12 +24141,9 @@ func _ime_complete_schedule() -> void:
 
 
 func _ime_complete_check_text(old_text: String, new_text: String) -> void:
-	if _ime_complete_candidate.is_empty() or _ime_guard_restoring:
+	if _ime_guard_restoring:
 		return
 	var now := Time.get_ticks_msec()
-	if now - _ime_complete_since_msec > IME_COMPLETE_WINDOW_MS:
-		_ime_complete_clear()
-		return
 	var prefix := 0
 	while prefix < old_text.length() and prefix < new_text.length() \
 			and old_text.substr(prefix, 1) == new_text.substr(prefix, 1):
@@ -24095,13 +24152,50 @@ func _ime_complete_check_text(old_text: String, new_text: String) -> void:
 	while suffix < old_text.length() - prefix \
 			and suffix < new_text.length() - prefix \
 			and old_text.substr(old_text.length() - 1 - suffix, 1) \
-				== new_text.substr(new_text.length() - 1 - suffix, 1):
+					== new_text.substr(new_text.length() - 1 - suffix, 1):
 		suffix += 1
-	var removed := old_text.substr(prefix, old_text.length() - prefix - suffix)
-	var inserted := new_text.substr(prefix, new_text.length() - prefix - suffix)
+	var removed := old_text.substr(prefix,
+		old_text.length() - prefix - suffix)
+	var inserted := new_text.substr(prefix,
+		new_text.length() - prefix - suffix)
+	if removed.is_empty() and not inserted.is_empty():
+		_ime_complete_last_inserted = inserted
+		_ime_complete_last_insert_pos = prefix
+		_ime_complete_last_insert_msec = now
+	if _ime_complete_candidate.is_empty():
+		return
 	var candidate := _ime_complete_candidate
+	if _ime_complete_matched_pos >= 0:
+		# Already matched candidate-minus-last-char. A late
+		# arrival of the missing char cancels; any following
+		# commit (punctuation included, no new composition)
+		# proves auto-confirm, so complete.
+		if removed.is_empty() and not inserted.is_empty():
+			var missing := candidate.substr(candidate.length() - 1, 1)
+			if prefix == _ime_complete_matched_pos \
+					+ candidate.length() - 1 and inserted == missing:
+				_ime_complete_clear()
+			else:
+				_ime_complete_schedule()
+		else:
+			_ime_complete_clear()
+		return
+	if now - _ime_complete_since_msec > IME_COMPLETE_WINDOW_MS:
+		_ime_complete_clear()
+		return
 	if inserted == candidate:
 		_ime_complete_clear()
+		return
+	if removed.is_empty() \
+			and inserted.begins_with(
+				candidate.substr(0, candidate.length() - 1)) \
+			and inserted.length() > candidate.length() - 1 \
+			and inserted.substr(candidate.length() - 1, 1) \
+				!= candidate.substr(candidate.length() - 1, 1):
+		# Candidate-minus-last-char and the following commit
+		# arrived as one coalesced text change.
+		_ime_complete_matched_pos = prefix
+		_ime_complete_schedule()
 		return
 	if not removed.is_empty() \
 			or inserted != candidate.substr(0, candidate.length() - 1):
@@ -24551,7 +24645,7 @@ func _key_send(code: String, shift: bool, ctrl: bool, alt: bool, meta: bool) -> 
 			"Digit9": "#ex-map size=121", "Numpad9": "#ex-map size=121"}.get(ncode, ""))
 	var table := {
 		"KeyA": "read", "KeyB": "board", "KeyC": "use", "KeyD": "erase",
-		"KeyF": "floor item", "KeyM": "check\nlook", "KeyN": "n",
+		"KeyF": "floor item", "KeyH": "hi", "KeyM": "check\nlook", "KeyN": "n",
 		"KeyQ": "equip", "KeyR": "spells", "KeyS": "write", "KeyV": "sort",
 		"KeyW": "unequip", "KeyX": "put", "KeyY": "y", "KeyZ": "get",
 		"Period": ".", "Space": "hit", "Home": "equip\nsort",
@@ -28318,7 +28412,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.10")
+	check.call("version", VERSION == "0.2.11")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -28402,6 +28496,44 @@ func _run_test_v012() -> void:
 		and absf(chat_box.bg_color.a - 0.50) < 0.01)
 	_log_window_opacity = opacity_saved
 	_apply_log_window_opacity()
+	# IME completion recurrence routes: coalesced empty
+	# transition and insertion before the empty notice.
+	var ime_saved_text := _chat_edit.text
+	var ime_saved_forced := _ime_complete_test_forced
+	_ime_complete_test_forced = 1
+	_ime_complete_clear()
+	_ime_complete_last_inserted = ""
+	_chat_edit.text = "abc"
+	_ime_guard_prev_text = "abc"
+	_chat_edit.set_caret_line(0, true, true, 0, false)
+	_chat_edit.set_caret_column(3)
+	for ime_t in ["れんぞく", "連続", "ｄ"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	_chat_edit.insert_text_at_caret("連")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check.call("ime coalesced empty transition completed",
+		_chat_edit.text == "abc連続")
+	_ime_complete_clear()
+	_ime_complete_last_inserted = ""
+	_ime_guard_last_ime_text = ""
+	_chat_edit.text = "abc"
+	_ime_guard_prev_text = "abc"
+	_chat_edit.set_caret_line(0, true, true, 0, false)
+	_chat_edit.set_caret_column(3)
+	for ime_t in ["れんぞく", "連続"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	_chat_edit.insert_text_at_caret("連")
+	for ime_t in ["", "ｄ"]:
+		_ime_guard_note_change(ime_t, Time.get_ticks_msec())
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check.call("ime insertion before empty notice completed",
+		_chat_edit.text == "abc連続")
+	_ime_complete_test_forced = ime_saved_forced
+	_ime_complete_clear()
+	_chat_edit.text = ime_saved_text
+	_ime_guard_prev_text = ime_saved_text
 	check.call("sample town built in cli mode", _map_w == 21 and _map_h == 15)
 	check.call("cloud shader fade uniform",
 		_cloud_mat(Color(0.3, 0.6, 1.0)).shader.code.contains(
@@ -28452,7 +28584,7 @@ func _run_test_v012() -> void:
 	# NeoPHI keys / repeat.
 	check.call("move north table", _move_command("8", "none") == "go N"
 		and _move_command("up", "ctrl") == "go n")
-	check.call("send keys", _key_send("KeyA", false, false, false, false) == "read"
+	check.call("send keys", _key_send("KeyH", false, false, false, false) == "hi" and _key_send("KeyH", false, false, true, false) == "hi" and _key_send("KeyA", false, false, false, false) == "read"
 		and _key_send("Space", true, false, false, false) == "hit")
 	check.call("repeat timing", _repeat_effective_start() == 300
 		and _move_repeat_ms == 60)
@@ -31246,15 +31378,36 @@ func _run_test_v012() -> void:
 	_chat_edit.set_caret_column(3)
 	var talk_recalled := _try_talk_add_recall("ArrowDown", false, false, false, false) \
 		and _chat_edit.text == "old\n（小声）"
+	# 途中行の Enter でキャレットが最終行へ飛ばず、次の行へ
+	# 進む (NeoPHI 2027-01-01 実機報告の横展開)。最終行を
+	# 送ったら新しい空行へ進む。
+	_talk_add = ""
+	_chat_edit.text = "あ\nあ\nあ"
+	_history_boundary = 0
+	_chat_edit.set_caret_line(0, true, true, 0, false)
+	_chat_edit.set_caret_column(1)
+	_submit_input()
+	var caret_next := _chat_edit.get_caret_line() == 1 \
+		and _chat_edit.get_caret_column() == 1
+	_submit_input()
+	var caret_next2 := _chat_edit.get_caret_line() == 2
+	_submit_input()
+	var caret_new_line := _chat_edit.get_caret_line() == 3 \
+		and _chat_edit.get_caret_column() == 0
 	_talk_add = saved_talk_add
 	_chat_edit.text = saved_chat
 	_history_boundary = saved_boundary
 	check.call("talk-add draft fill + down recall", talk_filled and talk_recalled)
+	check.call("chat enter caret to next line not last",
+		caret_next and caret_next2 and caret_new_line)
 	check.call("mouse hold keys diagonal",
 		_mouse_hold_keys_for(Vector2i(1, -1)) == ["8", "6"]
 		and _mouse_hold_keys_for(Vector2i(0, 1)) == ["2"]
 		and _mouse_hold_keys_for(Vector2i.ZERO).is_empty())
 	var img_spans := PhiImages.tag_spans("a /*img=http://h.example/x.png width=40*/ b")
+	var bare_spans := PhiImages.inline_spans("map http://www.tofup.net/metro/img_box/Metro_Map.png end http://h.example/page.html")
+	check.call("bare image url inline span", bare_spans.size() == 1
+		and String((bare_spans[0] as Dictionary)["url"]) == "http://www.tofup.net/metro/img_box/Metro_Map.png")
 	check.call("log inline image spans + same host",
 		img_spans.size() == 1
 		and String((img_spans[0] as Dictionary)["url"]) == "http://h.example/x.png"

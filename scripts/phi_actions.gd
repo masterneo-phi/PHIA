@@ -50,7 +50,7 @@ const ACTIONS := {
 	"Spells": {"caption": "魔法一覧 [R]", "hint": "所持魔法の一覧を見る [R]", "kind": "send", "send": "spells"},
 	"Pay": {"caption": "お金を払う [P]", "hint": "お金を払う", "kind": "ask", "template": "pay %s", "title": "支払い金額", "label": "支払う金額を入力してください", "integer": true},
 	"Hit": {"caption": "攻撃する [Space]", "hint": "攻撃する [Space]", "kind": "send", "send": "hit"},
-	"Talk": {"caption": "話しかける [Alt+H]", "hint": "近くの NPC に『hi』と話しかける [Alt+H]", "kind": "send", "send": "hi"},
+	"Talk": {"caption": "話しかける [H]", "hint": "近くの NPC に『hi』と話しかける [H / Alt+H]", "kind": "send", "send": "hi"},
 	"Check": {"caption": "ステータスを見る [M,0]", "hint": "ステータスを見る [M、0]", "kind": "send", "send": "check\nlook"},
 	"Skills": {"caption": "スキルを見る", "hint": "スキルを見る", "kind": "send", "send": "skills"},
 	"Level": {"caption": "レベルを見る", "hint": "次のレベルまでの経験値を表示する", "kind": "send", "send": "level"},
