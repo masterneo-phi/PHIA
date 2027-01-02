@@ -54,7 +54,7 @@ const SETTING_LABELS := {
 	"red": "赤文字",
 	"item": "アイテム出現",
 	"request": "依頼の言い回し",
-	"popup": "認識時に確認ポップアップ",
+	"popup": "NPC会話の認識時に確認ポップアップ",
 	"objective": "今の目的を1行表示",
 }
 

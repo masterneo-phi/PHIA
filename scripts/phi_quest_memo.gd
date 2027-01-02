@@ -1341,6 +1341,56 @@ static func _is_hard_player_chat(body: String, speaker: String,
 	return name in players
 
 
+static func is_english_speaker_name(name: String) -> bool:
+	## 英字主体の名前 (英数字・空白・ピリオド・ハイフン・
+	## アポストロフィ・アンダースコア可、数字だけの名前は
+	## 含めない。s7k のような英数字名も含む)。英字名は基本
+	## プレイヤーとして扱う (2027-01-03 ユーザー指示)。
+	var clean := _unwrapped_speaker(name)
+	if clean.is_empty():
+		return false
+	var has_letter := false
+	for i in clean.length():
+		var code := clean.unicode_at(i)
+		if (code >= 65 and code <= 90) or (code >= 97 and code <= 122):
+			has_letter = true
+		elif (code >= 48 and code <= 57) \
+				or clean[i] in [" ", ".", "-", "'", "’", "_"]:
+			continue
+		else:
+			return false
+	return has_letter
+
+
+static func _is_proven_npc_speaker(body: String, speaker: String,
+		opts: Dictionary) -> bool:
+	## 英字名でも NPC と証明できる場合:
+	## - 既知 NPC 一覧 (main が渡す配置オブジェ名) にある
+	## - NPC 会話形式「名前「...」」(プレイヤー発言はこの形に
+	##   ならない)
+	## - スイッチ台詞の DM 包み「DM > 名前 > ...」(プレイヤー
+	##   発言に DM 前置きは付かない)
+	## hi 直後・赤文字・自分の回答直後だけでは証明にならない
+	## (人の発言でも起こるため)。
+	var name := _unwrapped_speaker(speaker)
+	var npcs: Array = opts.get("npcs", []) \
+			if opts.get("npcs") is Array else []
+	if name in npcs or speaker in npcs:
+		return true
+	var t := body.strip_edges()
+	if t.begins_with("/**/"):
+		t = t.substr(4).strip_edges()
+	if is_dm_line(t):
+		var inner := t.substr(t.find(">") + 1).strip_edges()
+		if speaker_of(inner) == speaker and inner.contains(" > "):
+			return true
+		t = inner
+	var quote := t.find("「")
+	if quote > 0 and t.left(quote).strip_edges() == speaker:
+		return true
+	return false
+
+
 static func _is_player_chat(body: String, speaker: String,
 		self_name: String, opts: Dictionary,
 		raw: String = "") -> bool:
@@ -1360,6 +1410,11 @@ static func _is_player_chat(body: String, speaker: String,
 		return true
 	if speaker.is_empty():
 		return false
+	if is_english_speaker_name(speaker) \
+			and not _is_proven_npc_speaker(body, speaker, opts):
+		# 英字名は基本プレイヤー。既知 NPC・配置オブジェ・
+		# NPC 会話形式で証明できる時だけ NPC 会話として通す。
+		return true
 	if bool(opts.get("chat_guard", false)) \
 			and _is_bare_speaker_gt(body):
 		var npcs: Array = opts.get("npcs", []) \
@@ -1597,7 +1652,19 @@ func detect_kind(channel: String, plain: String, raw: String,
 		self_name: String, opts: Dictionary) -> String:
 	## 候補らしい行なら種別 ("dialogue" / "request" / "red" /
 	## "item" / "dictionary" / "regexp" / "learned")、そうで
-	## なければ ""。方針 (両クライアント共通):
+	## なければ ""。3原則 (2027-01-03 ユーザーまとめ):
+	## (1) 看板は全て除外 (Board・看板オブジェ・看板本文窓。
+	##     辞書・正規表現・赤文字・アイテム出現より優先)。
+	## (2) ダイアログ (確認ポップアップ) は NPC 会話のみ
+	##     (英字名は基本プレイヤーで、NPC と証明できる場合
+	##     だけ例外)。
+	## (3) DM メッセージは辞書で絞る (依頼・案内・目的提示・
+	##     アイテム出現・確認プロンプト・赤キーワード等の
+	##     語句辞書、ユーザー辞書、カスタム正規表現、学習の
+	##     どれかに当たった時だけ候補。ただの DM 文・弱い語
+	##     単独・赤文字単独は候補にせず、候補になっても
+	##     ポップアップは出さない)。
+	## 方針 (両クライアント共通):
 	## - キャラ (NPC) 会話はダイアログ対象。依頼表現が無くても
 	##   実質的な会話行は dialogue 候補 (action_recent 不要。
 	##   素の名前 > 形式の chat_guard は維持)。挨拶だけ・
@@ -1886,8 +1953,11 @@ func ingest_line(channel: String, plain: String, raw: String,
 		now_msec: int = -1) -> Dictionary:
 	## 受信行を候補として取り込む。戻り値:
 	## {result: added|merged|rejected|exists|none|suppressed|
-	##  learned_reject, kind, entry}。added の時だけ呼び出し側
-	## が確認ポップアップを出す。merged は既存候補への文脈
+	##  learned_reject, kind, entry, popup}。確認ポップアップは
+	## NPC 会話由来の added の時だけ (popup=true。2027-01-03
+	## ユーザー指示「NPCだけ限定」)。DM 由来候補 (張り紙案内・
+	## アイテム出現・DM 目的提示等) は popup=false で、候補と
+	## してバッジ／窓に静かに溜める。merged は既存候補への文脈
 	## 追記 (表示中ポップアップ本文の更新用に entry を返す)。
 	var now := now_msec if now_msec >= 0 else Time.get_ticks_msec()
 	var body := plain.strip_edges()
@@ -2016,6 +2086,14 @@ func ingest_line(channel: String, plain: String, raw: String,
 	var recent := _recent_entry(now)
 	var same_speaker := not speaker.is_empty() \
 			and speaker == _last_entry_speaker
+	if is_english_speaker_name(speaker) \
+			and not _is_proven_npc_speaker(body, speaker, effective_opts) \
+			and not (same_speaker and not recent.is_empty()):
+		# 英字名の未証明話者はプレイヤー扱い。自分の回答直後の
+		# 通し道 (ギルド係員用) でも候補・統合・文脈に入れない。
+		# 証明済み NPC 候補の続き行だけは統合を許す。
+		_push_context(body, "__chat__", now)
+		return {"result": "none", "kind": "", "entry": {}}
 	var dm_merge := speaker.is_empty() \
 			and _last_entry_speaker.is_empty() \
 			and not recent.is_empty() \
@@ -2097,10 +2175,15 @@ func add_candidate(body: String, kind: String, title: String = "",
 	entry["features"] = extract_features(clean, kind)
 	entry["speaker"] = speaker
 	entry["detect_kind"] = kind
+	# ポップアップは NPC 会話 (話者のいる候補) だけ。話者の
+	# 無い DM 由来候補はバッジ／窓に静かに溜める。
+	entry["popup"] = not speaker.is_empty()
 	(bundle["entries"] as Array).append(entry)
 	_prune_candidates(bundle)
 	save()
-	return {"result": "added", "kind": kind, "entry": entry.duplicate()}
+	return {"result": "added", "kind": kind,
+			"popup": bool(entry["popup"]),
+			"entry": entry.duplicate()}
 
 
 func _prune_candidates(bundle: Dictionary) -> void:

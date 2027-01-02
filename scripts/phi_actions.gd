@@ -109,7 +109,7 @@ const ACTIONS := {
 	"AnalyzeList": {"caption": "魔法鑑定リスト", "hint": "鑑定した魔法の結果を一覧する", "kind": "analyze-list"},
 	"QuestMemo": {"caption": "クエストメモ [Alt+Q]", "hint": "クエストメモを開く。依頼らしい行の候補・今の目的・手書きメモ [Alt+Q]", "kind": "quest-memo"},
 	"QuestMemoDetect": {"caption": "クエスト候補を自動検出", "hint": "赤文字・アイテム出現・依頼の言い回しをクエストメモ候補として集める", "kind": "quest-detect-toggle"},
-	"QuestMemoPopup": {"caption": "クエスト候補の確認ポップアップ", "hint": "候補を認識したら画面下で「クエストメモに入れますか？」と確認する", "kind": "quest-popup-toggle"},
+	"QuestMemoPopup": {"caption": "NPC会話の確認ポップアップ", "hint": "NPC会話の候補を認識したら画面下で「クエストメモに入れますか？」と確認する（DM由来の候補はバッジ／窓に静かに溜まります）", "kind": "quest-popup-toggle"},
 	"QuestMemoObjective": {"caption": "今の目的を1行表示", "hint": "クエストメモでピン留めした「今の目的」を画面上部に1行表示する", "kind": "quest-objective-toggle"},
 	# タブとログまわり(第4段)。「新しいタブ」「タブを閉じる」は
 	# タブの×・新規接続・キャラデータ読み込みで代替できるため、

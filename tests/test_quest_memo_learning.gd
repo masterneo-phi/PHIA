@@ -1059,6 +1059,178 @@ func _run() -> void:
 	check(String(sign_ctx_off["result"]) == "added"
 			and sign_ctx.candidate_count() == 1,
 			"NPC dialogue without signboard context captured")
+	# --- ポップアップは NPC 会話だけ (2027-01-03 ユーザー
+	# 指示「NPCだけ限定」)。DM 由来候補 (張り紙案内・
+	# アイテム出現・DM 目的提示) は候補として溜めるだけで
+	# popup=false。NPC 会話 (ギルド係員・バーマスター・
+	# NEO王妃) は popup=true を維持する。
+	var pop_dm := PhiQuestMemo.new(TEST_DIR)
+	pop_dm.bind("popup_dm_test")
+	pop_dm.set_context("example.jp:20017", "NEO", "town")
+	var pop_poster := pop_dm.ingest_line("log", poster_line,
+			poster_line, "Test", gate_opts, 30000000)
+	check(String(pop_poster["result"]) == "added"
+			and not bool(pop_poster.get("popup", true))
+			and not bool(pop_poster["entry"].get("popup", true))
+			and pop_dm.candidate_count() == 1,
+			"DM poster candidate without popup")
+	var pop_item_store := PhiQuestMemo.new(TEST_DIR)
+	pop_item_store.bind("popup_item_test")
+	pop_item_store.set_context("example.jp:20017", "NEO", "town")
+	var pop_item := pop_item_store.ingest_line("log",
+			"DM > Silver Key が現れました.", "", "Test",
+			gate_opts, 30100000)
+	check(String(pop_item["result"]) == "added"
+			and not bool(pop_item.get("popup", true))
+			and pop_item_store.candidate_count() == 1,
+			"DM item candidate without popup")
+	var pop_purpose_store := PhiQuestMemo.new(TEST_DIR)
+	pop_purpose_store.bind("popup_purpose_test")
+	pop_purpose_store.set_context("example.jp:20017", "NEO", "town")
+	var pop_purpose := pop_purpose_store.ingest_line("log",
+			"DM > 一刻も早く９精霊の神託を受け、王となる者を心待ちにしております。",
+			"", "Test", gate_opts, 30200000)
+	check(String(pop_purpose["result"]) == "added"
+			and not bool(pop_purpose.get("popup", true))
+			and pop_purpose_store.candidate_count() == 1,
+			"DM purpose candidate without popup")
+	for npc_case in [
+			["popup_guild_test", guild_line,
+				"ギルド係員 > /*color=red*/水の町/*.*/に戦士が集まっているので、そこでなんとかなるかも・・・"],
+			["popup_bar_test",
+				"バーマスター「ちょっと頼みを聞いてくれるかな？（y or n)」",
+				"バーマスター「ちょっと頼みを聞いてくれるかな？（y or n)」"],
+			["popup_queen_test",
+				"NEO王妃「一刻も早く９精霊の神託を受け、王となられる冒険者を心待ちにしております。」",
+				"NEO王妃「一刻も早く９精霊の神託を受け、王となられる冒険者を心待ちにしております。」"]]:
+		var npc_store := PhiQuestMemo.new(TEST_DIR)
+		npc_store.bind(String(npc_case[0]))
+		npc_store.set_context("example.jp:20017", "NEO", "town")
+		var npc_opts := gate_opts.duplicate()
+		npc_opts["hi_recent"] = true
+		var npc_result := npc_store.ingest_line("log",
+				String(npc_case[1]), String(npc_case[2]), "Test",
+				npc_opts, 30300000)
+		check(String(npc_result["result"]) == "added"
+				and bool(npc_result.get("popup", false))
+				and bool(npc_result["entry"].get("popup", false)),
+				"NPC dialogue candidate with popup: "
+						+ String(npc_case[1]).left(12))
+	# --- 英字名は基本プレイヤー (2027-01-03 ユーザー指示)。
+	# 素の「英字名 > 本文」は hi 直後・赤文字・依頼表現・
+	# 自分の回答直後でも候補にしない。既知 NPC (配置
+	# オブジェ)・NPC 会話形式「名前「...」」・スイッチ台詞の
+	# DM 包み「DM > 名前 > ...」で NPC と証明できる時だけ通す。
+	var eng := PhiQuestMemo.new(TEST_DIR)
+	eng.bind("english_name_test")
+	eng.set_context("example.jp:20017", "NEO", "town")
+	var eng_opts := gate_opts.duplicate()
+	eng_opts["players"] = []
+	eng_opts["npcs"] = []
+	eng_opts["hi_recent"] = true
+	for eng_line in ["Alice > 薬草を探してほしい",
+			"Ring stone > 手紙を渡してほしい",
+			"s7k > 募集しています。詳しくはNEO城まで。"]:
+		var eng_result := eng.ingest_line("log", eng_line,
+				eng_line.replace(" > ", " > /*color=red*/"),
+				"Test", eng_opts, 30400000)
+		check(String(eng_result["result"]) == "none"
+				and eng.detect_kind("log", eng_line, eng_line,
+						"Test", eng_opts) == "",
+				"english name treated as player: "
+						+ eng_line.left(14))
+	eng.ingest_line("log", "Test > 3", "/**/Test > 3", "Test",
+			eng_opts, 30401000)
+	var eng_after := eng.ingest_line("log",
+			"Alice > 薬草を探してほしい",
+			"Alice > /*color=red*/薬草/*.*/を探してほしい",
+			"Test", eng_opts, 30402000)
+	check(String(eng_after["result"]) == "none"
+			and eng.candidate_count() == 0,
+			"english name after self answer still player")
+	check(PhiQuestMemo.is_english_speaker_name("Master NEO")
+			and PhiQuestMemo.is_english_speaker_name("s7k")
+			and not PhiQuestMemo.is_english_speaker_name("NEO王妃")
+			and not PhiQuestMemo.is_english_speaker_name("ギルド係員")
+			and not PhiQuestMemo.is_english_speaker_name("123"),
+			"english speaker name classification")
+	# 証明できる英字名 NPC は候補＋ポップアップ対象。
+	var eng_npc_opts := eng_opts.duplicate()
+	eng_npc_opts["npcs"] = ["Alice"]
+	var eng_known := eng.ingest_line("log",
+			"Alice > 薬草を探してほしい", "", "Test",
+			eng_npc_opts, 30410000)
+	check(String(eng_known["result"]) == "added"
+			and bool(eng_known.get("popup", false)),
+			"known NPC english name captured with popup")
+	var eng_quote_store := PhiQuestMemo.new(TEST_DIR)
+	eng_quote_store.bind("english_quote_test")
+	eng_quote_store.set_context("example.jp:20017", "NEO", "town")
+	var eng_quote := eng_quote_store.ingest_line("log",
+			"Queen「神託を受け、王となる者を心待ちにしております」",
+			"", "Test", eng_opts, 30500000)
+	check(String(eng_quote["result"]) == "added"
+			and bool(eng_quote.get("popup", false)),
+			"english NPC dialogue form captured with popup")
+	var eng_dm_store := PhiQuestMemo.new(TEST_DIR)
+	eng_dm_store.bind("english_dmwrap_test")
+	eng_dm_store.set_context("example.jp:20017", "NEO", "town")
+	var eng_dm := eng_dm_store.ingest_line("log",
+			"DM > Queen > 神託を受け、王となる者を心待ちにしております",
+			"", "Test", eng_opts, 30600000)
+	check(String(eng_dm["result"]) == "added"
+			and bool(eng_dm.get("popup", false)),
+			"english DM-wrapped switch speech captured with popup")
+	# プレイヤー発言形式は既知 NPC 名でも通さない。
+	var eng_wrapped := eng_dm_store.ingest_line("log",
+			"(Queen) > 薬草を探してほしい", "", "Test",
+			eng_npc_opts, 30610000)
+	check(String(eng_wrapped["result"]) == "none",
+			"wrapped player speech excluded even for known name")
+	# --- 3原則 (2027-01-03 ユーザーまとめ): 看板は全て除外、
+	# ダイアログは NPC のみ、DM メッセージは辞書で絞る。
+	var prin := PhiQuestMemo.new(TEST_DIR)
+	prin.bind("principles_test")
+	prin.set_context("example.jp:20017", "NEO", "town")
+	check(prin.add_dictionary_phrase("秘密の合言葉"),
+			"principles dictionary phrase added")
+	# (1) 看板はユーザー辞書に当たっても全除外。
+	for prin_sign in ["看板 > 秘密の合言葉は月明かり",
+			"掲示板「秘密の合言葉を教えてほしい」",
+			"DM > 看板 > 秘密の合言葉は月明かり"]:
+		var prin_sign_result := prin.ingest_line("log", prin_sign,
+				prin_sign, "Test", gate_opts, 30700000)
+		check(String(prin_sign_result["result"]) == "none"
+				and prin.detect_kind("log", prin_sign, prin_sign,
+						"Test", gate_opts) == "",
+				"signboard excluded even on dictionary hit: "
+						+ prin_sign.left(14))
+	check(prin.candidate_count() == 0,
+			"signboard dictionary hits add no candidate")
+	# (3) DM は辞書で絞る: ユーザー辞書に当たれば候補
+	# (ポップアップなし)、ただの DM 文・弱い語単独は候補なし。
+	var prin_dm := prin.ingest_line("log",
+			"DM > 秘密の合言葉は月明かりだ。", "", "Test",
+			gate_opts, 30720000)
+	check(String(prin_dm["result"]) == "added"
+			and String(prin_dm["kind"]) == "dictionary"
+			and not bool(prin_dm.get("popup", true)),
+			"DM dictionary hit candidate without popup")
+	for prin_plain in ["DM > 背後で仕切りが閉じた。",
+			"DM > クエストがある", "DM > 何かしてほしい",
+			"DM > それを飲んでください"]:
+		check(prin.detect_kind("log", prin_plain, prin_plain,
+					"Test", gate_opts) == "",
+				"plain DM narrowed out by dictionary: "
+						+ prin_plain.left(16))
+	# (2) ダイアログは NPC のみ: 上の DM 候補は popup=false、
+	# NPC 会話だけ popup=true (既存チェックでも固定済み)。
+	var prin_npc := prin.ingest_line("log",
+			"村長「薬草を探してほしい」", "", "Test",
+			gate_opts, 30730000)
+	check(String(prin_npc["result"]) == "added"
+			and bool(prin_npc.get("popup", false)),
+			"NPC dialogue is the only popup source")
 	# 窓の発言登録・辞書追加 UI
 	var window := PhiQuestMemoWindow.new()
 	root.add_child(window)

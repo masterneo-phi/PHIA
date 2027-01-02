@@ -26323,7 +26323,11 @@ func _feed_quest_line(channel: String, plain: String, raw: String) -> void:
 			_self_name, _quest_settings())
 	if String(result.get("result", "")) == "added":
 		var entry: Dictionary = result.get("entry", {})
-		if _quest_popup_enabled and not entry.is_empty() \
+		# Popup is NPC-dialogue only (user 2027-01-03): DM-derived
+		# candidates (poster guide, item appearance, DM purpose)
+		# accumulate silently in the badge / window.
+		if _quest_popup_enabled and bool(result.get("popup", false)) \
+				and not entry.is_empty() \
 				and not (_quest_window != null and _quest_window.visible):
 			_quest_popup_queue.append(String(entry.get("id", "")))
 	if String(result.get("result", "")) in ["added", "merged"]:
@@ -26717,7 +26721,9 @@ func _refresh_quest_ui() -> void:
 				var entry := _quest_store.find_entry(next_id)
 				if not entry.is_empty() and String(
 						entry.get("status", "")) \
-						== PhiQuestMemo.STATUS_CANDIDATE:
+						== PhiQuestMemo.STATUS_CANDIDATE \
+						and bool(entry.get("popup",
+								not String(entry.get("speaker", "")).is_empty())):
 					_quest_popup_current = next_id
 					_quest_popup_body.text = String(entry.get("body", ""))
 					break
@@ -33727,6 +33733,24 @@ func _run_test_v012() -> void:
 			and not bool(board_bg_tab.get("in_more", true))
 			and _quest_store.candidate_count()
 					== quest_candidates_before)
+	# DM-derived candidate: no popup, badge only (NPC-only
+	# popup, user 2027-01-03).  English-name bare speaker is
+	# treated as a player: no candidate at all.
+	_feed_quest_line("log",
+			"DM > 張り紙を読んだ。『王宮では次期国王を募集しています。詳しくはNEO城まで。』",
+			"DM > 張り紙を読んだ。『王宮では次期国王を募集しています。詳しくはNEO城まで。』")
+	check.call("quest DM candidate no popup badge only",
+			_quest_store.candidate_count()
+					== quest_candidates_before + 1
+			and not _quest_popup_panel.visible
+			and _quest_popup_queue.is_empty()
+			and _quest_badge.visible)
+	_feed_quest_line("log", "Alice > 薬草を探してほしい",
+			"Alice > /*color=red*/薬草/*.*/を探してほしい")
+	check.call("quest english name treated as player",
+			_quest_store.candidate_count()
+					== quest_candidates_before + 1
+			and not _quest_popup_panel.visible)
 	_feed_quest_line("log", "巫女「神殿の鐘を鳴らしてほしい」",
 			"巫女「神殿の鐘を鳴らしてほしい」")
 	_layout_neophi_chrome()
