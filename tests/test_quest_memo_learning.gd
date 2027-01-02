@@ -564,6 +564,435 @@ func _run() -> void:
 			and not String(retro2_item["entry"]["body"]).contains("ダメージ")
 			and not String(retro2_item["entry"]["body"]).contains("巫女"),
 			"item retro does not pull damage/short talk across break")
+	# --- 転送 DM (2027-01-03 実例): 「DM > ネオ港　憩いの泉
+	# へ移動中 ...」を取り込んでいた。単独でも候補直後でも
+	# 候補・続き行統合・文脈prefix・遡及統合に入れず、
+	# 文脈と統合窓を切る。辞書・正規表現・赤文字より優先。
+	var trans := PhiQuestMemo.new(TEST_DIR)
+	trans.bind("transfer_test")
+	trans.set_context("example.jp:20017", "NEO", "port")
+	trans.add_dictionary_phrase("憩いの泉")
+	trans.load_custom_patterns("説明\n/移動中/\n")
+	var trans_line := "DM > ネオ港　憩いの泉 へ移動中 ..."
+	var trans_single := trans.ingest_line("log", trans_line,
+			"DM > /*color=red*/ネオ港　憩いの泉 へ移動中 ...",
+			"Test", gate_opts, 15000000)
+	check(String(trans_single["result"]) == "none"
+			and trans.candidate_count() == 0
+			and trans.detect_kind("log", trans_line, trans_line,
+					"Test", gate_opts) == ""
+			and trans.detect_score("log", trans_line, trans_line,
+					"Test", gate_opts) == 0,
+			"transfer DM alone not a candidate (dict/regexp/red)")
+	# 候補直後: 続き行として統合されず、統合窓も切れるので
+	# 次の案内続き行は別候補になる。
+	var trans_cand := trans.ingest_line("log",
+			"DM > 王宮では次期国王を募集しています。",
+			"", "Test", gate_opts, 15001000)
+	var trans_after := trans.ingest_line("log", trans_line,
+			trans_line, "Test", gate_opts, 15002000)
+	var trans_next := trans.ingest_line("log",
+			"DM > 詳しくは冒険者ギルドもしくはNEO城まで。",
+			"", "Test", gate_opts, 15003000)
+	var trans_first_body := String(trans.find_entry(
+			String(trans_cand["entry"]["id"]))["body"])
+	check(String(trans_cand["result"]) == "added"
+			and String(trans_after["result"]) == "none"
+			and String(trans_next["result"]) == "added"
+			and trans.candidate_count() == 2
+			and not trans_first_body.contains("移動中")
+			and not trans_first_body.contains("詳しくは")
+			and not String(trans_next["entry"]["body"]).contains("移動中")
+			and not String(trans_next["entry"]["body"]).contains("募集しています"),
+			"transfer DM after candidate not merged, context cut")
+	# 文脈prefix・遡及統合: 転送前の短い会話も転送行も、
+	# アイテム出現の遡及候補へ混ざらない。
+	var trans_retro := PhiQuestMemo.new(TEST_DIR)
+	trans_retro.bind("transfer_retro_test")
+	trans_retro.set_context("example.jp:20017", "NEO", "port")
+	trans_retro.ingest_line("log", "巫女「うん」", "", "Test",
+			gate_opts, 16000000)
+	trans_retro.ingest_line("log", trans_line, trans_line,
+			"Test", gate_opts, 16001000)
+	var trans_item := trans_retro.ingest_line("log",
+			"DM > Moon Bell が現れました.", "", "Test",
+			gate_opts, 16002000)
+	check(String(trans_item["result"]) == "added"
+			and not String(trans_item["entry"]["body"]).contains("移動中")
+			and not String(trans_item["entry"]["body"]).contains("巫女"),
+			"item retro does not pull transfer DM or prior talk")
+	# 類似の転送 DM 定型も除外する。
+	for trans_variant in [
+			"DM > ネオ港 へ転送中 ...",
+			"DM > 転送中です...",
+			"DM > 移動しました.",
+			"DM > 転送しました。",
+			"DM > 移動に失敗しました.",
+			"DM > 移動先が見つかりません.",
+			"DM > Test は 移動された.",
+			"DM > \"Silver Key\" は転送を禁止されています.",
+			"DM > Transfer to ... Neo Port",
+			"DM > Transfer completed.",
+			"DM > Transfer failed.",
+			"DM > Test is transed.",
+			"DM > Test is refused to trans."]:
+		check(trans.detect_kind("log", trans_variant,
+				trans_variant, "Test", gate_opts) == "",
+				"transfer DM variant excluded: "
+						+ trans_variant.left(28))
+	# 依頼文・NPC 台詞は除外しない (上の辞書・正規表現は
+	# ここでは外して既定判定だけを見る)。
+	trans.load_custom_patterns("説明\n")
+	trans.remove_dictionary_phrase("憩いの泉")
+	check(trans.detect_kind("log",
+			"DM > ネオ港へ移動してください。村長に手紙を渡してほしい",
+			"", "Test", gate_opts) == "request"
+			and trans.detect_kind("log",
+					"DM > 移動中の間に薬草を探してほしい",
+					"", "Test", gate_opts) == "request"
+			and trans.detect_kind("log",
+					"老人「ネオ港へ移動してください。村長に手紙を渡してほしい」",
+					"", "Test", gate_opts) == "request"
+			and trans.detect_kind("log",
+					"船長「今、港へ移動中だ。少し待っていてくれ」",
+					"", "Test", gate_opts) == "dialogue",
+			"move request and NPC dialogue not excluded")
+	# --- ギルド係員 (2027-01-03 実例): 自分の数字回答の直後、
+	# 赤文字が一部ある素の「名前 > 本文」NPC 台詞。既知 NPC
+	# 一覧に無く hi 直後でもないためチャット扱いで落ちていた。
+	# 自分の「3」は本文に入れず、係員の台詞を候補にする。
+	var guild := PhiQuestMemo.new(TEST_DIR)
+	guild.bind("guild_test")
+	guild.set_context("example.jp:20017", "NEO", "guild")
+	var guild_self := guild.ingest_line("log", "Master NEO > 3",
+			"Master NEO > 3", "Master NEO", gate_opts, 17000000)
+	var guild_line := "ギルド係員 > 水の町に戦士が集まっているので、そこでなんとかなるかも・・・"
+	var guild_result := guild.ingest_line("log", guild_line,
+			"ギルド係員 > /*color=red*/水の町/*.*/に戦士が集まっているので、そこでなんとかなるかも・・・",
+			"Master NEO", gate_opts, 17001000)
+	check(String(guild_self["result"]) == "none"
+			and String(guild_result["result"]) == "added"
+			and guild.candidate_count() == 1
+			and String(guild_result["entry"]["body"]) == guild_line
+			and not String(guild_result["entry"]["body"]).contains("Master NEO"),
+			"guild clerk red dialogue after self answer captured, self excluded")
+	# 同じ話者の続き行 (赤文字なし) も候補へ統合する。
+	var guild_follow := guild.ingest_line("log",
+			"ギルド係員 > 戦士たちに声をかけてみるといいよ",
+			"ギルド係員 > 戦士たちに声をかけてみるといいよ",
+			"Master NEO", gate_opts, 17002000)
+	check(String(guild_follow["result"]) == "merged"
+			and guild.candidate_count() == 1
+			and String(guild_follow["entry"]["body"]).contains("声をかけてみる"),
+			"guild clerk follow-up merged into candidate")
+	# 既知プレイヤーの赤文字発言はチャットのまま除外する。
+	var guild_chat := guild.ingest_line("log",
+			"Ringu > 水の町に戦士が集まっているよ",
+			"Ringu > /*color=red*/水の町/*.*/に戦士が集まっているよ",
+			"Master NEO", gate_opts, 17003000)
+	check(String(guild_chat["result"]) == "none"
+			and guild.candidate_count() == 1,
+			"known player red chat still excluded")
+	guild.ingest_line("log", "Master NEO > 3", "Master NEO > 3",
+			"Master NEO", gate_opts, 17004000)
+	var guild_chat2 := guild.ingest_line("log",
+			"Ringu > 薬草を探してほしいんだけど",
+			"Ringu > 薬草を探してほしいんだけど",
+			"Master NEO", gate_opts, 17005000)
+	check(String(guild_chat2["result"]) == "none"
+			and guild.candidate_count() == 1,
+			"known player chat after self answer still excluded")
+	# --- 看板の拾い残し (2027-01-03): 話者名の末尾形・
+	# ヘッダ後の本文行・DM 地の文の看板説明も、赤文字・
+	# 依頼・案内表現があっても候補・続き行統合に入れない。
+	# 「DM > 張り紙を読んだ。『…募集…』」だけ従来どおり拾う。
+	var sign2 := PhiQuestMemo.new(TEST_DIR)
+	sign2.bind("signboard2_test")
+	sign2.set_context("example.jp:20017", "NEO", "town")
+	for sign2_line in [
+			"大きな看板 > 次期国王を募集しています。詳しくはNEO城まで。",
+			"冒険者ギルドの掲示板「手紙を渡してほしい」",
+			"DM > 大きな看板 > 募集しています",
+			"GuildBoard > Adventurers wanted. Please help us.",
+			"立て札 > この先、薬草を探してほしい",
+			"伝言板：合言葉は月明かり",
+			"【大きな看板】募集しています。詳しくはNEO城まで。",
+			"DM > 看板には『次期国王を募集しています。詳しくはNEO城まで』と書いてある。",
+			"DM > 掲示板に張り紙が貼ってある。『手紙を渡してほしい』",
+			"DM > 石碑に『ひらけ』と刻まれている。合言葉だ。"]:
+		var sign2_result := sign2.ingest_line("log", sign2_line,
+				sign2_line + " /*color=red*/x", "Test", gate_opts,
+				18000000)
+		check(String(sign2_result["result"]) == "none"
+				and sign2.detect_kind("log", sign2_line,
+						sign2_line, "Test", gate_opts) == "",
+				"signboard form excluded: " + sign2_line.left(20))
+	check(sign2.candidate_count() == 0,
+			"signboard forms add no candidate")
+	# ヘッダ行の後の本文行 (引用・案内続き) も看板本文。
+	var sign3 := PhiQuestMemo.new(TEST_DIR)
+	sign3.bind("signboard3_test")
+	sign3.set_context("example.jp:20017", "NEO", "town")
+	sign3.ingest_line("log", "【掲示板】", "", "Test", gate_opts,
+			19000000)
+	var sign3_body := sign3.ingest_line("log",
+			"DM > 『ただいま、王宮では次期国王を募集しています。",
+			"DM > 『ただいま、王宮では/*color=red*/次期国王を募集しています。",
+			"Test", gate_opts, 19001000)
+	var sign3_body2 := sign3.ingest_line("log",
+			"詳しくは冒険者ギルドもしくはNEO城まで。』",
+			"", "Test", gate_opts, 19002000)
+	check(String(sign3_body["result"]) == "none"
+			and String(sign3_body2["result"]) == "none"
+			and sign3.candidate_count() == 0,
+			"signboard header body lines excluded")
+	# 候補直後の看板とその本文は候補へ統合されず、統合窓も切れる。
+	var sign4 := PhiQuestMemo.new(TEST_DIR)
+	sign4.bind("signboard4_test")
+	sign4.set_context("example.jp:20017", "NEO", "town")
+	var sign4_cand := sign4.ingest_line("log",
+			"DM > 王宮では次期国王を募集しています。",
+			"", "Test", gate_opts, 20000000)
+	sign4.ingest_line("log", "大きな看板 > 詳しくはNEO城まで。",
+			"", "Test", gate_opts, 20001000)
+	var sign4_next := sign4.ingest_line("log",
+			"DM > 詳しくは冒険者ギルドもしくはNEO城まで。",
+			"", "Test", gate_opts, 20002000)
+	check(String(sign4_cand["result"]) == "added"
+			and String(sign4_next["result"]) == "none"
+			and sign4.candidate_count() == 1
+			and not String(sign4.find_entry(
+					String(sign4_cand["entry"]["id"]))["body"]).contains("詳しくは"),
+			"signboard after candidate not merged, window cut")
+	# 「---- Board ----」ヘッダ以降の看板本文も拾わない。
+	var board := PhiQuestMemo.new(TEST_DIR)
+	board.bind("board_test")
+	board.set_context("example.jp:20017", "NEO", "town")
+	var board_head := board.ingest_line("log", "---- Board ----",
+			"---- Board ----", "Test", gate_opts, 20500000)
+	var board_body := board.ingest_line("log",
+			"DM > 『次期国王を募集しています。詳しくはNEO城まで。』",
+			"DM > 『/*color=red*/次期国王を募集しています。詳しくはNEO城まで。』",
+			"Test", gate_opts, 20501000)
+	var board_body2 := board.ingest_line("log",
+			"冒険者募集。手紙を渡してほしい人はギルドまで。",
+			"", "Test", gate_opts, 20502000)
+	check(String(board_head["result"]) == "none"
+			and String(board_body["result"]) == "none"
+			and String(board_body2["result"]) == "none"
+			and board.candidate_count() == 0
+			and board.detect_kind("log", "---- Board ----",
+					"---- Board ----", "Test", gate_opts) == "",
+			"Board header and following board body excluded")
+	# DM 張り紙案内は従来どおり拾う (看板本文窓の後でも)。
+	var sign5 := PhiQuestMemo.new(TEST_DIR)
+	sign5.bind("signboard5_test")
+	sign5.set_context("example.jp:20017", "NEO", "town")
+	var sign5_result := sign5.ingest_line("log",
+			"DM > 張り紙を読んだ。『ただいま、王宮では次期国王を募集しています。詳しくは冒険者ギルドもしくはNEO城まで。』",
+			"", "Test", gate_opts, 21000000)
+	check(String(sign5_result["result"]) == "added"
+			and sign5.candidate_count() == 1,
+			"DM poster notice still captured")
+	# --- Board 全行除外 (2027-01-03 ユーザー報告): Board の
+	# 全行を1行ずつ候補に拾っていた。開始から終わりまで
+	# 一括除外し、クエスト・ボス・ください等の語、赤文字、
+	# ユーザー辞書・カスタム正規表現、アイテム出現・張り紙
+	# 例外があっても Board 内では除外が優先する。看板は
+	# 全部入れない (DM > 張り紙を読んだ 単独は従来どおり
+	# 拾う上の sign5 が区別)。
+	var board_full := PhiQuestMemo.new(TEST_DIR)
+	board_full.bind("board_full_test")
+	board_full.set_context("example.jp:20017", "NEO", "town")
+	board_full.add_dictionary_phrase("ボス")
+	board_full.load_custom_patterns("説明\n/クエスト/\n")
+	var board_lines: Array[String] = [
+			"---- Board ----",
+			"Master NEO (NEO暦1004/09/22 21:58:13)",
+			"----------------------------------------------",
+			"●裏クエスト「ボスアタックルーム」",
+			"メインクエストのクリアアイテムを持っていれば入場できます。",
+			"メインクエストをクリアしてない方で挑戦したい方は、Master NEOか、MOGURA-NYAまで言ってください。",
+			"と書き込んでください。",
+			"順次対処します。",
+			"対処終了まではそのサークルは使用しないでください。",
+			"[ 1] Master NEO (NEO暦1013/03/09 00:44:28) 注意",
+			"[ 2] Master NEO (NEO暦1007/12/25 22:08:55) 「家」を希望するか「アイテム」を希望するか選択してください。",
+			"この世界の感想やマスターへの要望をお書きください",
+			"[ 4] ALBA ROSE (NEO暦1025/07/06 20:13:28) DM > ALBA ROSE は Elisa の力を見定めた.",
+			"1) [ 2] Master NEO (NEO暦1004/09/22 21:58:13) ●裏クエスト「ボスアタックルーム」",
+			"DM > 銀の鍵 が現れました",
+			"DM > 張り紙を読んだ。『募集しています。詳しくはNEO城まで。』",
+			"看板 > 募集しています。詳しくはNEO城まで。",
+			"---- Items ----",
+			"[ 1] 銀の鍵"]
+	var board_t := 22000000
+	for board_line in board_lines:
+		var board_result := board_full.ingest_line("log", board_line,
+				board_line + " /*color=red*/クエスト/*.*/",
+				"Test", gate_opts, board_t)
+		check(String(board_result["result"]) == "none",
+				"board line excluded: " + board_line.left(24))
+		board_t += 1000
+	check(board_full.candidate_count() == 0,
+			"board full sequence adds no candidate")
+	for structural in ["---- Board ----",
+			"Master NEO (NEO暦1004/09/22 21:58:13)",
+			"----------------------------------------------",
+			"[ 1] Master NEO (NEO暦1013/03/09 00:44:28) 注意",
+			"[ 2] Master NEO (NEO暦1007/12/25 22:08:55) 「家」を希望するか「アイテム」を希望するか選択してください。",
+			"[ 4] ALBA ROSE (NEO暦1025/07/06 20:13:28) DM > ALBA ROSE は Elisa の力を見定めた.",
+			"1) [ 2] ALBA ROSE (Sun Jul  6 20:13) クエスト"]:
+		check(board_full.detect_kind("log", structural,
+				structural + " /*color=red*/x", "Test",
+				gate_opts) == "",
+				"board structural detect none: " + structural.left(24))
+	# Board 終了後 (窓切れ) の NPC 会話は赤文字一部ありでも
+	# 従来どおり拾う (ギルド係員の区別を維持)。
+	var after_board := board_full.ingest_line("log",
+			"ギルド係員 > 水の町に戦士が集まっているので、そこでなんとかなるかも・・・",
+			"ギルド係員 > /*color=red*/水の町/*.*/に戦士が集まっているので、そこでなんとかなるかも・・・",
+			"Test", gate_opts, board_t + 30000)
+	check(String(after_board["result"]) == "added"
+			and board_full.candidate_count() == 1,
+			"NPC red dialogue after board still captured")
+	# 開始行がバースト抑制中に届いてもブロックを開き、
+	# 抑制明けの本文を拾わない。
+	var board_burst := PhiQuestMemo.new(TEST_DIR)
+	board_burst.bind("board_burst_test")
+	board_burst.set_context("example.jp:20017", "NEO", "town")
+	board_burst.begin_burst(23000000)
+	var burst_head := board_burst.ingest_line("log",
+			"---- Board ----", "", "Test", gate_opts, 23000100)
+	var burst_body := board_burst.ingest_line("log",
+			"●裏クエスト「ボスアタックルーム」",
+			"●裏クエスト「/*color=red*/ボスアタックルーム」",
+			"Test", gate_opts, 23004000)
+	var burst_body2 := board_burst.ingest_line("log",
+			"メインクエストをクリアしてない方で挑戦したい方は、Master NEOか、MOGURA-NYAまで言ってください。",
+			"", "Test", gate_opts, 23005000)
+	check(String(burst_head["result"]) == "none"
+			and String(burst_body["result"]) == "none"
+			and String(burst_body2["result"]) == "none"
+			and board_burst.candidate_count() == 0,
+			"board header during burst still excludes body")
+	# 開始行を取りこぼしても、書き手日時行・区切り線・
+	# 一覧行のどれかでブロックを開き直す。
+	for start_line in [
+			"Master NEO (NEO暦1004/09/22 21:58:13)",
+			"----------------------------------------------",
+			"[ 1] Master NEO (NEO暦1013/03/09 00:44:28) 注意"]:
+		var board_mid := PhiQuestMemo.new(TEST_DIR)
+		board_mid.bind("board_mid_test")
+		board_mid.set_context("example.jp:20017", "NEO", "town")
+		board_mid.ingest_line("log", start_line, "", "Test",
+				gate_opts, 24000000)
+		var mid_body := board_mid.ingest_line("log",
+				"対処終了まではそのサークルは使用しないでください。",
+				"対処終了まではそのサークルは/*color=red*/使用しないでください。",
+				"Test", gate_opts, 24001000)
+		var mid_body2 := board_mid.ingest_line("log",
+				"と書き込んでください。", "", "Test", gate_opts,
+				24002000)
+		check(String(mid_body["result"]) == "none"
+				and String(mid_body2["result"]) == "none"
+				and board_mid.candidate_count() == 0,
+				"board reopened by structural line: "
+						+ start_line.left(24))
+	# Board 送信の途中でエリア通知 (文脈クリア) が挟まっても
+	# 本文・一覧行が漏れない。
+	var board_area := PhiQuestMemo.new(TEST_DIR)
+	board_area.bind("board_area_test")
+	board_area.set_context("example.jp:20017", "NEO", "town")
+	board_area.ingest_line("log", "---- Board ----", "", "Test",
+			gate_opts, 25000000)
+	board_area.set_context("example.jp:20017", "NEO", "guild")
+	var area_body := board_area.ingest_line("log",
+			"●裏クエスト「ボスアタックルーム」", "", "Test",
+			gate_opts, 25001000)
+	var area_list := board_area.ingest_line("log",
+			"[ 1] Master NEO (NEO暦1013/03/09 00:44:28) 注意",
+			"", "Test", gate_opts, 25002000)
+	check(String(area_body["result"]) == "none"
+			and String(area_list["result"]) == "none"
+			and board_area.candidate_count() == 0,
+			"board body survives area context clear")
+	# 候補直後の Board は候補へ統合されず、統合窓も切れる。
+	var board_merge := PhiQuestMemo.new(TEST_DIR)
+	board_merge.bind("board_merge_test")
+	board_merge.set_context("example.jp:20017", "NEO", "town")
+	var merge_cand := board_merge.ingest_line("log",
+			"DM > 王宮では次期国王を募集しています。", "", "Test",
+			gate_opts, 26000000)
+	for merge_line in board_lines:
+		board_merge.ingest_line("log", merge_line, "", "Test",
+				gate_opts, 26001000)
+	check(String(merge_cand["result"]) == "added"
+			and board_merge.candidate_count() == 1
+			and not String(board_merge.find_entry(
+					String(merge_cand["entry"]["id"]))["body"]).contains("ボス"),
+			"board after candidate not merged")
+	# Board 操作の DM 定型も看板由来として拾わない。
+	var board_ops := PhiQuestMemo.new(TEST_DIR)
+	board_ops.bind("board_ops_test")
+	board_ops.set_context("example.jp:20017", "NEO", "town")
+	for op_line in ["DM > 読む記事を選択して下さい.",
+			"DM > 読み終わりました.",
+			"DM > 次の記事を読みます. '.' で中止できます.",
+			"DM > 看板がありません.",
+			"DM > Master NEO は記事を読んでいる.",
+			"DM > 記事を書きます. '.' だけで終了, '.!' で中止します."]:
+		var op_result := board_ops.ingest_line("log", op_line,
+				op_line + " /*color=red*/x", "Test", gate_opts,
+				27000000)
+		check(String(op_result["result"]) == "none"
+				and board_ops.detect_kind("log", op_line, op_line,
+						"Test", gate_opts) == "",
+				"board operation DM excluded: " + op_line.left(24))
+	check(board_ops.candidate_count() == 0,
+			"board operation lines add no candidate")
+	# 看板オブジェ名 (地名・店名) の発言は、main が渡す
+	# signboard_speakers で全部除外し、続き行も窓で落とす。
+	var sign_obj := PhiQuestMemo.new(TEST_DIR)
+	sign_obj.bind("sign_obj_test")
+	sign_obj.set_context("example.jp:20017", "NEO", "town")
+	var sign_obj_opts := gate_opts.duplicate()
+	sign_obj_opts["signboard_speakers"] = ["緑川"]
+	sign_obj_opts["hi_recent"] = true
+	var sign_obj_result := sign_obj.ingest_line("log",
+			"緑川 > 次期国王を募集しています。詳しくはNEO城まで。",
+			"緑川 > /*color=red*/次期国王を募集しています。詳しくはNEO城まで。",
+			"Test", sign_obj_opts, 28000000)
+	var sign_obj_body := sign_obj.ingest_line("log",
+			"詳しくは冒険者ギルドもしくはNEO城まで。", "", "Test",
+			sign_obj_opts, 28001000)
+	check(String(sign_obj_result["result"]) == "none"
+			and String(sign_obj_body["result"]) == "none"
+			and sign_obj.candidate_count() == 0
+			and sign_obj.detect_kind("log",
+					"緑川「手紙を渡してほしい」", "", "Test",
+					sign_obj_opts) == "",
+			"signboard object speaker excluded with body")
+	# hi 直後に看板セルを向いている文脈では話者付き行を
+	# 看板発言として落とし、文脈が無ければ NPC として拾う。
+	var sign_ctx := PhiQuestMemo.new(TEST_DIR)
+	sign_ctx.bind("sign_ctx_test")
+	sign_ctx.set_context("example.jp:20017", "NEO", "town")
+	var sign_ctx_opts := gate_opts.duplicate()
+	sign_ctx_opts["signboard_context"] = true
+	sign_ctx_opts["hi_recent"] = true
+	var sign_ctx_result := sign_ctx.ingest_line("log",
+			"DM > 緑川 > 次期国王を募集しています。", "", "Test",
+			sign_ctx_opts, 29000000)
+	check(String(sign_ctx_result["result"]) == "none"
+			and sign_ctx.candidate_count() == 0,
+			"signboard context dialogue excluded")
+	var sign_ctx_off := sign_ctx.ingest_line("log",
+			"村長「薬草を探してほしい」", "", "Test", gate_opts,
+			29030000)
+	check(String(sign_ctx_off["result"]) == "added"
+			and sign_ctx.candidate_count() == 1,
+			"NPC dialogue without signboard context captured")
 	# 窓の発言登録・辞書追加 UI
 	var window := PhiQuestMemoWindow.new()
 	root.add_child(window)

@@ -115,6 +115,15 @@ const NOISE_PHRASES: Array[String] = [
 	"持ち込めません", "牢獄へ送致", "処分を行う",
 	"持ち出し願います", "damage",
 ]
+## 転送 DM の定型 (dm_msg_jp.h / dm_msg_en.h の DMM_TRANS
+## 系)。「DM > ネオ港　憩いの泉 へ移動中 ...」は地名の
+## 手がかり (港) を含むため、辞書・正規表現・学習や直近
+## 候補への続き行統合で取り込まれ得る。硬い除外として
+## 扱い、文脈と統合窓もここで切る。行末の定型形に絞る
+## ので「ネオ港へ移動してください」「移動中の間に薬草を
+## 探してほしい」のような依頼文には当たらない。話者の
+## いる NPC 台詞には適用しない (is_transfer_line)。
+const TRANSFER_PATTERN := "(へ移動中|へ転送中|転送中)(です)?\\s*(\\.\\.\\.|…)?\\s*$|^(DM\\s*>\\s*)?(移動しました|転送しました|移動に失敗しました|転送に失敗しました|移動先が見つかりません)[。．.]?\\s*$|は\\s*移動された[。．.]?\\s*$|転送を禁止されています[。．.]?\\s*$|(?i)^DM\\s*>\\s*Transfer to\\s+\\.\\.\\.|(?i)^DM\\s*>\\s*Transfer (completed|failed)[.。]?\\s*$|(?i)is transed\\.?\\s*$|(?i)is refused to trans\\.?\\s*$"
 ## 操作説明 (チュートリアルのキー操作等)。DM の指示文でも
 ## クエスト候補にしない。目的提示の行は別行で拾う。
 const OPERATION_PHRASES: Array[String] = [
@@ -126,11 +135,30 @@ const OPERATION_PHRASES: Array[String] = [
 ## とキャラ (NPC) の会話だけで、看板は対象外 (2027-01-02
 ## ユーザー指示)。ただし「DM > 張り紙を読んだ。『...』」は
 ## 看板オブジェクトの発言ではなく DM メッセージなので対象。
-const SIGNBOARD_SPEAKERS: Array[String] = [
-	"看板", "掲示板", "案内板", "掲示", "石碑", "道標",
-	"張り紙", "貼り紙", "signboard", "notice board",
-	"noticeboard", "board",
+## 話者名は完全一致か末尾一致で見る (「大きな看板」
+## 「冒険者ギルドの掲示板」は看板、「看板屋」は人)。
+const SIGNBOARD_SPEAKER_SUFFIXES: Array[String] = [
+	"看板", "掲示板", "掲示", "張り紙", "貼り紙", "張紙",
+	"立て札", "立札", "伝言板", "案内板", "石板", "石碑",
+	"標識", "道標", "名札",
 ]
+const SIGNBOARD_SPEAKER_SUFFIXES_EN: Array[String] = [
+	"board", "signboard", "notice board", "noticeboard",
+	"signpost", "sign",
+]
+## 看板ヘッダ (【掲示板】---- Board ---- 等) の後に続く
+## 本文行を看板本文とみなす窓。看板読みは一括で届く前提。
+const SIGNBOARD_BODY_WINDOW_MSEC := 15000
+## Board (掲示板の書き込み一覧・本文) ブロックの窓。
+## 「---- Board ----」→ 書き手と日時 → 区切り線 → 本文
+## (#more 内) → 一覧行 ([ 1] 名前 (日時) 題) の一括送信を
+## 開始から終わりまで丸ごと除外する (2027-01-03 ユーザー
+## 報告: Board の全行を1行ずつ候補に拾っていた)。本文に
+## クエスト・ボス・ください等の語や赤文字・辞書・正規表現・
+## 学習の一致があっても除外が優先する。開始行がバースト・
+## 洪水抑制や裏タブの抑制で取りこぼされても、書き手日時行・
+## 区切り線・一覧行のどれかでブロックを開き直す。
+const BOARD_BLOCK_WINDOW_MSEC := 15000
 ## 直近ログ文脈: トリガー前の同話者行を候補本文へ含め、
 ## トリガー後の同話者行・アイテム出現行・続き行はこの時間内
 ## なら既存候補 (採用済み active 含む、却下 / done 除く) へ
@@ -274,6 +302,15 @@ var _last_entry_id := ""
 var _last_entry_msec := -1
 var _last_entry_speaker := ""
 var _last_awaiting_confirm := false
+## 看板ヘッダ直後の本文窓の期限 (msec)。窓内の DM / 地の文
+## ・素の名前 > 行は看板本文として候補・統合に入れない。
+var _signboard_body_until_msec := -1
+## Board ブロックの期限 (msec)。期限内の行は形式 (素の文・
+## 名前 > ・DM > ・引用・アイテム出現・張り紙案内) を問わず
+## 全て Board 続き行として候補・統合・文脈に入れない。
+## エリア／世界通知の文脈クリアでは切らない (Board 送信の
+## 途中で land/area 通知が挟まると本文が漏れるため)。
+var _board_block_until_msec := -1
 
 
 func _init(base_dir: String = "") -> void:
@@ -370,6 +407,7 @@ func bind(char_key: String) -> void:
 		return
 	_char_key = key
 	_clear_context()
+	_board_block_until_msec = -1
 	_load()
 
 
@@ -406,15 +444,21 @@ func set_context(hostport: String, world: String, area: String) -> void:
 	if world_key() != before or (not before_area.is_empty()
 			and not _area.is_empty() and _area != before_area):
 		# 世界・エリアが変わったら文脈・統合窓は切る。
-		_clear_context()
+		# ただし看板／Board 本文窓は切らない: Board 送信の
+		# 途中に land/area 通知が挟まると、ヘッダだけ消えて
+		# 本文・一覧行が1行ずつ候補に漏れる。
+		_clear_context(true)
 
 
-func _clear_context() -> void:
+func _clear_context(keep_board_windows: bool = false) -> void:
 	_context.clear()
 	_last_entry_id = ""
 	_last_entry_msec = -1
 	_last_entry_speaker = ""
 	_last_awaiting_confirm = false
+	if not keep_board_windows:
+		_signboard_body_until_msec = -1
+		_board_block_until_msec = -1
 
 
 func world_key() -> String:
@@ -873,11 +917,98 @@ static func is_dm_line(text: String) -> bool:
 	return t.begins_with("DM > ") or t.begins_with("DM>")
 
 
+static func is_signboard_speaker(name: String) -> bool:
+	## 話し手名が看板オブジェクトらしいか。完全一致か末尾
+	## 一致で見るので「看板屋」(人) は看板にしない。
+	var clean := name.strip_edges().trim_prefix("【") \
+			.trim_suffix("】").trim_prefix("[") \
+			.trim_suffix("]").strip_edges()
+	if clean.is_empty():
+		return false
+	for suffix in SIGNBOARD_SPEAKER_SUFFIXES:
+		if clean == suffix or clean.ends_with(suffix):
+			return true
+	var lower := clean.to_lower()
+	for suffix_en in SIGNBOARD_SPEAKER_SUFFIXES_EN:
+		if lower == suffix_en or lower.ends_with(" " + suffix_en):
+			return true
+		# GuildBoard のような連結形も看板とみなす ("sign" は
+		# Design 等の人名に当たるので連結形では見ない)。
+		if suffix_en in ["board", "signboard", "noticeboard"] \
+				and lower.ends_with(suffix_en):
+			return true
+	return false
+
+
+static func _board_content(text: String) -> String:
+	## Board 構造行判定用に前置き (/**/・DM > ・看板話者 >) と
+	## 色タグ残りを取り除く。赤文字タグが一部入っていても
+	## 構造行として判定できるようにする。
+	var t := text.strip_edges()
+	if t.begins_with("/**/"):
+		t = t.substr(4).strip_edges()
+	var tag_re := RegEx.new()
+	if tag_re.compile("/\\*[^*]*\\*/") == OK:
+		t = tag_re.sub(t, "", true).strip_edges()
+	if is_dm_line(t):
+		t = t.substr(t.find(">") + 1).strip_edges()
+	if is_signboard_speaker(speaker_of(t)) and t.contains(" > "):
+		t = t.substr(t.find(" > ") + 3).strip_edges()
+	return t
+
+
+static func is_board_end_line(text: String) -> bool:
+	## Board ブロックの終わり (---- Items ----)。直後の
+	## アイテム一覧は通常の看板窓で落とす。
+	var body := _board_content(text)
+	var re := RegEx.new()
+	return re.compile(
+			"(?i)^[-=*_~・\\s]*items?[-=*_~・\\s]*$") == OK \
+			and re.search(body) != null
+
+
+static func is_board_structural_line(text: String) -> bool:
+	## Board の構造行 (開始・書き手日時・区切り線・一覧行)。
+	## サーバの送信形 (phi_data.cpp list_board / load_sd):
+	##   ---- Board ----
+	##   Master NEO (NEO暦1004/09/22 21:58:13)
+	##   ----------------------------------------------
+	##   (本文は #more 内)
+	##   [ 1] Master NEO (NEO暦1013/03/09 00:44:28) 注意
+	##   1) [ 1] ALBA ROSE (Sun Jul  6 20:13) 題名
+	##   9) [10] ... and more.
+	## 開始行を取りこぼしても、どの構造行からでも Board
+	## ブロックを開き直せるよう全て開始扱いにする。赤文字・
+	## クエスト等の語が題名に入っていても構造行が優先する。
+	var body := _board_content(text)
+	if body.is_empty():
+		return false
+	var patterns: Array[String] = [
+		"(?i)^[-=*_~・\\s]*board[-=*_~・\\s]*$",
+		"(?i)^[【\\[]\\s*board\\s*[】\\]]",
+		"^-{30,}$",
+		"^.{1,48}\\((?:[^()]*暦)?\\d{3,4}/\\d{1,2}/\\d{1,2} \\d{1,2}:\\d{2}(?::\\d{2})?\\)(?:\\s.*)?$",
+		"^.{1,48}\\((?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) [A-Z][a-z]{2} +\\d{1,2} \\d{1,2}:\\d{2}\\)(?:\\s.*)?$",
+		"^(?:\\d+\\) )?\\[\\s*\\d+\\] \\S+ \\(.+\\)",
+		"^(?:\\d+\\) )?\\[\\s*\\d+\\] \\.\\.\\. (?:and more|previous)\\.?$",
+		"^\\[ [+-]?\\d+W,[+-]?\\d+N\\] ",
+	]
+	for pattern in patterns:
+		var re := RegEx.new()
+		if re.compile(pattern) == OK and re.search(body) != null:
+			return true
+	return false
+
+
 static func is_signboard_line(text: String) -> bool:
 	## 看板由来行か。区別は発言形式で行う:
-	## - 話者が看板系 (「看板 > ...」「掲示板「...」」
-	##   「DM > 看板 > ...」等) は看板オブジェクトの発言。
-	## - 【看板】[Board] 看板： 等のヘッダ行も看板由来。
+	## - 話者が看板系 (「大きな看板 > ...」「掲示板「...」」
+	##   「DM > 看板 > ...」等、末尾一致) は看板の発言。
+	## - 【看板】[Board] 伝言板： ---- Board ---- 等の
+	##   ヘッダ行も看板由来 (本文は ingest の本文窓で落とす)。
+	## - DM 地の文で看板・掲示板・石碑等の内容を写した行
+	##   (「看板には『…』と書いてある」「掲示板に張り紙が
+	##   貼ってある。『…』」等) も看板由来。
 	## - 「DM > 張り紙を読んだ。『...』」は話者がおらず
 	##   DM メッセージの地の文なので看板扱いしない。
 	## - 「看板を読んだ / 掲示板を読んだ」は看板の内容その
@@ -885,38 +1016,91 @@ static func is_signboard_line(text: String) -> bool:
 	var t := text.strip_edges()
 	if t.begins_with("/**/"):
 		t = t.substr(4).strip_edges()
-	var speaker := speaker_of(t).to_lower()
-	if speaker in SIGNBOARD_SPEAKERS:
+	# Board 構造行 (ヘッダ・書き手日時・区切り線・一覧行) は
+	# 赤文字やクエスト等の語が入っていても看板由来。
+	if is_board_structural_line(t) or is_board_end_line(t):
+		return true
+	var speaker := speaker_of(t)
+	if is_signboard_speaker(speaker):
 		return true
 	var body := t
 	if is_dm_line(body):
 		body = body.substr(body.find(">") + 1).strip_edges()
-	var lower := body.to_lower()
-	for head in ["【看板】", "[看板]", "看板：", "看板:", "看板。",
-			"【掲示板】", "[掲示板]", "掲示板：", "掲示板:", "掲示板。",
-			"【掲示】", "[掲示]", "掲示：", "掲示:",
-			"【案内板】", "[案内板]", "案内板：", "案内板:", "案内板。",
-			"石碑：", "石碑:", "石碑。", "標識：", "標識:", "標識。",
-			"立て札：", "立て札:", "立て札。",
-			"【board】", "[board]", "board：", "board:",
-			"看板を読んだ", "掲示板を読んだ", "案内板を読んだ"]:
-		if lower.begins_with(head):
+		# DM > 大きな看板 > ... の内側の話者も見る。
+		if is_signboard_speaker(speaker_of(body)):
 			return true
-	# 看板・石碑等の刻文を地の文で写した行も看板系として
-	# 除外する (石碑刻文内の赤文字含む)。話者がいる会話で
-	# 看板に言及する台詞 (村長「この看板を渡してほしい」)
-	# は対象外にしない。張り紙を読んだ DM は対象のまま。
-	if speaker.is_empty():
-		for source in ["看板", "掲示板", "案内板", "石碑", "標識",
-				"立て札"]:
-			if body.contains(source) and (body.contains("書かれている")
-					or body.contains("刻まれている")
-					or body.contains("刻まれていた")):
+	var lower := body.to_lower()
+	# ---- Board ---- / === 掲示板 === 等の区切りヘッダ。
+	var header_re := RegEx.new()
+	if header_re.compile(
+			"(?i)^[-=*_~・\\s]*(board|signboard|notice ?board|看板|掲示板|案内板|伝言板)[-=*_~・\\s]*$") == OK \
+			and header_re.search(body) != null:
+		return true
+	# 【大きな看板】[GuildBoard] 等の括弧ヘッダ。
+	for pair in [["【", "】"], ["[", "]"]]:
+		if body.begins_with(pair[0]):
+			var close := body.find(pair[1])
+			if close > 1 and close <= 24 and is_signboard_speaker(
+					body.substr(1, close - 1)):
 				return true
+			break
+	# 伝言板：... / 看板: ... 等のコロンヘッダと、看板。で
+	# 始まる地の文。
+	for sep in ["：", ":"]:
+		var at := body.find(sep)
+		if at > 0 and at <= 24 \
+				and is_signboard_speaker(body.left(at)):
+			return true
+	# Board 操作の DM 定型 (読む記事を選択して下さい・
+	# 読み終わりました・看板がありません等) も看板由来。
+	# 話者のいる会話で同じ語を使う台詞は対象外にしない。
+	if speaker.is_empty() and _contains_any(body, [
+			"読む記事を選択", "見出しにする記事を選択",
+			"消す記事を選択", "読み終わりました",
+			"次の記事を読みます", "読むのを止めました",
+			"看板がありません", "記事を書きます",
+			"書き終わりました", "書込みを止めました",
+			"は記事を読んでいる", "は記事を書いています",
+			"は記事を消した", "は看板を抜きました",
+			"見出しを張り替えた"]):
+		return true
+	for head in ["看板。", "掲示板。", "案内板。", "石碑。",
+			"標識。", "立て札。", "伝言板。",
+			"看板を読んだ", "掲示板を読んだ", "案内板を読んだ",
+			"伝言板を読んだ"]:
+		if body.begins_with(head):
+			return true
+	# 看板・石碑等の内容を地の文で写した行も看板系として
+	# 除外する (刻文内の赤文字含む)。話者がいる会話で
+	# 看板に言及する台詞 (村長「この看板を渡してほしい」)
+	# は対象外にしない。張り紙を読んだ DM は対象のまま
+	# (張り紙は出典語に入れない)。
+	if speaker.is_empty():
+		var source_re := RegEx.new()
+		if source_re.compile(
+				"(看板|掲示板|案内板|伝言板|石碑|石板|標識|立て札|立札|道標)(には|に|を|は|が|の[^。]{0,12})?.{0,80}(書いてある|書かれている|書かれていた|刻まれている|刻まれていた|記されている|貼ってある|貼られている|掲示されている|読んだ)") == OK \
+				and source_re.search(body) != null:
+			return true
 	return false
 
 
+static func is_transfer_line(body: String) -> bool:
+	## 移動中・転送中等の転送 DM 定型か。話者のいる NPC
+	## 台詞は対象外 (移動を語る会話や「へ移動してください」
+	## の依頼まで落とさない)。
+	if not speaker_of(body).is_empty():
+		return false
+	var re := RegEx.new()
+	if re.compile(TRANSFER_PATTERN) != OK:
+		return false
+	return re.search(body.strip_edges()) != null
+
+
 static func _is_noise_line(body: String) -> bool:
+	## 転送 DM 定型も硬い除外に含める (候補化・続き行統合・
+	## 文脈prefix・遡及統合のどれにも入れない)。
+	if is_transfer_line(body):
+		return true
 	var lower := body.to_lower()
 	for phrase_v in NOISE_PHRASES:
 		if lower.contains(String(phrase_v).to_lower()):
@@ -1071,7 +1255,9 @@ func begin_burst(now_msec: int = -1) -> void:
 	var now := now_msec if now_msec >= 0 else Time.get_ticks_msec()
 	_burst_until_msec = now + BURST_SUPPRESS_MSEC
 	_recent_line_msecs.clear()
-	_clear_context()
+	# 看板／Board 窓は残す (ログイン直後に届く Board の
+	# ヘッダをここで消すと、抑制明けの本文が漏れる)。
+	_clear_context(true)
 
 
 static func _is_self_line(body: String, self_name: String) -> bool:
@@ -1099,7 +1285,8 @@ static func _is_bare_speaker_gt(body: String) -> bool:
 
 
 static func _is_player_chat(body: String, speaker: String,
-		self_name: String, opts: Dictionary) -> bool:
+		self_name: String, opts: Dictionary,
+		raw: String = "") -> bool:
 	## プレイヤーチャット判定。区別の根拠:
 	## - priv 形式 [名前] > ... は常にチャット。
 	## - 話者が既知プレイヤー (opts.players) / 自分ならチャット。
@@ -1108,6 +1295,10 @@ static func _is_player_chat(body: String, speaker: String,
 	##   会話とみなし、それ以外はチャットとして除外する
 	##   (opts.chat_guard 有効時。未知プレイヤーの発言が
 	##   log チャンネルに混ざる経路への対策)。
+	## - ただし赤文字タグが一部でもある素の名前 > 行は、
+	##   スイッチ台詞のキーワード赤文字とみなして NPC 会話
+	##   にする (ギルド係員「水の町に戦士が…」実例。既知
+	##   プレイヤー・自分の赤文字発言は上で除外済み)。
 	var t := body.strip_edges()
 	if t.begins_with("/**/"):
 		t = t.substr(4).strip_edges()
@@ -1126,6 +1317,8 @@ static func _is_player_chat(body: String, speaker: String,
 		var npcs: Array = opts.get("npcs", []) \
 				if opts.get("npcs") is Array else []
 		if speaker in npcs or bool(opts.get("hi_recent", false)):
+			return false
+		if has_red_tag(raw):
 			return false
 		return true
 	return false
@@ -1295,7 +1488,7 @@ static func _is_dm_context_line(body: String) -> bool:
 	## DM 文脈prefix・続き行として残してよい行か。DM 通常行・
 	## 風景説明は直近候補へ混ぜない。
 	if _is_noise_line(body) or _is_operation_line(body) \
-			or _is_scenery_dm(body):
+			or _is_scenery_dm(body) or is_signboard_line(body):
 		return false
 	return _contains_any(body, ["張り紙を読んだ", "手紙を読んだ",
 			"お知らせ", "告知", "案内", "『", "合言葉", "目的",
@@ -1303,6 +1496,28 @@ static func _is_dm_context_line(body: String) -> bool:
 			or _has_guide(body) or _has_purpose(body) \
 			or _request_gate(body) or has_confirm_prompt(body) \
 			or _contains_any(body, ITEM_PATTERNS)
+
+
+static func _is_signboard_context_speaker(body: String,
+		opts: Dictionary, self_name: String) -> bool:
+	## 呼び出し側が知っている看板オブジェ名の発言か。
+	## 看板オブジェの名前は地名・店名等で話者名だけでは
+	## 看板と分からないため、main が part (sign_* 等) /
+	## default 0x81 のオブジェ名を opts で渡す。hi 直後に
+	## 看板セルを向いている等の文脈 (signboard_context) では
+	## 話者付き行を看板の発言として扱う。
+	var speaker := speaker_of(body)
+	if speaker.is_empty() or speaker == self_name:
+		return false
+	var speakers: Array = opts.get("signboard_speakers", []) \
+			if opts.get("signboard_speakers") is Array else []
+	if speaker in speakers:
+		return true
+	if bool(opts.get("signboard_context", false)):
+		var players: Array = opts.get("players", []) \
+				if opts.get("players") is Array else []
+		return speaker not in players
+	return false
 
 
 func detect_score(channel: String, plain: String, raw: String,
@@ -1315,7 +1530,7 @@ func detect_score(channel: String, plain: String, raw: String,
 	var body := plain.strip_edges()
 	if channel != "log" or body.is_empty() \
 			or _is_self_line(body, self_name) \
-			or _is_player_chat(body, speaker_of(body), self_name, opts) \
+			or _is_player_chat(body, speaker_of(body), self_name, opts, raw) \
 			or is_signboard_line(body) or _is_noise_line(body):
 		return 0
 	var score := 0
@@ -1346,8 +1561,9 @@ func detect_kind(channel: String, plain: String, raw: String,
 	##   カスタム正規表現、十分強い学習。弱い依頼語単独・
 	##   汎用てほしい単独・赤文字単独・action_recent だけの
 	##   通常 DM 地の文は候補にしない。
-	## - ダメージ・戦闘・システム定型・看板・プレイヤー発言は
-	##   硬く除外する。「DM > 張り紙を読んだ。『...』」は
+	## - ダメージ・戦闘・システム定型・移動中／転送中の転送
+	##   DM・看板・プレイヤー発言は硬く除外する (辞書・
+	##   正規表現・学習より先)。「DM > 張り紙を読んだ。『...』」は
 	##   DM メッセージなので対象。
 	if not bool(opts.get("detect", true)):
 		return ""
@@ -1359,9 +1575,10 @@ func detect_kind(channel: String, plain: String, raw: String,
 	if _is_self_line(body, self_name):
 		return ""
 	var speaker := speaker_of(body)
-	if _is_player_chat(body, speaker, self_name, opts):
+	if _is_player_chat(body, speaker, self_name, opts, raw):
 		return ""
-	if is_signboard_line(body):
+	if is_signboard_line(body) \
+			or _is_signboard_context_speaker(body, opts, self_name):
 		return ""
 	for prefix in ["DM > 接続", "DM > 切断", "DM > ログイン",
 			"DM > ログアウト"]:
@@ -1508,7 +1725,7 @@ static func _is_dm_continuation(body: String, recent: Dictionary) -> bool:
 	## 張り紙案内の続き (詳しくは〜まで・引用の続き) は統合し、
 	## DM通常行・風景説明は混ぜない。
 	if _is_noise_line(body) or _is_operation_line(body) \
-			or _is_scenery_dm(body):
+			or _is_scenery_dm(body) or is_signboard_line(body):
 		return false
 	var content := _content_of(body)
 	if content.begins_with("『") or content.begins_with("「") \
@@ -1597,6 +1814,25 @@ func _is_rejected_line(body: String) -> bool:
 	return false
 
 
+func _after_self_answer(now: int) -> bool:
+	## 直前が自分の短い回答 (メニュー番号・y/n 等) か。
+	## その直後の素の「名前 > 本文」は NPC の応答とみなす
+	## (「Master NEO > 3」→「ギルド係員 > …」実例)。
+	if _context.is_empty():
+		return false
+	var last: Dictionary = _context[_context.size() - 1]
+	if String(last.get("speaker", "")) != "__self__" \
+			or now - int(last.get("msec", 0)) > CONTEXT_WINDOW_MSEC:
+		return false
+	var answer := _content_of(String(last.get("text", ""))) \
+			.strip_edges().to_lower()
+	if answer in ["y", "n", "yes", "no", "はい", "いいえ"]:
+		return true
+	var re := RegEx.new()
+	return re.compile("^[0-9]+$") == OK \
+			and re.search(answer) != null
+
+
 func ingest_line(channel: String, plain: String, raw: String,
 		self_name: String, opts: Dictionary,
 		now_msec: int = -1) -> Dictionary:
@@ -1606,6 +1842,44 @@ func ingest_line(channel: String, plain: String, raw: String,
 	## が確認ポップアップを出す。merged は既存候補への文脈
 	## 追記 (表示中ポップアップ本文の更新用に entry を返す)。
 	var now := now_msec if now_msec >= 0 else Time.get_ticks_msec()
+	var body := plain.strip_edges()
+	if body.is_empty():
+		return {"result": "none", "kind": "", "entry": {}}
+	# Board ブロックは最優先で一括除外する (バースト・洪水
+	# 抑制、チャット判定、赤文字、辞書・正規表現・学習、
+	# アイテム出現・張り紙案内の例外より先)。開始行が抑制中
+	# に届いてもブロックを開き、本文・一覧行まで全行落とす。
+	# クエスト・ボス・ください等の語があっても拾わない。
+	if is_board_end_line(body):
+		# ---- Items ---- で Board は終わり。アイテム一覧は
+		# 通常の看板窓で落とす。
+		_clear_context()
+		_signboard_body_until_msec = now + SIGNBOARD_BODY_WINDOW_MSEC
+		_push_context(body, "__break__", now)
+		return {"result": "none", "kind": "", "entry": {}}
+	if is_board_structural_line(body) \
+			or now <= _board_block_until_msec:
+		# 構造行と素の本文行は窓を延ばす。話者付き・DM > の
+		# 行 (本文内の引用発言等) も窓内なら落とすが、Board
+		# 終了後の会話を延々と飲み込まないよう窓は延ばさない。
+		if is_board_structural_line(body) \
+				or (speaker_of(body).is_empty()
+						and not is_dm_line(body)):
+			_board_block_until_msec = \
+					now + BOARD_BLOCK_WINDOW_MSEC
+		_clear_context(true)
+		_push_context(body, "__break__", now)
+		return {"result": "none", "kind": "", "entry": {}}
+	# 看板由来行も抑制より先に窓を開く (ヘッダだけ抑制で
+	# 消えると本文が漏れる)。表現があっても候補にも文脈に
+	# もしない。赤文字が一部あっても看板では除外が優先する
+	# (ギルド係員のような NPC 会話の赤文字とは区別する)。
+	if is_signboard_line(body) \
+			or _is_signboard_context_speaker(body, opts, self_name):
+		_clear_context(true)
+		_signboard_body_until_msec = now + SIGNBOARD_BODY_WINDOW_MSEC
+		_push_context(body, "__break__", now)
+		return {"result": "none", "kind": "", "entry": {}}
 	_recent_line_msecs.append(now)
 	while not _recent_line_msecs.is_empty() \
 			and now - int(_recent_line_msecs[0]) > FLOOD_WINDOW_MSEC:
@@ -1614,9 +1888,6 @@ func ingest_line(channel: String, plain: String, raw: String,
 		_flood_until_msec = now + FLOOD_SUPPRESS_MSEC
 	if now < _burst_until_msec or now < _flood_until_msec:
 		return {"result": "suppressed", "kind": "", "entry": {}}
-	var body := plain.strip_edges()
-	if body.is_empty():
-		return {"result": "none", "kind": "", "entry": {}}
 	# 自分の発言 (y 応答など) は本文に入れない。同話者の
 	# 前後関係だけ保つため目印としてバッファに残す。
 	if channel == "talk" or _is_self_line(body, self_name):
@@ -1625,13 +1896,47 @@ func ingest_line(channel: String, plain: String, raw: String,
 		return {"result": "none", "kind": "", "entry": {}}
 	if channel != "log":
 		return {"result": "none", "kind": "", "entry": {}}
-	if _is_player_chat(body, speaker_of(body), self_name, opts):
-		# プレイヤーチャットは候補にも文脈本文にも入れない
-		# (同話者 NPC の前後関係は切らない)。
-		_push_context(body, "__chat__", now)
+	var effective_opts := opts
+	if _is_player_chat(body, speaker_of(body), self_name, opts, raw):
+		# 自分の数字・y/n 回答の直後、または直近候補と同じ
+		# 話者の続き行は NPC 応答とみなして通す (対象は
+		# 未知話者の素の名前 > 行だけ。既知プレイヤー・
+		# 自分・priv 形式は通さない)。
+		var speaker0 := speaker_of(body)
+		var players0: Array = opts.get("players", []) \
+				if opts.get("players") is Array else []
+		var unknown_speaker := not speaker0.is_empty() \
+				and speaker0 != self_name \
+				and speaker0 not in players0 \
+				and _is_bare_speaker_gt(body)
+		if unknown_speaker and (_after_self_answer(now)
+				or (speaker0 == _last_entry_speaker
+						and not _recent_entry(now).is_empty())):
+			effective_opts = opts.duplicate()
+			effective_opts["hi_recent"] = true
+		else:
+			# プレイヤーチャットは候補にも文脈本文にも
+			# 入れない (同話者 NPC の前後関係は切らない)。
+			_push_context(body, "__chat__", now)
+			return {"result": "none", "kind": "", "entry": {}}
+	if now <= _signboard_body_until_msec \
+			and not _contains_any(body, ITEM_PATTERNS) \
+			and not body.contains("張り紙を読んだ") \
+			and not body.contains("貼り紙を読んだ"):
+		# 看板ヘッダ (---- Board ---- 等) 以降の本文行。
+		# DM / 地の文は窓を延ばし、素の名前 > 行 (掲示の
+		# 署名行等) も窓内なら落とすが窓は延ばさない。
+		# アイテム出現と DM 張り紙案内は看板本文にしない。
+		if speaker_of(body).is_empty():
+			_signboard_body_until_msec = \
+					now + SIGNBOARD_BODY_WINDOW_MSEC
+		_push_context(body, "__break__", now)
 		return {"result": "none", "kind": "", "entry": {}}
-	# 看板由来行は表現があっても候補にも文脈にもしない。
-	if is_signboard_line(body):
+	if is_transfer_line(body):
+		# 移動中・転送中の DM は候補にせず、直前候補への
+		# 続き行統合も、移動先の行への文脈prefix・遡及
+		# 統合もしないよう、文脈バッファと統合窓を切る。
+		_clear_context()
 		_push_context(body, "__break__", now)
 		return {"result": "none", "kind": "", "entry": {}}
 	if _is_noise_line(body):
@@ -1641,7 +1946,8 @@ func ingest_line(channel: String, plain: String, raw: String,
 		return {"result": "none", "kind": "", "entry": {}}
 	var speaker := speaker_of(body)
 	var ctx_speaker := _context_tag(body, speaker)
-	var kind := detect_kind(channel, plain, raw, self_name, opts)
+	var kind := detect_kind(channel, plain, raw, self_name,
+			effective_opts)
 	if kind.is_empty() and _is_completion_line(body):
 		# 完了だけの文面は新規候補にせず、同じ話者 (DM なら
 		# 直近 DM 候補) の既存メモへ手がかりとして付ける。

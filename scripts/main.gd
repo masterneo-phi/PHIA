@@ -809,6 +809,7 @@ var _quest_action_until_msec := 0
 var _bubbles: Dictionary = {}
 var _bubble_faced_anchor: Node3D = null
 var _in_more := false  # #more..#end-more (board search / documents): never speech
+var _bubble_board_until_msec := 0  # Board/看板ブロック中は吹き出しにしない期限
 var _name_plates: Array = []
 var _search_hint_name := true  # NeoPHI [Map] SearchHintName
 var _hover_hint: PanelContainer
@@ -3056,7 +3057,11 @@ func _log_server_line(raw: String) -> void:
 	_maybe_log_image(raw)
 	_maybe_snd_url(raw)
 	_feed_register(plain)
-	if String(c["channel"]) in ["talk", "priv"] and String(c["from"]) != "":
+	if String(c["channel"]) in ["talk", "priv"] \
+			and String(c["from"]) != "" and not _in_more \
+			and not _bubble_suppressed_line(plain):
+		# Board 本文 (#more 内) の引用発言や看板ブロック中の
+		# 行は、talk/priv 形式でも吹き出しにしない。
 		_show_bubble(String(c["from"]), String(c["body"]))
 	var is_priv := String(c["channel"]) == "priv" \
 			and String(c["from"]) != _self_name
@@ -20542,7 +20547,7 @@ func _blank_tab(title: String) -> Dictionary:
 	var tab := {"id": _next_tab_id, "title": title, "net": null,
 		"online": false, "self": "", "world": "", "area": "",
 		"mapset": "", "mapset_defines": {}, "log": [], "entries": [], "last_map": {}, "automap": {},
-		"unread": false, "host": "", "port": 0, "char_id": "",
+		"unread": false, "host": "", "port": 0, "char_id": "", "in_more": false,
 		"chara_dir": ""}
 	_next_tab_id += 1
 	return tab
@@ -20725,6 +20730,7 @@ func _save_active_tab() -> void:
 	tab["tod_phase"] = _tod_phase
 	tab["current_exp"] = _current_exp
 	tab["mode_attack"] = _mode_attack
+	tab["in_more"] = _in_more
 	tab["mode_magic"] = _mode_magic
 	if _chat_edit != null:
 		tab["chat_draft"] = _chat_edit.text
@@ -20779,6 +20785,7 @@ func _switch_tab(index: int) -> void:
 	_tod_phase = String(tab.get("tod_phase", "day"))
 	_current_exp = int(tab.get("current_exp", -1))
 	_mode_attack = bool(tab.get("mode_attack", false))
+	_in_more = bool(tab.get("in_more", false))
 	_mode_magic = bool(tab.get("mode_magic", false))
 	if _chat_edit != null:
 		_chat_edit.text = String(tab.get("chat_draft", ""))
@@ -20904,6 +20911,12 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 				tab["mapset_defines"] = defs
 		"map":
 			tab["last_map"] = event.duplicate()
+		"mode":
+			# #more..#end-more (Board 本文・文書) は裏タブでも
+			# クエスト候補にしない。アクティブタブの _in_more と
+			# 同じ扱いをタブごとに持つ (Board 全行除外)。
+			if event.has("more"):
+				tab["in_more"] = bool(event.get("more", false))
 		"message":
 			_store_tab_entry(tab, String(event.get("text", "")), true)
 		"list":
@@ -26096,6 +26109,8 @@ func _quest_settings(tab: Dictionary = {}) -> Dictionary:
 	# from an unknown speaker is treated as player chat.
 	var players: Array = []
 	var npcs: Array = []
+	var signboard_speakers: Array = []
+	var signboard_context := false
 	var hi_recent := false
 	if tab.is_empty():
 		for u_v in _users:
@@ -26103,11 +26118,49 @@ func _quest_settings(tab: Dictionary = {}) -> Dictionary:
 		for key in _actor_nodes:
 			npcs.append(String(key).split("|")[0])
 		for key in _obj_holders:
-			var obj_name := String(
-					(_obj_holders[key] as Dictionary).get("name", ""))
-			if not obj_name.is_empty():
+			var obj_entry: Dictionary = _obj_holders[key]
+			var obj_name := String(obj_entry.get("name", ""))
+			var obj_part := String(obj_entry.get("part", "")).to_lower()
+			# 看板オブジェ (part が sign_* / board / stele、
+			# default 0x81) の発言は名前が地名・店名でも看板
+			# として全部除外する。NPC 一覧にも入れない。
+			if obj_part.contains("sign") or obj_part.contains("board") \
+					or obj_part.contains("stele") \
+					or int(obj_entry.get("default", 0)) == 0x81:
+				if not obj_name.is_empty():
+					signboard_speakers.append(obj_name)
+			elif not obj_name.is_empty():
 				npcs.append(obj_name)
 		hi_recent = Time.get_ticks_msec() < _quest_hi_until_msec
+		# hi 直後に看板セル (向いている先・足元) があれば、
+		# 続く話者付き行は看板の発言として扱う。
+		if hi_recent and _player_cell.x >= 0:
+			var d: Vector2i = {"N": Vector2i(0, -1),
+					"S": Vector2i(0, 1), "E": Vector2i(1, 0),
+					"W": Vector2i(-1, 0)}.get(_player_dir,
+					Vector2i(0, 1))
+			var faced_abs := _origin + _player_cell + d
+			var player_abs := _origin + _player_cell
+			signboard_context = _board_cells.has(
+					"%d,%d" % [faced_abs.x, faced_abs.y]) \
+					or _board_cells.has(
+					"%d,%d" % [player_abs.x, player_abs.y])
+			if not signboard_context:
+				for key in _obj_holders:
+					var parts := String(key).split(",")
+					if parts.size() >= 2 \
+							and int(parts[0]) == faced_abs.x \
+							and int(parts[1]) == faced_abs.y:
+						var faced_entry: Dictionary = _obj_holders[key]
+						var faced_part := String(
+								faced_entry.get("part", "")).to_lower()
+						if faced_part.contains("sign") \
+								or faced_part.contains("board") \
+								or faced_part.contains("stele") \
+								or int(faced_entry.get(
+										"default", 0)) == 0x81:
+							signboard_context = true
+						break
 	else:
 		for u_v in tab.get("users", []):
 			players.append(String((u_v as Dictionary).get("name", "")))
@@ -26116,6 +26169,8 @@ func _quest_settings(tab: Dictionary = {}) -> Dictionary:
 			"popup": _quest_popup_enabled,
 			"objective": _quest_objective_enabled,
 			"chat_guard": true, "players": players, "npcs": npcs,
+			"signboard_speakers": signboard_speakers,
+			"signboard_context": signboard_context,
 			"hi_recent": hi_recent,
 			"action_recent": tab.is_empty()
 					and Time.get_ticks_msec() < _quest_action_until_msec}
@@ -26206,6 +26261,9 @@ func _feed_quest_line_background(tab: Dictionary, plain: String,
 	## Background tabs collect candidates silently (no popup);
 	## the badge shows them when the tab becomes active.
 	if not _quest_detect or not bool(tab.get("online", false)):
+		return
+	if bool(tab.get("in_more", false)):
+		# Board 本文 (#more 内) は裏タブでも全行除外。
 		return
 	var now := Time.get_ticks_msec()
 	if now < int(tab.get("quest_burst_until", 0)):
@@ -26596,11 +26654,35 @@ func _refresh_quest_ui() -> void:
 		_quest_window.refresh()
 
 
+func _bubble_suppressed_line(plain: String) -> bool:
+	## Board・看板・掲示板由来の行は吹き出しにしない
+	## (2027-01-03 ユーザー報告: 看板の一部が吹き出しになる、
+	## "[ 4] ALBA ROSE (NEO暦...) DM > ..." が吹き出しで出る)。
+	## 構造行・看板行で窓を開き、窓内の行 (本文内の引用発言
+	## 含む) は全て落とす。素の本文行だけ窓を延ばし、話者付き
+	## 行では延ばさない (看板終了後の NPC 会話を飲み込まない)。
+	var now := Time.get_ticks_msec()
+	if PhiQuestMemo.is_board_structural_line(plain) \
+			or PhiQuestMemo.is_board_end_line(plain) \
+			or PhiQuestMemo.is_signboard_line(plain):
+		_bubble_board_until_msec = now + PhiQuestMemo.BOARD_BLOCK_WINDOW_MSEC
+		return true
+	if now <= _bubble_board_until_msec:
+		if PhiQuestMemo.speaker_of(plain).is_empty() \
+				and not PhiQuestMemo.is_dm_line(plain):
+			_bubble_board_until_msec = \
+					now + PhiQuestMemo.BOARD_BLOCK_WINDOW_MSEC
+		return true
+	return false
+
+
 func _maybe_bubble(plain: String) -> void:
 	if _in_more:
 		# Board search results and documents arrive inside
 		# #more..#end-more; quoted speech in them is not a
 		# person speaking here.
+		return
+	if _bubble_suppressed_line(plain):
 		return
 	# Bubbles are speech only (user 2026-12-23): talk from a
 	# visible name, object speech, and dialogue "DM > Name「..」".
@@ -26649,15 +26731,17 @@ func _bubble_is_signboard(speaker: String) -> bool:
 	for key in _actor_nodes:
 		if String(key).begins_with(speaker + "|"):
 			return false
-	if speaker in ["看板", "掲示板", "案内板", "石碑", "道標", "signboard"]:
+	if PhiQuestMemo.is_signboard_speaker(speaker):
 		return true
 	var sign_parts := ["signboard", "notice_board", "sign_inn",
 		"sign_weapon", "sign_armor", "sign_magic", "sign_potion",
 		"sign_shield", "sign_food", "stele"]
 	for key in _obj_holders:
 		var entry: Dictionary = _obj_holders[key]
+		var part := String(entry.get("part", "")).to_lower()
 		if String(entry.get("name", "")) == speaker and (
-				String(entry.get("part", "")) in sign_parts
+				part in sign_parts or part.contains("sign")
+				or part.contains("board") or part.contains("stele")
 				or int(entry.get("default", 0)) == 0x81):
 			return true
 	# Unnamed object speech anchors to the faced cell; if that
@@ -26668,14 +26752,20 @@ func _bubble_is_signboard(speaker: String) -> bool:
 			"E": Vector2i(1, 0), "W": Vector2i(-1, 0)}.get(
 			_player_dir, Vector2i(0, 1))
 		var faced_abs := _origin + _player_cell + d
-		if _board_cells.has("%d,%d" % [faced_abs.x, faced_abs.y]):
+		var player_abs := _origin + _player_cell
+		if _board_cells.has("%d,%d" % [faced_abs.x, faced_abs.y]) \
+				or _board_cells.has(
+						"%d,%d" % [player_abs.x, player_abs.y]):
 			return true
 		for key in _obj_holders:
 			var parts := String(key).split(",")
 			if parts.size() >= 2 and int(parts[0]) == faced_abs.x \
 					and int(parts[1]) == faced_abs.y:
 				var entry2: Dictionary = _obj_holders[key]
-				if String(entry2.get("part", "")) in sign_parts \
+				var part2 := String(entry2.get("part", "")).to_lower()
+				if part2 in sign_parts or part2.contains("sign") \
+						or part2.contains("board") \
+						or part2.contains("stele") \
 						or int(entry2.get("default", 0)) == 0x81:
 					return true
 	return false
@@ -30530,11 +30620,36 @@ func _run_test_v012() -> void:
 			" [ +3W,+3N] ALBA ROSE (Sun Jul  6 20:13) DM > text") == null)
 	check.call("object speech still bubbles",
 		PhiBubbles.bubble_from_object_speech_line("コック > いらっしゃい") != null)
+	# NEO暦形式の Board 一覧行も吹き出しにしない
+	# (2027-01-03 ユーザー報告)。
+	var bubbles_before_alba := _bubbles.size()
+	_maybe_bubble("[ 4] ALBA ROSE (NEO暦1025/07/06 20:13:28) DM > ALBA ROSE は Elisa の力を見定めた.")
+	check.call("board list NEO calendar no bubble",
+			_bubbles.size() == bubbles_before_alba
+			and not _bubbles.has("ALBA ROSE"))
+	# Board ブロック中の引用発言・看板話者の発言も吹き出しに
+	# しない。人物 NPC 台詞は窓切れ後に従来どおり出す。
+	_maybe_bubble("---- Board ----")
+	_bubbles.erase("緑川")
+	_maybe_bubble("DM > 緑川 > ようこそ")
+	_maybe_bubble("大きな看板 > 募集しています")
+	_maybe_bubble("冒険者ギルドの掲示板 > 募集しています")
+	check.call("board block and signboard speakers no bubble",
+			not _bubbles.has("緑川")
+			and not _bubbles.has("大きな看板")
+			and not _bubbles.has("冒険者ギルドの掲示板"))
+	_bubble_board_until_msec = 0
+	_board_cells = {}
+	_maybe_bubble("DM > 緑川 > ようこそ")
+	check.call("npc dialogue bubble after board window",
+			_bubbles.has("緑川"))
+	_bubbles.erase("緑川")
 	_in_more = true
 	_bubbles.erase("緑川")
 	_maybe_bubble("DM > 緑川 > ようこそ")
 	check.call("more block no bubble", not _bubbles.has("緑川"))
 	_in_more = false
+	_bubble_board_until_msec = 0
 	_board_cells = board_cells_before
 	_player_cell = player_cell_before
 	_player_dir = player_dir_before
@@ -33472,6 +33587,43 @@ func _run_test_v012() -> void:
 	check.call("quest player chat excluded",
 			_quest_store.candidate_count() == quest_candidates_before
 			and not _quest_popup_panel.visible)
+	# Board 全行除外: ヘッダから一覧行まで、クエスト・ボス・
+	# 赤文字があっても1行も候補にしない (2027-01-03 報告)。
+	for board_line in ["---- Board ----",
+			"Master NEO (NEO暦1004/09/22 21:58:13)",
+			"----------------------------------------------",
+			"●裏クエスト「ボスアタックルーム」",
+			"メインクエストをクリアしてない方で挑戦したい方は、Master NEOか、MOGURA-NYAまで言ってください。",
+			"と書き込んでください。",
+			"対処終了まではそのサークルは使用しないでください。",
+			"[ 1] Master NEO (NEO暦1013/03/09 00:44:28) 注意",
+			"[ 2] Master NEO (NEO暦1007/12/25 22:08:55) 「家」を希望するか「アイテム」を希望するか選択してください。",
+			"この世界の感想やマスターへの要望をお書きください"]:
+		_feed_quest_line("log", board_line,
+				board_line + " /*color=red*/クエスト/*.*/")
+	check.call("quest board lines all excluded",
+			_quest_store.candidate_count() == quest_candidates_before
+			and not _quest_popup_panel.visible)
+	# 裏タブでも #more (Board 本文) を候補にしない。
+	var board_bg_tab := _blank_tab("BoardBG")
+	_tabs.append(board_bg_tab)
+	_on_tab_net_event({"type": "mode", "more": true},
+			int(board_bg_tab["id"]))
+	var board_bg_more := bool(board_bg_tab.get("in_more", false))
+	_feed_quest_line_background(board_bg_tab,
+			"●裏クエスト「ボスアタックルーム」",
+			"●裏クエスト「/*color=red*/ボスアタックルーム」")
+	_on_tab_net_event({"type": "mode", "more": false},
+			int(board_bg_tab["id"]))
+	_tabs.erase(board_bg_tab)
+	# Board 窓の期限切れを再現して後続テストへ進む。
+	_quest_store.set("_board_block_until_msec", -1)
+	_quest_store.set("_signboard_body_until_msec", -1)
+	check.call("quest background board more excluded",
+			board_bg_more
+			and not bool(board_bg_tab.get("in_more", true))
+			and _quest_store.candidate_count()
+					== quest_candidates_before)
 	_feed_quest_line("log", "巫女「神殿の鐘を鳴らしてほしい」",
 			"巫女「神殿の鐘を鳴らしてほしい」")
 	_layout_neophi_chrome()
