@@ -1284,34 +1284,82 @@ static func _is_bare_speaker_gt(body: String) -> bool:
 	return quote < 0 or gt < quote
 
 
+static func _unwrapped_speaker(speaker: String) -> String:
+	## 大声 (名前)・エリア {名前}・party "名前"・priv [名前]
+	## の括弧を落とした素の名前。名簿・自分との照合用。
+	var name := speaker.strip_edges()
+	for pair in [["(", ")"], ["{", "}"], ["\"", "\""], ["[", "]"]]:
+		if name.length() >= 2 and name.begins_with(pair[0]) \
+				and name.ends_with(pair[1]):
+			return name.substr(1, name.length() - 2).strip_edges()
+	return name
+
+
+static func _is_wrapped_player_speech(body: String) -> bool:
+	## サーバが生成するプレイヤー発言形式 (dm_msg.h):
+	## priv [名前] > / 大声 (名前) > / エリア {名前} > /
+	## party "名前" >。NPC スイッチ台詞はこの形にならない
+	## ので、名簿に無く hi 直後・赤文字でも常にチャット。
+	var t := body.strip_edges()
+	if t.begins_with("/**/"):
+		t = t.substr(4).strip_edges()
+	for pair in [["[", "] >"], ["(", ") >"], ["{", "} >"],
+			["\"", "\" >"]]:
+		if t.begins_with(pair[0]):
+			var at := t.find(pair[1])
+			return at > 1 and at <= 32
+	return false
+
+
+static func _is_hard_player_chat(body: String, speaker: String,
+		self_name: String, opts: Dictionary,
+		raw: String = "") -> bool:
+	## 形式・名簿で確定するプレイヤー発言。hi 直後・自分の
+	## 回答直後・赤文字・既知 NPC 名のどれでも NPC 会話へ
+	## 戻さない (2027-01-03「人の会話もメモダイアログでる」)。
+	## - 通常発言・詠唱はサーバが /**/名前 > で送る (plain
+	##   では /**/ が剥がれるので raw も見る)。NPC の素の
+	##   「名前 > 本文」には /**/ が付かない。
+	## - fakeaction は /*act*/名前 >。
+	## - priv / 大声 / エリア / party は括弧付き話者形式。
+	## - 話者が接続中名簿 (opts.players) / 自分。
+	var plain_head := body.strip_edges()
+	var raw_head := raw.strip_edges()
+	if _is_bare_speaker_gt(body) and (plain_head.begins_with("/**/")
+			or raw_head.begins_with("/**/")
+			or raw_head.begins_with("/*act*/")):
+		return true
+	if _is_wrapped_player_speech(body):
+		return true
+	if speaker.is_empty():
+		return false
+	var name := _unwrapped_speaker(speaker)
+	if not self_name.is_empty() and name == self_name:
+		return true
+	var players: Array = opts.get("players", []) \
+			if opts.get("players") is Array else []
+	return name in players
+
+
 static func _is_player_chat(body: String, speaker: String,
 		self_name: String, opts: Dictionary,
 		raw: String = "") -> bool:
 	## プレイヤーチャット判定。区別の根拠:
-	## - priv 形式 [名前] > ... は常にチャット。
-	## - 話者が既知プレイヤー (opts.players) / 自分ならチャット。
-	## - 素の「名前 > 本文」は、話者が既知 NPC (opts.npcs)
-	##   か直前に hi を送った (opts.hi_recent) 場合だけ NPC
-	##   会話とみなし、それ以外はチャットとして除外する
-	##   (opts.chat_guard 有効時。未知プレイヤーの発言が
-	##   log チャンネルに混ざる経路への対策)。
-	## - ただし赤文字タグが一部でもある素の名前 > 行は、
-	##   スイッチ台詞のキーワード赤文字とみなして NPC 会話
-	##   にする (ギルド係員「水の町に戦士が…」実例。既知
-	##   プレイヤー・自分の赤文字発言は上で除外済み)。
-	var t := body.strip_edges()
-	if t.begins_with("/**/"):
-		t = t.substr(4).strip_edges()
-	if t.begins_with("[") and t.contains("] >"):
+	## - 形式・名簿で確定する発言は常にチャット
+	##   (_is_hard_player_chat)。
+	## - 素の「名前 > 本文」(空コメントなし・括弧なし) は NPC スイッチ台詞の形。話者が
+	##   既知 NPC オブジェ (opts.npcs) か直前に hi を送った
+	##   (opts.hi_recent) か赤文字が一部ある (ギルド係員
+	##   実例) 場合だけ NPC 会話とみなし、それ以外は
+	##   チャットとして除外する (opts.chat_guard 有効時)。
+	##   盤面キャラはプレイヤーも含むので opts.npcs には
+	##   入れない (main 側)。名簿は main が #ulist で
+	##   定期取得するので、人の赤文字発言・hi 直後の人の
+	##   発言も名簿照合でここへ落ちる。
+	if _is_hard_player_chat(body, speaker, self_name, opts, raw):
 		return true
 	if speaker.is_empty():
 		return false
-	if speaker == self_name:
-		return true
-	var players: Array = opts.get("players", []) \
-			if opts.get("players") is Array else []
-	if speaker in players:
-		return true
 	if bool(opts.get("chat_guard", false)) \
 			and _is_bare_speaker_gt(body):
 		var npcs: Array = opts.get("npcs", []) \
@@ -1900,15 +1948,15 @@ func ingest_line(channel: String, plain: String, raw: String,
 	if _is_player_chat(body, speaker_of(body), self_name, opts, raw):
 		# 自分の数字・y/n 回答の直後、または直近候補と同じ
 		# 話者の続き行は NPC 応答とみなして通す (対象は
-		# 未知話者の素の名前 > 行だけ。既知プレイヤー・
-		# 自分・priv 形式は通さない)。
+		# 未知話者の素の名前 > 行だけ。形式・名簿で確定する
+		# プレイヤー発言は通さない: 通常発言の空コメント・
+		# priv / 大声 / エリア / party の括弧形式・名簿の人・
+		# 自分は、回答直後でも人の会話として除外する)。
 		var speaker0 := speaker_of(body)
-		var players0: Array = opts.get("players", []) \
-				if opts.get("players") is Array else []
 		var unknown_speaker := not speaker0.is_empty() \
-				and speaker0 != self_name \
-				and speaker0 not in players0 \
-				and _is_bare_speaker_gt(body)
+				and _is_bare_speaker_gt(body) \
+				and not _is_hard_player_chat(body, speaker0,
+						self_name, opts, raw)
 		if unknown_speaker and (_after_self_answer(now)
 				or (speaker0 == _last_entry_speaker
 						and not _recent_entry(now).is_empty())):

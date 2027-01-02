@@ -702,6 +702,72 @@ func _run() -> void:
 	check(String(guild_chat2["result"]) == "none"
 			and guild.candidate_count() == 1,
 			"known player chat after self answer still excluded")
+	# --- 人の会話 (2027-01-03 報告): サーバ生成のプレイヤー
+	# 発言形式は、名簿に無く hi 直後で赤文字・依頼・募集・
+	# アイテム出現の語があっても候補にしない。通常 /**/名前 >
+	# (plain では剥がれるので raw で判定)・大声 (名前) >・
+	# エリア {名前} >・party "名前" >・priv [名前] >・
+	# fakeaction /*act*/名前 >・自分の括弧形式。
+	var pchat := PhiQuestMemo.new(TEST_DIR)
+	pchat.bind("player_chat_test")
+	pchat.set_context("example.jp:20017", "NEO", "town")
+	var pchat_opts := gate_opts.duplicate()
+	pchat_opts["players"] = []
+	pchat_opts["npcs"] = ["ギルド係員"]
+	pchat_opts["hi_recent"] = true
+	for pair in [
+			["Ringu > 薬草を探してほしい、募集しています",
+				"/**/Ringu > /*color=red*/薬草/*.*/を探してほしい、募集しています"],
+			["(Ringu) > 薬草を探してほしい",
+				"(Ringu) > /*color=red*/薬草/*.*/を探してほしい"],
+			["{Ringu} > 詳しくはギルドまで募集しています",
+				"{Ringu} > 詳しくはギルドまで募集しています"],
+			["\"Ringu\" > 手紙を渡してほしい",
+				"\"Ringu\" > 手紙を渡してほしい"],
+			["[Ringu] > 鍵が現れました、探してほしい",
+				"[Ringu] > 鍵が現れました、探してほしい"],
+			["Ringu > 薬草を探してほしい",
+				"/*act*/Ringu > 薬草を探してほしい"],
+			["(Test) > 薬草を探してほしい",
+				"(Test) > 薬草を探してほしい"],
+			["Test > 薬草を探してほしい",
+				"/**/Test > 薬草を探してほしい"]]:
+		var pchat_result := pchat.ingest_line("log", pair[0],
+				pair[1], "Test", pchat_opts, 17500000)
+		check(String(pchat_result["result"]) == "none"
+				and pchat.detect_kind("log", pair[0], pair[1],
+						"Test", pchat_opts) == "",
+				"player speech format excluded: " + pair[0].left(18))
+	check(pchat.candidate_count() == 0,
+			"player speech formats add no candidate")
+	# 自分の数字回答の直後でも人の発言は通さず、その後の
+	# ギルド係員 (素の名前 > + 赤文字一部、hi 直後でも既知
+	# NPC でもない) は拾う。
+	pchat_opts["hi_recent"] = false
+	pchat_opts["npcs"] = []
+	pchat.ingest_line("log", "Test > 3", "/**/Test > 3",
+			"Test", pchat_opts, 17501000)
+	var pchat_after := pchat.ingest_line("log",
+			"(Ringu) > 水の町に戦士が集まっているよ",
+			"(Ringu) > /*color=red*/水の町/*.*/に戦士が集まっているよ",
+			"Test", pchat_opts, 17502000)
+	var pchat_guild := pchat.ingest_line("log", guild_line,
+			"ギルド係員 > /*color=red*/水の町/*.*/に戦士が集まっているので、そこでなんとかなるかも・・・",
+			"Test", pchat_opts, 17503000)
+	check(String(pchat_after["result"]) == "none"
+			and String(pchat_guild["result"]) == "added"
+			and pchat.candidate_count() == 1,
+			"player chat after self answer excluded, guild clerk captured")
+	# NPC 候補への続き行統合にも人の発言を混ぜない。
+	var pchat_merge := pchat.ingest_line("log",
+			"Ringu > 戦士たちに声をかけてみるといいよ",
+			"/**/Ringu > 戦士たちに声をかけてみるといいよ",
+			"Test", pchat_opts, 17504000)
+	check(String(pchat_merge["result"]) == "none"
+			and not String(pchat.find_entry(
+					String(pchat_guild["entry"]["id"]))["body"])\
+					.contains("声をかけてみる"),
+			"player chat not merged into NPC candidate")
 	# --- 看板の拾い残し (2027-01-03): 話者名の末尾形・
 	# ヘッダ後の本文行・DM 地の文の看板説明も、赤文字・
 	# 依頼・案内表現があっても候補・続き行統合に入れない。

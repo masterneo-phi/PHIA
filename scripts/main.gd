@@ -766,6 +766,7 @@ var _snd_streams: Dictionary = {}
 var _log_filter_res: Array = []
 var _image_refs: Array = []
 var _users: Array = []
+var _users_next_refresh_msec := 0
 var _priv_history: Array = []
 var _priv_window: PhiPrivWindow = null
 var _medit_window: PhiMEditWindow = null
@@ -1658,6 +1659,7 @@ func _process(delta: float) -> void:
 		_automap_image_msec = Time.get_ticks_msec()
 		_update_automap_image()
 	_bgm_gate_tick()
+	_user_list_tick()
 	for tab_v in _tabs:
 		var tab_net: PhiNet = (tab_v as Dictionary)["net"]
 		if tab_net != null:
@@ -2966,6 +2968,38 @@ func _rebuild_log_view(keep_ratio: bool = true) -> void:
 			call_deferred("_restore_log_ratio", saved_ratio)
 
 
+
+func _request_user_list() -> void:
+	# Connected-player roster (#ulist -> #user lines only, no
+	# log spam).  Quest-memo chat guard and talk classification
+	# need it, but it used to fill only when the priv window
+	# opened, so player chat slipped in as NPC dialogue
+	# (2027-01-03 report).  Clear first (NeoPHI shape) so
+	# departed players drop out; replies refill _users.
+	if not _online or _net == null:
+		return
+	_users.clear()
+	_users_next_refresh_msec = Time.get_ticks_msec() + 60000
+	_net.send_line("#ulist")
+
+
+func _user_list_tick() -> void:
+	var now := Time.get_ticks_msec()
+	if _online and _users_next_refresh_msec > 0 \
+			and now >= _users_next_refresh_msec:
+		_request_user_list()
+	for tab_v in _tabs:
+		var tab: Dictionary = tab_v
+		var tab_net: PhiNet = tab.get("net")
+		if tab_net == null or tab_net == _net \
+				or not bool(tab.get("online", false)):
+			continue
+		var due := int(tab.get("users_next_refresh", 0))
+		if due > 0 and now >= due:
+			tab["users"] = []
+			tab["users_next_refresh"] = now + 60000
+			tab_net.send_line("#ulist")
+
 func _log_message(channel: String, plain: String, raw: String = "") -> void:
 	_mark_redraw()
 	if raw == "":
@@ -3036,6 +3070,30 @@ func _classify_server_line(raw: String) -> Dictionary:
 	var pm := priv_re.search(probe)
 	if pm != null:
 		return {"channel": "priv", "from": pm.get_string(1), "body": pm.get_string(2).strip_edges(), "plain": plain}
+	# Server player-speech formats (dm_msg.h) are definitive
+	# even before the #ulist roster arrives: loud (名前) >,
+	# area {名前} >, party "名前" >, and normal/spell
+	# /**/名前 > (plain strips the /**/, so look at raw;
+	# fakeaction is /*act*/名前 >).  NPC switch dialogue is
+	# bare 名前 > / 名前「...」 / DM > 名前 > with none of
+	# these marks, so it stays log (quest-memo target).
+	for pair in [["(", ") >"], ["{", "} >"], ["\"", "\" >"]]:
+		if probe.begins_with(pair[0]):
+			var at := probe.find(pair[1])
+			if at > 1 and at <= 32:
+				return {"channel": "talk",
+						"from": probe.substr(1, at - 1).strip_edges(),
+						"body": probe.substr(at + pair[1].length()).strip_edges(),
+						"plain": plain}
+	var raw_head := raw.strip_edges()
+	if (raw_head.begins_with("/**/") or raw_head.begins_with("/*act*/")) \
+			and not probe.begins_with("DM >"):
+		var gt := probe.find(" > ")
+		if gt > 0 and gt <= 32:
+			return {"channel": "talk",
+					"from": probe.left(gt).strip_edges(),
+					"body": probe.substr(gt + 3).strip_edges(),
+					"plain": plain}
 	var talk_re := RegEx.new()
 	talk_re.compile("^(.+?) >(.*)$")
 	var tm := talk_re.search(probe)
@@ -15067,6 +15125,8 @@ func _on_net_closed(force: bool = false) -> void:
 	# and overlays survived the disconnect.
 	_chrome_visible = false
 	_login_announced_name = ""
+	_users.clear()
+	_users_next_refresh_msec = 0
 	_last_map_reply = 0
 	_upgrade_requested = false
 	_connect_btn.text = "接続"
@@ -15203,6 +15263,7 @@ func _on_net_event(event: Dictionary) -> void:
 					_reset_pet_trails()
 					_sync_appraisal_context()
 					_sync_quest_context(true)
+					_request_user_list()
 					_save_active_tab()
 					_refresh_tab_bar()
 					_bigmap_pending_since = Time.get_ticks_msec()
@@ -15237,6 +15298,7 @@ func _on_net_event(event: Dictionary) -> void:
 				_sync_quest_context()
 		"map":
 			if not _online and _connecting:
+				_users_next_refresh_msec = 1
 				# World Mediation (7-cell) may send the board
 				# without a fresh #name login notice after a
 				# gate transfer.  A received board means we are
@@ -15347,6 +15409,8 @@ func _on_net_event(event: Dictionary) -> void:
 			dlg.popup_centered()
 		"transferDone":
 			_bgm_busy_until = Time.get_ticks_msec() + BGM_SETTLE_MSEC
+			_users.clear()
+			_users_next_refresh_msec = 0
 			_online = false
 			_connecting = true
 			_loading_first_board = true
@@ -20722,6 +20786,7 @@ func _save_active_tab() -> void:
 	tab["self_sex"] = _self_sex
 	tab["self_pet"] = _self_pet.duplicate()
 	tab["users"] = _users.duplicate()
+	tab["users_next_refresh"] = _users_next_refresh_msec
 	tab["priv_history"] = _priv_history.duplicate()
 	tab["jobs_by_chr"] = _jobs_by_chr.duplicate()
 	tab["scene_phantom"] = _scene_phantom
@@ -20777,6 +20842,9 @@ func _switch_tab(index: int) -> void:
 	_self_sex = String(tab.get("self_sex", ""))
 	_self_pet = (tab.get("self_pet", {}) as Dictionary).duplicate()
 	_users = (tab.get("users", []) as Array).duplicate()
+	_users_next_refresh_msec = int(tab.get("users_next_refresh", 0))
+	if _online and _users_next_refresh_msec <= 0:
+		_users_next_refresh_msec = 1
 	_priv_history = (tab.get("priv_history", []) as Array).duplicate()
 	_jobs_by_chr = (tab.get("jobs_by_chr", {}) as Dictionary).duplicate()
 	_scene_phantom = bool(tab.get("scene_phantom", false))
@@ -20890,6 +20958,11 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 				tab["self"] = String(event["name"]).strip_edges()
 				tab["title"] = tab["self"]
 				tab["online"] = true
+				tab["users"] = []
+				tab["users_next_refresh"] = Time.get_ticks_msec() + 60000
+				var bg_net: PhiNet = tab.get("net")
+				if bg_net != null:
+					bg_net.send_line("#ulist")
 				tab["quest_burst_until"] = Time.get_ticks_msec() \
 						+ PhiQuestMemo.BURST_SUPPRESS_MSEC
 				_maybe_auto_register(tab, String(tab["self"]))
@@ -20996,6 +21069,8 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 				String(event.get("host", "")), int(event.get("port", 0)))
 			tab["host"] = String(event.get("host", ""))
 			tab["port"] = int(event.get("port", 0))
+			tab["users"] = []
+			tab["users_next_refresh"] = 0
 			tab["online"] = false
 			tab["scene_phantom"] = false
 			tab["last_map"] = {}
@@ -25919,8 +25994,7 @@ func _show_priv_window() -> void:
 		_apply_tool_window_theme(_priv_window)
 		_priv_window.send_requested.connect(_send_priv)
 		_priv_window.refresh_requested.connect(func() -> void:
-			if _online:
-				_send_command("#ulist"))
+			_request_user_list())
 		add_child(_priv_window)
 		_priv_window.set_tag_tree(PhiTagMenu.parse(
 			_load_config_text("TagMenu.xml", PhiTagMenu.DEFAULT_XML)))
@@ -25937,8 +26011,7 @@ func _show_priv_window() -> void:
 		hist.append(String(line_v))
 	_priv_window.set_history(hist)
 	_priv_window.show_window()
-	if _online:
-		_send_command("#ulist")
+	_request_user_list()
 
 
 func _send_priv() -> void:
@@ -26115,8 +26188,12 @@ func _quest_settings(tab: Dictionary = {}) -> Dictionary:
 	if tab.is_empty():
 		for u_v in _users:
 			players.append(String((u_v as Dictionary).get("name", "")))
-		for key in _actor_nodes:
-			npcs.append(String(key).split("|")[0])
+		# Board actors are NOT known NPCs: visible players are
+		# actors too, so listing them made a nearby player's
+		# chat read as NPC dialogue (2027-01-03 report).
+		# Known-NPC bare dialogue comes from placed objects
+		# only; actor NPCs still arrive via hi / answer / red
+		# keyword / quote / DM forms.
 		for key in _obj_holders:
 			var obj_entry: Dictionary = _obj_holders[key]
 			var obj_name := String(obj_entry.get("name", ""))
@@ -33584,9 +33661,35 @@ func _run_test_v012() -> void:
 			"[Ringu] > 募集しています")
 	_feed_quest_line("talk", "Ringu > お願いします",
 			"Ringu > お願いします")
+	# Player speech formats (normal /**/ in raw, loud/area/
+	# party/priv wrappers) stay excluded even right after hi
+	# with red keyword wording and an empty roster
+	# (2027-01-03 "人の会話もメモダイアログでる").
+	var quest_saved_users := _users
+	_users = []
+	_quest_hi_until_msec = Time.get_ticks_msec() + 60000
+	for pair in [["Ringu > 薬草を探してほしい",
+				"/**/Ringu > /*color=red*/薬草/*.*/を探してほしい"],
+			["(Ringu) > 薬草を探してほしい",
+				"(Ringu) > /*color=red*/薬草/*.*/を探してほしい"],
+			["{Ringu} > 募集しています",
+				"{Ringu} > 募集しています"],
+			["\"Ringu\" > 手紙を渡してほしい",
+				"\"Ringu\" > 手紙を渡してほしい"],
+			["[Ringu] > 鍵が現れました",
+				"[Ringu] > 鍵が現れました"]]:
+		_feed_quest_line("log", pair[0], pair[1])
+	_quest_hi_until_msec = 0
+	_users = quest_saved_users
 	check.call("quest player chat excluded",
 			_quest_store.candidate_count() == quest_candidates_before
 			and not _quest_popup_panel.visible)
+	check.call("log classify player speech formats",
+			String(_classify_server_line("/**/Ringu > hi")["channel"]) == "talk"
+			and String(_classify_server_line("(Ringu) > hi")["from"]) == "Ringu"
+			and String(_classify_server_line("{Ringu} > hi")["channel"]) == "talk"
+			and String(_classify_server_line("\"Ringu\" > hi")["channel"]) == "talk"
+			and String(_classify_server_line("ギルド係員 > 水の町")["channel"]) == "log")
 	# Board 全行除外: ヘッダから一覧行まで、クエスト・ボス・
 	# 赤文字があっても1行も候補にしない (2027-01-03 報告)。
 	for board_line in ["---- Board ----",
