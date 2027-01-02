@@ -776,6 +776,32 @@ var _appr_magic: PhiAppraisal
 var _appr_bound_name := ""
 var _detect_list_window: PhiAppraisalWindow
 var _analyze_list_window: PhiAppraisalWindow
+# Quest memo (2027-01-02): player-owned notebook + candidate
+# capture.  Core/window are separate files (phi_quest_memo.gd /
+# phi_quest_memo_window.gd); main only wires log lines, the
+# prominent button, the bottom confirmation popup, the
+# one-line objective and settings.  Saved per character x
+# world under _app_dir()/QuestMemo/.
+var _quest_store: PhiQuestMemo
+var _quest_window: PhiQuestMemoWindow
+var _quest_button: Button
+var _quest_badge: Label
+var _quest_dragging := false
+var _quest_moved := false
+var _quest_offset := Vector2.ZERO
+var _quest_pos_cfg := Vector2(-1, -1)
+var _quest_objective_panel: PanelContainer
+var _quest_objective_label: Label
+var _quest_popup_panel: PanelContainer
+var _quest_popup_body: Label
+var _quest_popup_queue: Array = []
+var _quest_popup_current := ""
+var _quest_detect := true
+var _quest_detect_red := true
+var _quest_detect_item := true
+var _quest_detect_request := true
+var _quest_popup_enabled := true
+var _quest_objective_enabled := true
 var _bubbles: Dictionary = {}
 var _bubble_faced_anchor: Node3D = null
 var _in_more := false  # #more..#end-more (board search / documents): never speech
@@ -3044,6 +3070,7 @@ func _log_server_line(raw: String) -> void:
 			and String(c["from"]) != "" \
 			and String(c["from"]) != _self_name
 	_maybe_flash_attention(plain, is_priv or loud or other_talk, false)
+	_feed_quest_line(String(c["channel"]), plain, raw)
 
 
 func _log(text: String, from_server: bool = false) -> void:
@@ -15036,6 +15063,8 @@ func _on_net_closed(force: bool = false) -> void:
 	_connect_btn.text = "接続"
 	_status_label.text = "offline"
 	_flush_log_autosave()
+	_quest_popup_queue.clear()
+	_quest_popup_current = ""
 	if was_online:
 		_log_message("system", "接続が閉じました")
 	_camera_focus_valid = false
@@ -15164,6 +15193,7 @@ func _on_net_event(event: Dictionary) -> void:
 					_camera_focus_valid = false
 					_reset_pet_trails()
 					_sync_appraisal_context()
+					_sync_quest_context(true)
 					_save_active_tab()
 					_refresh_tab_bar()
 					_bigmap_pending_since = Time.get_ticks_msec()
@@ -15188,12 +15218,14 @@ func _on_net_event(event: Dictionary) -> void:
 				_world_name = String(event["world"])
 				_status_label.text = "%s @ %s / %s" % [
 					_self_name, _world_name, _area_name]
+				_sync_quest_context()
 				_refresh_connection_chrome()
 			if event.has("area"):
 				_area_name = String(event["area"])
 				_status_label.text = "%s @ %s / %s" % [
 					_self_name, _world_name, _area_name]
 				_sync_appraisal_context()
+				_sync_quest_context()
 		"map":
 			if not _online and _connecting:
 				# World Mediation (7-cell) may send the board
@@ -15346,6 +15378,14 @@ func _on_net_event(event: Dictionary) -> void:
 			_host_edit.text = String(event.get("host", _host_edit.text))
 			_port_edit.text = str(int(event.get("port", 0)))
 			_automap_cells.clear()
+			# New world not announced yet: switch the bundle by
+			# host:port now, suppress detection through the
+			# transfer burst, and re-sync when land= arrives.
+			_world_name = ""
+			_area_name = ""
+			_quest_popup_queue.clear()
+			_quest_popup_current = ""
+			_sync_quest_context(true)
 		"registered":
 			_on_registered(String(event.get("id", "")))
 		"bgm":
@@ -18444,6 +18484,7 @@ func _paths_text() -> String:
 		"グラフィックス: " + _global_path(_graphics_dir),
 		"unew展開先: " + _global_path(_unew_root_path),
 		"鑑定リスト: " + _app_dir().path_join("Appraisal"),
+		"クエストメモ: " + _app_dir().path_join("QuestMemo"),
 		"オートマッピング記録: " + _app_dir().path_join("automap/phia.json"),
 		_graphics_status()])
 
@@ -18739,6 +18780,27 @@ func _load_config(path: String = "") -> bool:
 		_window_height = pwh if pwh >= 240 else 1024
 	_shadow_enabled = bool(cfg.get_value("phia", "shadow", true))
 	_hd2d_enabled = bool(cfg.get_value("phia", "hd2d", true))
+	# Quest memo settings: phia.ini [phia] quest_* with a
+	# [QuestMemo] mirror (future NeoPHI parity).  Read whichever
+	# is present so a saved OFF survives restart / config reload.
+	for quest_key in ["detect", "red", "item", "request", "popup",
+			"objective"]:
+		var quest_value: Variant = null
+		if cfg.has_section_key("phia", "quest_" + quest_key):
+			quest_value = cfg.get_value("phia", "quest_" + quest_key, true)
+		elif cfg.has_section_key("QuestMemo", quest_key):
+			quest_value = cfg.get_value("QuestMemo", quest_key, true)
+		if quest_value != null:
+			match quest_key:
+				"detect": _quest_detect = bool(quest_value)
+				"red": _quest_detect_red = bool(quest_value)
+				"item": _quest_detect_item = bool(quest_value)
+				"request": _quest_detect_request = bool(quest_value)
+				"popup": _quest_popup_enabled = bool(quest_value)
+				"objective": _quest_objective_enabled = bool(quest_value)
+	if cfg.has_section_key("phia", "quest_x"):
+		_quest_pos_cfg = Vector2(float(cfg.get_value("phia", "quest_x", -1)),
+				float(cfg.get_value("phia", "quest_y", -1)))
 	var saved_render_mode := String(cfg.get_value("phia", "render_mode", "full"))
 	_render_mode = saved_render_mode if saved_render_mode in ["full", "eco"] else "full"
 	# Quality stages removed 2026-12-29: on-demand redraw
@@ -18864,6 +18926,21 @@ func _save_config() -> void:
 	cfg.set_value("phia", "window_h", _window_height)
 	cfg.set_value("phia", "shadow", _shadow_enabled)
 	cfg.set_value("phia", "hd2d", _hd2d_enabled)
+	cfg.set_value("phia", "quest_detect", _quest_detect)
+	cfg.set_value("phia", "quest_red", _quest_detect_red)
+	cfg.set_value("phia", "quest_item", _quest_detect_item)
+	cfg.set_value("phia", "quest_request", _quest_detect_request)
+	cfg.set_value("phia", "quest_popup", _quest_popup_enabled)
+	cfg.set_value("phia", "quest_objective", _quest_objective_enabled)
+	cfg.set_value("QuestMemo", "detect", _quest_detect)
+	cfg.set_value("QuestMemo", "red", _quest_detect_red)
+	cfg.set_value("QuestMemo", "item", _quest_detect_item)
+	cfg.set_value("QuestMemo", "request", _quest_detect_request)
+	cfg.set_value("QuestMemo", "popup", _quest_popup_enabled)
+	cfg.set_value("QuestMemo", "objective", _quest_objective_enabled)
+	if _quest_button != null:
+		cfg.set_value("phia", "quest_x", _quest_pos_cfg.x)
+		cfg.set_value("phia", "quest_y", _quest_pos_cfg.y)
 	cfg.set_value("phia", "render_mode", _render_mode)
 	cfg.set_value("phia", "quality", _quality)
 	cfg.set_value("phia", "log_delete_tag", _log_delete_tag)
@@ -18983,6 +19060,8 @@ func _apply_loaded_config() -> void:
 	_apply_log_window_opacity()
 	_refresh_log_images()
 	_load_log_filter()
+	_load_quest_regexp()
+	_sync_quest_context()
 	_ensure_assets_sound()
 	if _sound_engine != null and is_instance_valid(_sound_engine):
 		_sound_engine.se_enabled = _se_enabled
@@ -20713,6 +20792,7 @@ func _switch_tab(index: int) -> void:
 	_update_status()
 	_refresh_tab_bar()
 	_update_automap_image()
+	_sync_quest_context()
 	_refresh_connection_chrome()
 
 
@@ -20793,6 +20873,8 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 				tab["self"] = String(event["name"]).strip_edges()
 				tab["title"] = tab["self"]
 				tab["online"] = true
+				tab["quest_burst_until"] = Time.get_ticks_msec() \
+						+ PhiQuestMemo.BURST_SUPPRESS_MSEC
 				_maybe_auto_register(tab, String(tab["self"]))
 			if event.has("world"):
 				tab["world"] = String(event["world"])
@@ -20813,7 +20895,7 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 		"map":
 			tab["last_map"] = event.duplicate()
 		"message":
-			_store_tab_entry(tab, String(event.get("text", "")))
+			_store_tab_entry(tab, String(event.get("text", "")), true)
 		"list":
 			for line in event.get("lines", []):
 				_store_tab_entry(tab, String(line))
@@ -20895,13 +20977,18 @@ func _on_tab_net_event(event: Dictionary, tab_id: int) -> void:
 			tab["scene_phantom"] = false
 			tab["last_map"] = {}
 			tab["automap"] = {}
+			tab["world"] = ""
+			tab["area"] = ""
+			tab["quest_burst_until"] = Time.get_ticks_msec() \
+					+ PhiQuestMemo.BURST_SUPPRESS_MSEC
 		"registered":
 			_store_tab_entry(tab, "登録が完了しました（ID: %s）" % String(event.get("id", "")))
 	_refresh_tab_bar()
 	_mark_redraw()
 
 
-func _store_tab_entry(tab: Dictionary, raw: String) -> void:
+func _store_tab_entry(tab: Dictionary, raw: String,
+		quest_detect: bool = false) -> void:
 	var plain := PhiTags.plain_text(raw)
 	var channel := "log"
 	var body := plain
@@ -20923,6 +21010,8 @@ func _store_tab_entry(tab: Dictionary, raw: String) -> void:
 	# in front, like every other line (NotFlashRegexp can
 	# exclude noisy lines).
 	_maybe_flash_attention(plain, channel == "priv", true)
+	if quest_detect:
+		_feed_quest_line_background(tab, plain, raw)
 
 
 func _on_tab_log(msg: String, tab_id: int) -> void:
@@ -21380,6 +21469,10 @@ func _v012_init() -> void:
 	_build_generic_panel()
 	_build_toolbar()
 	_build_talk_button()
+	_quest_store = PhiQuestMemo.new(_app_dir().path_join("QuestMemo"))
+	_load_quest_regexp()
+	_build_quest_ui()
+	_sync_quest_context()
 	_build_status_compass()
 	_place_log_chat()
 	_apply_float_fonts()
@@ -21735,8 +21828,8 @@ func _refresh_connection_chrome() -> void:
 	# bar, full-screen title, Log/Chat floats, Command Pallet,
 	# Talk and the status panel are shown; compass and automap
 	# (map-only) stay hidden until a map arrives.
-	for node_v in [_toolbar_panel, _talk_button, _status_view,
-			_log_panel, _chat_panel]:
+	for node_v in [_toolbar_panel, _talk_button, _quest_button,
+			_status_view, _log_panel, _chat_panel]:
 		if node_v != null and is_instance_valid(node_v):
 			(node_v as CanvasItem).visible = true
 			(node_v as Control).move_to_front()
@@ -21755,6 +21848,7 @@ func _refresh_connection_chrome() -> void:
 	if _status_panel != null:
 		_status_panel.visible = false
 	_layout_neophi_chrome()
+	_refresh_quest_ui()
 	if show:
 		_refresh_menu_states()
 		_refresh_toolbar_states()
@@ -22267,6 +22361,7 @@ func _layout_neophi_chrome() -> void:
 			_talk_button.position = Vector2(area.position.x + 10.0, area.position.y + area.size.y - d - 10.0)
 		_talk_button.position = Vector2(clampf(_talk_button.position.x, area.position.x, area.position.x + area.size.x - d), clampf(_talk_button.position.y, area.position.y, area.position.y + area.size.y - d))
 		_talk_button.modulate = Color(1, 1, 1, 1.0 if _online else 0.55)
+	_layout_quest_ui(area)
 	if _compass_view != null:
 		_compass_view.move_to_front()
 	if _log_panel != null and _log_rect_cfg.size.x <= 0.0:
@@ -22406,6 +22501,9 @@ func _menu_check_state(action: String) -> int:
 		"VoidHatchTrans": return 1 if _void_style == "hatchtrans" else 0
 		"Shadow": return 1 if _shadow_enabled else 0
 		"HD2D": return 1 if _hd2d_enabled else 0
+		"QuestMemoDetect": return 1 if _quest_detect else 0
+		"QuestMemoPopup": return 1 if _quest_popup_enabled else 0
+		"QuestMemoObjective": return 1 if _quest_objective_enabled else 0
 		"RenderFull": return 1 if _render_full() else 0
 		"RenderEco": return 1 if not _render_full() else 0
 		"Fast": return 1 if _fast_forced != 0 else 0
@@ -23257,6 +23355,23 @@ func _do_action(action: String) -> void:
 			_show_appraisal("item")
 		"analyze-list":
 			_show_appraisal("magic")
+		"quest-memo":
+			_show_quest_memo()
+		"quest-detect-toggle":
+			_quest_detect = not _quest_detect
+			_save_config()
+			_refresh_quest_ui()
+		"quest-popup-toggle":
+			_quest_popup_enabled = not _quest_popup_enabled
+			if not _quest_popup_enabled:
+				_quest_popup_queue.clear()
+				_quest_popup_current = ""
+			_save_config()
+			_refresh_quest_ui()
+		"quest-objective-toggle":
+			_quest_objective_enabled = not _quest_objective_enabled
+			_save_config()
+			_refresh_quest_ui()
 		"say-all-tabs":
 			_ask("全タブ発言", "すべてのタブに送る発言",
 				func(a: String, _b: String) -> void:
@@ -24070,14 +24185,15 @@ func _show_log_copy_popup() -> void:
 	var popup := PopupMenu.new()
 	popup.add_theme_font_size_override("font_size", _menu_font_size)
 	var items := ["タグ付きでコピー", "タグ無しでコピー", "時刻を削除してコピー",
-		"名前を削除してコピー", "タグを無効化してコピー", "-", "発言欄にコピー", "発言する"]
+		"名前を削除してコピー", "タグを無効化してコピー", "-", "発言欄にコピー", "発言する",
+		"-", "クエストメモに追加"]
 	for i in items.size():
 		if items[i] == "-":
 			popup.add_separator()
 		else:
 			popup.add_item(items[i], i)
 			_set_popup_icon(popup, popup.get_item_index(i),
-				"Talk" if i == 7 else "LogCopy")
+				"Talk" if i == 7 else ("QuestMemo" if i == 9 else "LogCopy"))
 	popup.id_pressed.connect(func(id: int) -> void:
 		var text := _log_copy_text(id)
 		if id in [0, 1, 2, 3, 4]:
@@ -24091,6 +24207,8 @@ func _show_log_copy_popup() -> void:
 "):
 				if line.strip_edges() != "":
 					_send_command(line)
+		elif id == 9:
+			_quest_add_from_log()
 	)
 	_ui_layer.add_child(popup)
 	_wire_popup(popup)
@@ -25038,6 +25156,9 @@ func _handle_key(k: InputEventKey) -> bool:
 		if not shift and code == "KeyH":
 			_send_command("hi")
 			return true
+		if not shift and code == "KeyQ":
+			_show_quest_memo()
+			return true
 		if not shift and code == "KeyT":
 			_log("3D表示は北固定の盤面をカメラで回します（回転マップは2D項目のため除外）")
 			return true
@@ -25949,6 +26070,446 @@ func _show_appraisal(kind: String) -> void:
 			return _appraisal_store(k).export_philly_to_dir(dir))
 	window.show_viewer()
 
+
+
+
+# ------------------------------------------------------------ quest memo
+
+func _quest_settings() -> Dictionary:
+	return {"detect": _quest_detect, "red": _quest_detect_red,
+			"item": _quest_detect_item, "request": _quest_detect_request,
+			"popup": _quest_popup_enabled,
+			"objective": _quest_objective_enabled}
+
+
+func _apply_quest_settings(settings: Dictionary) -> void:
+	_quest_detect = bool(settings.get("detect", true))
+	_quest_detect_red = bool(settings.get("red", true))
+	_quest_detect_item = bool(settings.get("item", true))
+	_quest_detect_request = bool(settings.get("request", true))
+	_quest_popup_enabled = bool(settings.get("popup", true))
+	_quest_objective_enabled = bool(settings.get("objective", true))
+	if not _quest_popup_enabled:
+		_quest_popup_queue.clear()
+		_quest_popup_current = ""
+	_save_config()
+	_refresh_menu_checks()
+	_refresh_quest_ui()
+
+
+func _load_quest_regexp() -> void:
+	if _quest_store == null:
+		return
+	_quest_store.load_custom_patterns(
+			_load_config_text("QuestMemoRegexp.ini", ""))
+
+
+func _quest_hostport(tab: Dictionary) -> String:
+	var host := String(tab.get("host", "")).strip_edges()
+	var port := int(tab.get("port", 0))
+	if host.is_empty() and _host_edit != null:
+		host = _host_edit.text.strip_edges()
+	if port <= 0 and _port_edit != null \
+			and _port_edit.text.strip_edges().is_valid_int():
+		port = int(_port_edit.text.strip_edges())
+	if host.is_empty():
+		return ""
+	return host + ":" + str(port) if port > 0 else host
+
+
+func _sync_quest_context(begin_burst: bool = false) -> void:
+	## Character x world bundle follows the active tab.  Called
+	## at startup, login, land/area notice, gate transfer, tab
+	## switch and config reload, so settings and the pinned
+	## objective are already applied at each transition (no
+	## OFF->ON toggle cycle).  Character folder name wins over
+	## the character name, as with log file names.
+	if _quest_store == null:
+		return
+	var tab := _ensure_tab() if not _tabs.is_empty() else {}
+	var folder := _character_folder_for_tab(tab) \
+			if not tab.is_empty() else ""
+	var name := _self_name
+	if name.is_empty():
+		name = String(tab.get("self", tab.get("title", "")))
+	if name == "未接続":
+		name = ""
+	_quest_store.bind(PhiQuestMemo.char_key_for(folder, name))
+	_quest_store.set_context(_quest_hostport(tab), _world_name, _area_name)
+	if begin_burst:
+		_quest_store.begin_burst()
+	_refresh_quest_ui()
+	if _quest_window != null and _quest_window.visible:
+		_bind_quest_window()
+
+
+func _feed_quest_line(channel: String, plain: String, raw: String) -> void:
+	if _quest_store == null or not _online or not _quest_detect:
+		return
+	if _in_more:
+		return
+	var result := _quest_store.ingest_line(channel, plain, raw,
+			_self_name, _quest_settings())
+	if String(result.get("result", "")) == "added":
+		var entry: Dictionary = result.get("entry", {})
+		if _quest_popup_enabled and not entry.is_empty() \
+				and not (_quest_window != null and _quest_window.visible):
+			_quest_popup_queue.append(String(entry.get("id", "")))
+		_refresh_quest_ui()
+
+
+func _feed_quest_line_background(tab: Dictionary, plain: String,
+		raw: String) -> void:
+	## Background tabs collect candidates silently (no popup);
+	## the badge shows them when the tab becomes active.
+	if not _quest_detect or not bool(tab.get("online", false)):
+		return
+	var now := Time.get_ticks_msec()
+	if now < int(tab.get("quest_burst_until", 0)):
+		return
+	var recent: Array = tab.get("quest_recent", [])
+	recent.append(now)
+	while not recent.is_empty() \
+			and now - int(recent[0]) > PhiQuestMemo.FLOOD_WINDOW_MSEC:
+		recent.pop_front()
+	tab["quest_recent"] = recent
+	if recent.size() > PhiQuestMemo.FLOOD_LINE_LIMIT:
+		tab["quest_burst_until"] = now + PhiQuestMemo.FLOOD_SUPPRESS_MSEC
+		return
+	var body := plain.strip_edges()
+	if body.begins_with("/**/"):
+		body = body.substr(4)
+	var channel := "log"
+	if body.begins_with("[") and body.contains("] >"):
+		channel = "priv"
+	elif body.contains(" > ") and not body.begins_with("DM >"):
+		# Player speech in a background tab (the active tab
+		# classifies against its user list; here any non-DM
+		# speaker line is treated as talk and excluded).
+		channel = "talk"
+	var store := PhiQuestMemo.new(_app_dir().path_join("QuestMemo"))
+	store.load_custom_patterns(_load_config_text("QuestMemoRegexp.ini", ""))
+	var folder := _character_folder_for_tab(tab)
+	store.bind(PhiQuestMemo.char_key_for(folder,
+			String(tab.get("self", tab.get("title", "")))))
+	store.set_context(_quest_hostport(tab), String(tab.get("world", "")),
+			String(tab.get("area", "")))
+	store.ingest_line(channel, plain, raw, String(tab.get("self", "")),
+			_quest_settings(), now)
+
+
+func _quest_add_from_log() -> void:
+	_sync_quest_context()
+	var text := ""
+	if _log_label != null:
+		text = _log_label.get_selected_text().strip_edges()
+	if text.is_empty() and not _log_entries.is_empty():
+		text = String((_log_entries[_log_entries.size() - 1]
+				as Dictionary).get("plain", "")).strip_edges()
+	if text.is_empty():
+		_show_quest_memo()
+		return
+	var entry := _quest_store.add_manual(text)
+	if entry.is_empty():
+		_show_quest_memo()
+		return
+	_log_message("system", "クエストメモに追加しました: "
+			+ String(entry.get("title", "")))
+	_refresh_quest_ui()
+
+
+func _bind_quest_window() -> void:
+	if _quest_window == null:
+		return
+	_quest_window.bind(_quest_store, _self_name, _quest_settings(),
+			func() -> void: _refresh_quest_ui(),
+			func(settings: Dictionary) -> void:
+				_apply_quest_settings(settings))
+
+
+func _show_quest_memo(status_filter: String = "") -> void:
+	_sync_quest_context()
+	if _quest_window == null:
+		_quest_window = PhiQuestMemoWindow.new()
+		_quest_window.transparent = true
+		_quest_window.title_font = ThemeDB.fallback_font
+		_quest_window.title_size = _menu_font_size
+		_apply_tool_window_theme(_quest_window)
+		add_child(_quest_window)
+	_quest_window.title_size = _menu_font_size
+	_bind_quest_window()
+	if not status_filter.is_empty():
+		_quest_window.set_filter(status_filter)
+	_quest_window.show_viewer()
+
+
+func _build_quest_ui() -> void:
+	# Prominent dedicated button, TALK-button style: a wide
+	# pill beside TALK at the bottom-left, draggable, with a
+	# candidate-count badge.  Not buried in a menu.
+	_quest_button = Button.new()
+	_quest_button.text = "クエストメモ"
+	_quest_button.tooltip_text = _action_hint("QuestMemo")
+	_quest_button.focus_mode = Control.FOCUS_NONE
+	_quest_button.add_theme_font_size_override("font_size", 20)
+	var icon: Variant = _button_icon_sized("QuestMemo", 36)
+	if icon != null:
+		_quest_button.icon = icon
+		_quest_button.expand_icon = false
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.45, 0.28, 0.06, 0.94)
+	style.border_color = Color(0.95, 0.75, 0.30)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(999)
+	style.content_margin_left = 16
+	style.content_margin_right = 16
+	_quest_button.add_theme_stylebox_override("normal", style)
+	var hover := style.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.62, 0.40, 0.10, 0.97)
+	_quest_button.add_theme_stylebox_override("hover", hover)
+	var pressed := style.duplicate() as StyleBoxFlat
+	pressed.bg_color = Color(0.32, 0.19, 0.04, 0.98)
+	_quest_button.add_theme_stylebox_override("pressed", pressed)
+	for slot in ["font_color", "font_hover_color", "font_pressed_color"]:
+		_quest_button.add_theme_color_override(slot, Color(1, 0.95, 0.85))
+	_quest_button.gui_input.connect(_on_quest_button_input)
+	_ui_layer.add_child(_quest_button)
+	_quest_badge = Label.new()
+	_quest_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_quest_badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_quest_badge.add_theme_font_size_override("font_size", 16)
+	_quest_badge.add_theme_color_override("font_color", Color.WHITE)
+	var badge_style := StyleBoxFlat.new()
+	badge_style.bg_color = Color(0.85, 0.16, 0.16)
+	badge_style.set_corner_radius_all(999)
+	badge_style.content_margin_left = 7
+	badge_style.content_margin_right = 7
+	badge_style.content_margin_top = 1
+	badge_style.content_margin_bottom = 1
+	_quest_badge.add_theme_stylebox_override("normal", badge_style)
+	_quest_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_quest_badge.visible = false
+	_quest_button.add_child(_quest_badge)
+	# One-line objective: float UI under the menu bar, outside
+	# the HD-2D board treatment.  Click opens the memo window.
+	_quest_objective_panel = PanelContainer.new()
+	var obj_style := StyleBoxFlat.new()
+	obj_style.bg_color = Color(0.10, 0.12, 0.18, 0.82)
+	obj_style.border_color = Color(0.95, 0.75, 0.30, 0.85)
+	obj_style.set_border_width_all(1)
+	obj_style.set_corner_radius_all(8)
+	obj_style.content_margin_left = 12
+	obj_style.content_margin_right = 12
+	obj_style.content_margin_top = 5
+	obj_style.content_margin_bottom = 5
+	_quest_objective_panel.add_theme_stylebox_override("panel", obj_style)
+	_quest_objective_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_quest_objective_panel.mouse_default_cursor_shape = \
+			Control.CURSOR_POINTING_HAND
+	_quest_objective_panel.tooltip_text = "クエストメモを開く"
+	_quest_objective_label = Label.new()
+	_quest_objective_label.add_theme_font_size_override("font_size", 18)
+	_quest_objective_label.add_theme_color_override("font_color",
+			Color(1, 0.95, 0.85))
+	_quest_objective_label.clip_text = true
+	_quest_objective_panel.add_child(_quest_objective_label)
+	_quest_objective_panel.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton \
+				and (event as InputEventMouseButton).pressed \
+				and (event as InputEventMouseButton).button_index \
+				== MOUSE_BUTTON_LEFT:
+			_show_quest_memo())
+	_quest_objective_panel.visible = false
+	_ui_layer.add_child(_quest_objective_panel)
+	# Candidate confirmation popup at the bottom of the screen,
+	# clear of the character at board centre.  One at a time
+	# from the queue: 入れる / 入れない / 後で.
+	_quest_popup_panel = PanelContainer.new()
+	var pop_style := StyleBoxFlat.new()
+	pop_style.bg_color = Color(0.10, 0.12, 0.18, 0.94)
+	pop_style.border_color = Color(0.95, 0.75, 0.30)
+	pop_style.set_border_width_all(2)
+	pop_style.set_corner_radius_all(12)
+	pop_style.content_margin_left = 16
+	pop_style.content_margin_right = 16
+	pop_style.content_margin_top = 10
+	pop_style.content_margin_bottom = 12
+	_quest_popup_panel.add_theme_stylebox_override("panel", pop_style)
+	_quest_popup_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var pop_box := VBoxContainer.new()
+	pop_box.add_theme_constant_override("separation", 6)
+	_quest_popup_panel.add_child(pop_box)
+	var pop_title := Label.new()
+	pop_title.text = "クエストメモに入れますか？"
+	pop_title.add_theme_font_size_override("font_size", 20)
+	pop_title.add_theme_color_override("font_color", Color(1, 0.90, 0.65))
+	pop_box.add_child(pop_title)
+	_quest_popup_body = Label.new()
+	_quest_popup_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_quest_popup_body.max_lines_visible = 4
+	_quest_popup_body.clip_text = true
+	_quest_popup_body.text_overrun_behavior = \
+			TextServer.OVERRUN_TRIM_ELLIPSIS
+	_quest_popup_body.add_theme_font_size_override("font_size", 17)
+	_quest_popup_body.add_theme_color_override("font_color", Color.WHITE)
+	pop_box.add_child(_quest_popup_body)
+	var pop_row := HBoxContainer.new()
+	pop_row.add_theme_constant_override("separation", 8)
+	pop_row.alignment = BoxContainer.ALIGNMENT_END
+	pop_box.add_child(pop_row)
+	for spec_v in [["入れる", "adopt"], ["入れない", "reject"],
+			["後で", "later"]]:
+		var spec: Array = spec_v
+		var b := Button.new()
+		b.text = String(spec[0])
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(110, 40)
+		b.add_theme_font_size_override("font_size", 18)
+		UiStyle.apply_metal_button(b)
+		var action := String(spec[1])
+		b.pressed.connect(func() -> void: _quest_popup_answer(action))
+		pop_row.add_child(b)
+	_quest_popup_panel.visible = false
+	_ui_layer.add_child(_quest_popup_panel)
+
+
+func _on_quest_button_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mb.pressed:
+			_quest_dragging = true
+			_quest_moved = false
+			_quest_offset = mb.global_position - _quest_button.global_position
+		else:
+			if _quest_dragging and not _quest_moved:
+				# With waiting candidates, open on the candidate
+				# list so they can be sorted in one place.
+				_show_quest_memo(PhiQuestMemo.STATUS_CANDIDATE
+						if _quest_store != null
+						and _quest_store.candidate_count() > 0 else "")
+			elif _quest_dragging and _quest_moved:
+				_save_config()
+			_quest_dragging = false
+		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseMotion and _quest_dragging:
+		var mm := event as InputEventMouseMotion
+		var target := mm.global_position - _quest_offset
+		if target.distance_to(_quest_button.position) > 4.0:
+			_quest_moved = true
+		_quest_button.position = target
+		_quest_pos_cfg = target
+		get_viewport().set_input_as_handled()
+
+
+func _quest_popup_answer(action: String) -> void:
+	var entry_id := _quest_popup_current
+	_quest_popup_current = ""
+	if _quest_store != null and not entry_id.is_empty():
+		if action == "adopt":
+			_quest_store.adopt(entry_id)
+			_log_message("system", "クエストメモに入れました")
+		elif action == "reject":
+			_quest_store.reject(entry_id)
+		# "later" keeps the candidate; the badge remains.
+	_refresh_quest_ui()
+
+
+func _layout_quest_ui(area: Rect2) -> void:
+	if _quest_button != null:
+		var w := clampf(float(_ui_size() * 9), 170.0, 230.0)
+		var h := clampf(float(_ui_size() * 3 + 16), 54.0, 76.0)
+		_quest_button.custom_minimum_size = Vector2(w, h)
+		_quest_button.size = Vector2(w, h)
+		_quest_button.add_theme_font_size_override("font_size",
+				clampi(_ui_size() + 2, 16, 24))
+		if _quest_pos_cfg.x >= 0.0 and not _quest_moved:
+			_quest_button.position = _quest_pos_cfg
+		elif not _quest_moved:
+			# Beside TALK (bottom-left), same baseline.
+			var talk_w := _talk_button.size.x \
+					if _talk_button != null else 100.0
+			_quest_button.position = Vector2(
+					area.position.x + 10.0 + talk_w + 12.0,
+					area.position.y + area.size.y - h - 10.0)
+		_quest_button.position = Vector2(
+				clampf(_quest_button.position.x, area.position.x,
+						area.position.x + maxf(0.0, area.size.x - w)),
+				clampf(_quest_button.position.y, area.position.y,
+						area.position.y + maxf(0.0, area.size.y - h)))
+		_quest_button.modulate = Color(1, 1, 1, 1.0 if _online else 0.75)
+		if _quest_badge != null and _quest_badge.visible:
+			_quest_badge.reset_size()
+			_quest_badge.position = Vector2(
+					w - _quest_badge.size.x + 6.0, -10.0)
+	if _quest_objective_panel != null \
+			and _quest_objective_panel.visible:
+		var ow := minf(680.0, area.size.x - 24.0)
+		_quest_objective_panel.size = Vector2(ow,
+				_quest_objective_panel.get_combined_minimum_size().y)
+		_quest_objective_panel.position = Vector2(
+				area.position.x + (area.size.x - ow) / 2.0,
+				area.position.y + 8.0)
+	if _quest_popup_panel != null and _quest_popup_panel.visible:
+		var pw := minf(720.0, area.size.x - 24.0)
+		# Autowrap label minimum height is computed at its
+		# minimum width (547px tall in the self-test), which
+		# would cover the character.  Size the panel from the
+		# text length instead: title + wrapped body + buttons.
+		_quest_popup_body.custom_minimum_size = Vector2(pw - 32.0, 24.0)
+		var body_chars := _quest_popup_body.text.length()
+		var chars_per_line := maxi(12, int((pw - 32.0) / 17.0))
+		var body_lines := clampi(
+				int(ceil(float(body_chars) / float(chars_per_line)))
+				+ _quest_popup_body.text.count("\n"), 1, 4)
+		_quest_popup_panel.size = Vector2(pw,
+				104.0 + float(body_lines) * 24.0)
+		# Bottom of the map area: clear of the character at
+		# board centre, above the status band.
+		_quest_popup_panel.position = Vector2(
+				area.position.x + (area.size.x - pw) / 2.0,
+				area.position.y + area.size.y
+				- _quest_popup_panel.size.y - 12.0)
+
+
+func _refresh_quest_ui() -> void:
+	if _quest_store == null or _quest_button == null:
+		return
+	var candidates := _quest_store.candidate_count()
+	if _quest_badge != null:
+		_quest_badge.text = str(candidates)
+		_quest_badge.visible = candidates > 0
+	# Objective line.
+	var pinned := _quest_store.pinned_entry()
+	var show_objective := _quest_objective_enabled and _online \
+			and not pinned.is_empty()
+	if _quest_objective_panel != null:
+		_quest_objective_panel.visible = show_objective
+		if show_objective:
+			_quest_objective_label.text = "今の目的: " \
+					+ String(pinned.get("title", ""))
+			_quest_objective_panel.move_to_front()
+	# Confirmation popup: one candidate at a time.
+	if _quest_popup_panel != null:
+		if _quest_popup_current.is_empty():
+			while not _quest_popup_queue.is_empty():
+				var next_id := String(_quest_popup_queue.pop_front())
+				var entry := _quest_store.find_entry(next_id)
+				if not entry.is_empty() and String(
+						entry.get("status", "")) \
+						== PhiQuestMemo.STATUS_CANDIDATE:
+					_quest_popup_current = next_id
+					_quest_popup_body.text = String(entry.get("body", ""))
+					break
+		var show_popup := _quest_popup_enabled and _online \
+				and not _quest_popup_current.is_empty()
+		_quest_popup_panel.visible = show_popup
+		if show_popup:
+			_quest_popup_panel.move_to_front()
+	_layout_quest_ui(_map_area_rect())
+	if _quest_window != null and _quest_window.visible:
+		_quest_window.refresh()
 
 
 func _maybe_bubble(plain: String) -> void:
@@ -29047,7 +29608,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.15")
+	check.call("version", VERSION == "0.3.0")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -29768,9 +30329,9 @@ func _run_test_v012() -> void:
 		and PhiVersion.about_text().contains("Godot "))
 	check.call("update check tag fallback",
 		PhiaFeatures.parse_latest_tag(
-			'[{"name":"v0.1.9"},{"name":"v0.3.0"},{"name":"test"}]')
-			== "v0.3.0"
-		and PhiaFeatures.version_is_newer("v0.3.0", VERSION)
+			'[{"name":"v0.1.9"},{"name":"v0.4.0"},{"name":"test"}]')
+			== "v0.4.0"
+		and PhiaFeatures.version_is_newer("v0.4.0", VERSION)
 		and not PhiaFeatures.version_is_newer("v" + VERSION, VERSION))
 	check.call("shortcut dialog NeoPHI contents",
 		sc_joined.contains("Alt+G") and sc_joined.contains("リスト")
@@ -30104,6 +30665,7 @@ func _run_test_v012() -> void:
 	_config_file_path = audit_cfg_path
 	var audit_toggle_ok := true
 	for audit_action in ["Loud", "LogScrollStop", "AutoMap",
+			"QuestMemoDetect", "QuestMemoPopup", "QuestMemoObjective",
 			"DispMagic", "LogImage", "PlayBGM", "PlaySE", "PlaySoundUrl",
 			"MasterMagicAlways", "LogAutoSave", "LogSaveHtml",
 			"LogDeleteFilter", "CameraFix", "Roof",
@@ -32652,6 +33214,240 @@ func _run_test_v012() -> void:
 			and _action_defs().has("PlaySoundUrl")
 			and _menu_check_state("PlaySoundUrl") >= 0
 			and _menu_check_state("LogSaveToCharaDir") >= 0)
+	# Quest memo (2027-01-02): core, detection, popup, button,
+	# objective, settings.  Isolated store under user://.
+	var quest_dir := "user://v012_quest"
+	DirAccess.make_dir_recursive_absolute(
+			ProjectSettings.globalize_path(quest_dir))
+	for quest_file in DirAccess.get_files_at(quest_dir):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(
+				quest_dir.path_join(quest_file)))
+	var qs := PhiQuestMemo.new(quest_dir)
+	qs.bind(PhiQuestMemo.char_key_for("/tmp/01_Test.chara", "Test"))
+	qs.set_context("example.invalid:20017", "TestWorld", "Town")
+	check.call("quest char key folder wins",
+			qs.char_key() == "01_Test"
+			and PhiQuestMemo.char_key_for("", "Test") == "Test"
+			and PhiQuestMemo.world_key_for("EXAMPLE.invalid:20017",
+					"TestWorld") == "example.invalid:20017|TestWorld")
+	var q_manual := qs.add_manual("村長 > 薬草を持ってきてほしい")
+	check.call("quest manual add with context",
+			not q_manual.is_empty()
+			and String(q_manual.get("status", "")) == "active"
+			and String(q_manual.get("world", "")) == "TestWorld"
+			and String(q_manual.get("area", "")) == "Town"
+			and FileAccess.file_exists(qs.file_path()))
+	check.call("quest manual dedup",
+			String(qs.add_manual("村長 > 薬草を持ってきてほしい")
+					.get("id", "")) == String(q_manual.get("id", ""))
+			and int(qs.counts().get("active", 0)) == 1)
+	var q_opts := {"detect": true, "red": true, "item": true,
+			"request": true}
+	var q_red := qs.ingest_line("log", "合言葉は /*red*/あいことば",
+			"合言葉は /*red*/あいことば/*.*/", "Test", q_opts, 100000)
+	var q_item := qs.ingest_line("log", "DM > 銀の鍵 が現れました",
+			"DM > 銀の鍵 が現れました", "Test", q_opts, 100100)
+	var q_req := qs.ingest_line("log", "老人 > 娘を探してほしい",
+			"老人 > 娘を探してほしい", "Test", q_opts, 100200)
+	check.call("quest detect red item request",
+			String(q_red.get("kind", "")) == "red"
+			and String(q_item.get("kind", "")) == "item"
+			and String(q_req.get("kind", "")) == "request"
+			and qs.candidate_count() == 3)
+	check.call("quest detect excludes self priv system talk",
+			String(qs.ingest_line("talk", "Test > 頼みたい",
+					"Test > 頼みたい", "Test", q_opts, 100300)
+					.get("result", "")) == "none"
+			and String(qs.ingest_line("priv", "[A] > 頼みたい",
+					"[A] > 頼みたい", "Test", q_opts, 100400)
+					.get("result", "")) == "none"
+			and String(qs.ingest_line("system", "頼みたい",
+					"頼みたい", "Test", q_opts, 100500)
+					.get("result", "")) == "none"
+			and String(qs.ingest_line("log", "Test > 頼みたい",
+					"Test > 頼みたい", "Test", q_opts, 100600)
+					.get("result", "")) == "none")
+	var q_merge := qs.ingest_line("log", "DM > 銀の鍵 が現れました",
+			"DM > 銀の鍵 が現れました", "Test", q_opts, 100700)
+	check.call("quest candidate dedup merges count",
+			String(q_merge.get("result", "")) == "merged"
+			and int((q_merge.get("entry", {}) as Dictionary)
+					.get("count", 0)) == 2
+			and qs.candidate_count() == 3)
+	qs.begin_burst(200000)
+	check.call("quest login burst suppressed",
+			String(qs.ingest_line("log", "頼みたいことがある",
+					"頼みたいことがある", "Test", q_opts, 200100)
+					.get("result", "")) == "suppressed")
+	var q_req_id := String((q_req.get("entry", {}) as Dictionary)
+			.get("id", ""))
+	check.call("quest reject remembered",
+			qs.reject(q_req_id)
+			and String(qs.ingest_line("log", "老人 > 娘を探してほしい",
+					"老人 > 娘を探してほしい", "Test", q_opts, 300000)
+					.get("result", "")) == "rejected")
+	var q_item_id := String((q_item.get("entry", {}) as Dictionary)
+			.get("id", ""))
+	check.call("quest adopt pin objective",
+			qs.adopt(q_item_id) and qs.set_pinned(q_item_id, true)
+			and String(qs.pinned_entry().get("id", "")) == q_item_id)
+	check.call("quest done reopen duplicate edit",
+			qs.set_status(q_item_id, PhiQuestMemo.STATUS_DONE)
+			and qs.pinned_entry().is_empty()
+			and qs.set_status(q_item_id, PhiQuestMemo.STATUS_ACTIVE)
+			and qs.update_entry(q_item_id,
+					{"title": "銀の鍵", "note": "地下で使う"})
+			and not qs.duplicate_entry(q_item_id).is_empty())
+	qs.load_custom_patterns("説明\n/合言葉は.+/\n/壊れた(/")
+	check.call("quest custom regexp",
+			qs.custom_pattern_count() == 1 and qs.custom_bad_count == 1
+			and qs.detect_kind("log", "合言葉は星空だ", "合言葉は星空だ",
+					"Test", q_opts) == "regexp"
+			and FileAccess.file_exists(_app_dir().path_join(
+					"Config/QuestMemoRegexp.ini.sample")))
+	for i in 55:
+		qs.add_candidate("候補テスト %d 頼みたい" % i, "request")
+	check.call("quest candidate cap",
+			qs.candidate_count() == PhiQuestMemo.MAX_CANDIDATES_PER_WORLD)
+	var q_export := qs.export_to_file(quest_dir.path_join("export.json"))
+	var qs2 := PhiQuestMemo.new(quest_dir)
+	qs2.bind("02_Test")
+	qs2.set_context("example.invalid:20017", "TestWorld", "Town")
+	var q_import := qs2.import_from_file(quest_dir.path_join("export.json"))
+	var q_import2 := qs2.import_from_file(quest_dir.path_join("export.json"))
+	check.call("quest export import merge",
+			bool(q_export.get("ok", false))
+			and bool(q_import.get("ok", false))
+			and int(q_import.get("added", 0)) > 0
+			and int(q_import2.get("added", 0)) == 0)
+	qs.set_context("other.invalid:20024", "OtherWorld", "Field")
+	check.call("quest world separation",
+			qs.entries().is_empty() and not qs.entries(true).is_empty())
+	# UI wiring with the isolated store swapped in.
+	var quest_saved_store := _quest_store
+	var quest_saved_online := _online
+	var quest_saved_self := _self_name
+	var quest_saved_world := _world_name
+	var quest_saved_area := _area_name
+	_quest_store = PhiQuestMemo.new(quest_dir)
+	_quest_store.bind("Test")
+	_quest_store.set_context("example.invalid:20017", "TestWorld", "Town")
+	_online = true
+	_self_name = "Test"
+	_world_name = "TestWorld"
+	_area_name = "Town"
+	var quest_tab := _ensure_tab()
+	var quest_saved_tab := {"host": quest_tab.get("host", ""),
+			"port": quest_tab.get("port", 0),
+			"chara_dir": quest_tab.get("chara_dir", ""),
+			"self": quest_tab.get("self", "")}
+	quest_tab["host"] = "example.invalid"
+	quest_tab["port"] = 20017
+	quest_tab["chara_dir"] = ""
+	quest_tab["self"] = "Test"
+	_quest_popup_queue.clear()
+	_quest_popup_current = ""
+	_quest_store.add_candidate("既存候補 頼みたい", "request")
+	_refresh_quest_ui()
+	_layout_neophi_chrome()
+	var quest_area := _map_area_rect()
+	check.call("quest button prominent beside talk with badge",
+			_quest_button != null and _quest_button.visible
+			and _quest_button.text == "クエストメモ"
+			and _quest_badge.visible
+			and _quest_button.position.y + _quest_button.size.y
+					> quest_area.position.y + quest_area.size.y * 0.7)
+	_feed_quest_line("log", "巫女 > 神殿の鐘を鳴らしてほしい",
+			"巫女 > 神殿の鐘を鳴らしてほしい")
+	_layout_neophi_chrome()
+	print("PHIA quest popup rect: ", _quest_popup_panel.position,
+			" ", _quest_popup_panel.size, " area=", quest_area,
+			" visible=", _quest_popup_panel.visible)
+	check.call("quest popup bottom clear of centre",
+			_quest_popup_panel.visible
+			and _quest_popup_body.text.contains("神殿の鐘")
+			and _quest_popup_panel.position.y
+					> quest_area.position.y + quest_area.size.y * 0.55
+			and absf(_quest_popup_panel.position.x
+					+ _quest_popup_panel.size.x / 2.0
+					- (quest_area.position.x + quest_area.size.x / 2.0))
+					< 2.0)
+	_quest_popup_answer("adopt")
+	check.call("quest popup adopt",
+			not _quest_popup_panel.visible
+			and int(_quest_store.counts().get("active", 0)) >= 1)
+	_feed_quest_line("log", "巫女 > 供物を届けてほしい",
+			"巫女 > 供物を届けてほしい")
+	_quest_popup_answer("later")
+	check.call("quest popup later keeps candidate",
+			not _quest_popup_panel.visible
+			and _quest_store.candidate_count() > 0)
+	var q_pin := _quest_store.add_manual("今の目的テスト")
+	_quest_store.set_pinned(String(q_pin.get("id", "")), true)
+	_refresh_quest_ui()
+	_layout_neophi_chrome()
+	check.call("quest objective line shows pinned",
+			_quest_objective_panel.visible
+			and _quest_objective_label.text.contains("今の目的テスト")
+			and _quest_objective_panel.position.y
+					< quest_area.position.y + 60.0)
+	_log_entries.append({"channel": "log", "prefix": "",
+			"plain": "右クリック取り込みテスト", "raw": "右クリック取り込みテスト",
+			"display": "右クリック取り込みテスト", "time": "12:00",
+			"save_time": "12:00:00"})
+	_quest_add_from_log()
+	var quest_log_added := false
+	for qe_v in _quest_store.entries(false, "active"):
+		if String((qe_v as Dictionary).get("body", "")).contains(
+				"右クリック取り込み"):
+			quest_log_added = true
+	check.call("quest log add", quest_log_added)
+	_show_quest_memo(PhiQuestMemo.STATUS_CANDIDATE)
+	check.call("quest window candidates and menu actions",
+			_quest_window != null and _quest_window.visible
+			and _quest_window.filter_status()
+					== PhiQuestMemo.STATUS_CANDIDATE
+			and _quest_window.shown_count() > 0
+			and _action_defs().has("QuestMemo")
+			and _menu_check_state("QuestMemoDetect") >= 0
+			and _menu_check_state("QuestMemoObjective") >= 0)
+	_quest_window.hide()
+	var quest_saved_cfg := _config_file_path
+	_config_file_path = "user://v012_quest.ini"
+	_apply_quest_settings({"detect": false, "red": true, "item": true,
+			"request": true, "popup": false, "objective": false})
+	var quest_cfg := ConfigFile.new()
+	var quest_cfg_ok := quest_cfg.load(_config_file_path) == OK \
+			and not bool(quest_cfg.get_value("phia", "quest_detect", true)) \
+			and not bool(quest_cfg.get_value("QuestMemo", "popup", true)) \
+			and not _quest_objective_panel.visible
+	_apply_quest_settings({"detect": true, "red": true, "item": true,
+			"request": true, "popup": true, "objective": true})
+	_config_file_path = quest_saved_cfg
+	# _save_config left a last_config_path pointer to the
+	# isolated test file in the default config; point it back
+	# so the next launch / test run is not polluted.
+	var quest_pointer := ConfigFile.new()
+	if quest_pointer.load(_default_config_path()) == OK:
+		quest_pointer.set_value("phia", "last_config_path",
+				quest_saved_cfg)
+		quest_pointer.save(_default_config_path())
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(
+			"user://v012_quest.ini"))
+	check.call("quest settings saved and applied", quest_cfg_ok
+			and _quest_detect and _quest_popup_enabled)
+	quest_tab["host"] = quest_saved_tab["host"]
+	quest_tab["port"] = quest_saved_tab["port"]
+	quest_tab["chara_dir"] = quest_saved_tab["chara_dir"]
+	quest_tab["self"] = quest_saved_tab["self"]
+	_quest_store = quest_saved_store
+	_online = quest_saved_online
+	_self_name = quest_saved_self
+	_world_name = quest_saved_world
+	_area_name = quest_saved_area
+	_quest_popup_queue.clear()
+	_quest_popup_current = ""
+	_sync_quest_context()
 	_show_connect_dialog(-1)
 	_log_message("system", "PHIA v" + VERSION + " テストログ /*color=cyan*/色付き/*.*/ https://example.invalid/")
 	print("PHIA v012 test: failures=", failures.size(), " ", failures)
