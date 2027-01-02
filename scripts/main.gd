@@ -23951,13 +23951,21 @@ func _log_save_body(entry: Dictionary) -> String:
 
 
 func _log_char_name() -> String:
+	# Log file base name. When the character folder is known,
+	# its name (01_Test.chara -> 01_Test) wins over the
+	# character name, so same-name characters in different
+	# folders do not mix into one daily log (NeoPHI parity).
+	var folder := ""
+	if not _tabs.is_empty():
+		folder = _character_folder_for_tab(_tabs[_active_tab])
 	if _self_name != "":
-		return _self_name
+		return PhiLogFile.file_base_name(_self_name, folder)
 	var tab := _ensure_tab() if not _tabs.is_empty() else {}
 	var host := String(tab.get("host", ""))
 	if host != "":
-		return host + "_" + str(int(tab.get("port", 0)))
-	return "character"
+		return PhiLogFile.file_base_name(
+				host + "_" + str(int(tab.get("port", 0))), folder)
+	return PhiLogFile.file_base_name("character", folder)
 
 
 func _autosave_log_entry(entry: Dictionary) -> void:
@@ -29039,7 +29047,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.2.14")
+	check.call("version", VERSION == "0.2.15")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -32515,14 +32523,22 @@ func _run_test_v012() -> void:
 	# <chara>/logs (created on write), not the chara root.
 	_log_save_mode = "chara"
 	(_tabs[0] as Dictionary)["chara_dir"] = chara_dir
+	# Same-name characters: the log file base is the folder
+	# name (01_Test), not the character name (Test).
+	var saved_self_name := _self_name
+	_self_name = "Test"
+	var log_base := _log_char_name()
+	_self_name = saved_self_name
 	var auto_ok := PhiLogFile.append_lines(_effective_log_dir(),
-			"Test", false, ["auto line"])
+			log_base, false, ["auto line"])
 	var manual_path := PhiLogFile.save_buffer(_effective_log_dir(),
-			"Test", false, ["manual line"])
+			log_base, false, ["manual line"])
 	var auto_path := PhiLogFile.log_path(
-			chara_dir.path_join("logs"), "Test", false)
+			chara_dir.path_join("logs"), "01_Test", false)
 	check.call("log save mode chara folder and fallback",
-			eff_chara == chara_dir.path_join("logs")
+			log_base == "01_Test"
+			and manual_path.get_file().begins_with("01_Test_")
+			and eff_chara == chara_dir.path_join("logs")
 			and auto_ok and FileAccess.file_exists(auto_path)
 			and manual_path.begins_with(
 					chara_dir.path_join("logs") + "/")
