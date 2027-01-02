@@ -802,6 +802,10 @@ var _quest_detect_item := true
 var _quest_detect_request := true
 var _quest_popup_enabled := true
 var _quest_objective_enabled := true
+var _quest_bg_stores: Dictionary = {}  # char|world -> store (context buffer)
+var _quest_bg_mtimes: Dictionary = {}
+var _quest_hi_until_msec := 0
+var _quest_action_until_msec := 0
 var _bubbles: Dictionary = {}
 var _bubble_faced_anchor: Node3D = null
 var _in_more := false  # #more..#end-more (board search / documents): never speech
@@ -19190,6 +19194,12 @@ func _build_feature_panels() -> void:
 
 
 func _send_command(cmd: String) -> void:
+	if cmd.strip_edges() in ["hi", _alt_g_word]:
+		_quest_hi_until_msec = Time.get_ticks_msec() + 60000
+	if cmd.strip_edges() in ["hi", _alt_g_word, "read", "check",
+			"look", "search"]:
+		# Switch-proxy signal for quest detection.
+		_quest_action_until_msec = Time.get_ticks_msec() + 30000
 	if _online and _net != null:
 		for line in cmd.split("\n"):
 			_net.send_line(line)
@@ -24254,6 +24264,11 @@ func _submit_chat_text(text: String, party: bool) -> void:
 			out = "/**/" + out
 	elif party and _party_ctrl:
 		out = "+" + out
+	if text.strip_edges() in ["hi", _alt_g_word]:
+		_quest_hi_until_msec = Time.get_ticks_msec() + 60000
+	if text.strip_edges() in ["hi", _alt_g_word, "read", "check",
+			"look", "y", "n"]:
+		_quest_action_until_msec = Time.get_ticks_msec() + 30000
 	if _online and _net != null:
 		_net.send_line(out)
 	_advance_chat_history()
@@ -26075,11 +26090,35 @@ func _show_appraisal(kind: String) -> void:
 
 # ------------------------------------------------------------ quest memo
 
-func _quest_settings() -> Dictionary:
+func _quest_settings(tab: Dictionary = {}) -> Dictionary:
+	# Chat guard inputs: known player names, known NPC/object
+	# names and whether hi was just sent.  Bare "名前 > 本文"
+	# from an unknown speaker is treated as player chat.
+	var players: Array = []
+	var npcs: Array = []
+	var hi_recent := false
+	if tab.is_empty():
+		for u_v in _users:
+			players.append(String((u_v as Dictionary).get("name", "")))
+		for key in _actor_nodes:
+			npcs.append(String(key).split("|")[0])
+		for key in _obj_holders:
+			var obj_name := String(
+					(_obj_holders[key] as Dictionary).get("name", ""))
+			if not obj_name.is_empty():
+				npcs.append(obj_name)
+		hi_recent = Time.get_ticks_msec() < _quest_hi_until_msec
+	else:
+		for u_v in tab.get("users", []):
+			players.append(String((u_v as Dictionary).get("name", "")))
 	return {"detect": _quest_detect, "red": _quest_detect_red,
 			"item": _quest_detect_item, "request": _quest_detect_request,
 			"popup": _quest_popup_enabled,
-			"objective": _quest_objective_enabled}
+			"objective": _quest_objective_enabled,
+			"chat_guard": true, "players": players, "npcs": npcs,
+			"hi_recent": hi_recent,
+			"action_recent": tab.is_empty()
+					and Time.get_ticks_msec() < _quest_action_until_msec}
 
 
 func _apply_quest_settings(settings: Dictionary) -> void:
@@ -26155,6 +26194,10 @@ func _feed_quest_line(channel: String, plain: String, raw: String) -> void:
 		if _quest_popup_enabled and not entry.is_empty() \
 				and not (_quest_window != null and _quest_window.visible):
 			_quest_popup_queue.append(String(entry.get("id", "")))
+	if String(result.get("result", "")) in ["added", "merged"]:
+		# merged: follow-up context was appended to an existing
+		# candidate / active memo; refresh so a showing popup
+		# body and the badge / window follow without a new popup.
 		_refresh_quest_ui()
 
 
@@ -26183,19 +26226,40 @@ func _feed_quest_line_background(tab: Dictionary, plain: String,
 	if body.begins_with("[") and body.contains("] >"):
 		channel = "priv"
 	elif body.contains(" > ") and not body.begins_with("DM >"):
-		# Player speech in a background tab (the active tab
-		# classifies against its user list; here any non-DM
-		# speaker line is treated as talk and excluded).
-		channel = "talk"
-	var store := PhiQuestMemo.new(_app_dir().path_join("QuestMemo"))
-	store.load_custom_patterns(_load_config_text("QuestMemoRegexp.ini", ""))
+		# Player speech only when the sender is a known user of
+		# this tab (or self); NPC "名前 > ..." dialogue is a
+		# quest-memo target like on the active tab.
+		var sender := body.split(" > ")[0].strip_edges()
+		if sender == String(tab.get("self", "")):
+			channel = "talk"
+		else:
+			for u_v in tab.get("users", []):
+				if String((u_v as Dictionary).get("name", "")) == sender:
+					channel = "talk"
+					break
 	var folder := _character_folder_for_tab(tab)
-	store.bind(PhiQuestMemo.char_key_for(folder,
-			String(tab.get("self", tab.get("title", "")))))
+	var char_key := PhiQuestMemo.char_key_for(folder,
+			String(tab.get("self", tab.get("title", ""))))
+	var bg_key := char_key + "|" + _quest_hostport(tab) + "|" \
+			+ String(tab.get("world", ""))
+	# Reuse the store so its recent-log context buffer and
+	# follow-up merge target survive across lines.
+	var store: PhiQuestMemo = _quest_bg_stores.get(bg_key)
+	if store == null:
+		store = PhiQuestMemo.new(_app_dir().path_join("QuestMemo"))
+		store.bind(char_key)
+		_quest_bg_stores[bg_key] = store
+	var mtime := FileAccess.get_modified_time(store.file_path()) \
+			if not store.file_path().is_empty() else 0
+	if int(_quest_bg_mtimes.get(bg_key, -1)) not in [-1, mtime]:
+		store.reload_from_disk()
+	store.load_custom_patterns(_load_config_text("QuestMemoRegexp.ini", ""))
 	store.set_context(_quest_hostport(tab), String(tab.get("world", "")),
 			String(tab.get("area", "")))
 	store.ingest_line(channel, plain, raw, String(tab.get("self", "")),
-			_quest_settings(), now)
+			_quest_settings(tab), now)
+	_quest_bg_mtimes[bg_key] = FileAccess.get_modified_time(
+			store.file_path()) if not store.file_path().is_empty() else 0
 
 
 func _quest_add_from_log() -> void:
@@ -26244,25 +26308,30 @@ func _show_quest_memo(status_filter: String = "") -> void:
 
 
 func _build_quest_ui() -> void:
-	# Prominent dedicated button, TALK-button style: a wide
-	# pill beside TALK at the bottom-left, draggable, with a
-	# candidate-count badge.  Not buried in a menu.
+	# Dedicated round icon button beside TALK (same diameter),
+	# draggable with saved position, candidate-count badge.
+	# Not buried in a menu.
 	_quest_button = Button.new()
-	_quest_button.text = "クエストメモ"
-	_quest_button.tooltip_text = _action_hint("QuestMemo")
+	_quest_button.text = ""
+	_quest_button.tooltip_text = \
+			"クエストメモ [Alt+Q]\nドラッグで移動できます"
 	_quest_button.focus_mode = Control.FOCUS_NONE
-	_quest_button.add_theme_font_size_override("font_size", 20)
-	var icon: Variant = _button_icon_sized("QuestMemo", 36)
-	if icon != null:
-		_quest_button.icon = icon
-		_quest_button.expand_icon = false
+	var quest_tex: Texture2D = load("res://assets/quest.png") \
+			if ResourceLoader.exists("res://assets/quest.png") else null
+	if quest_tex != null:
+		_quest_button.icon = quest_tex
+		_quest_button.expand_icon = true
+	else:
+		_quest_button.text = "!"
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.45, 0.28, 0.06, 0.94)
 	style.border_color = Color(0.95, 0.75, 0.30)
 	style.set_border_width_all(2)
 	style.set_corner_radius_all(999)
-	style.content_margin_left = 16
-	style.content_margin_right = 16
+	style.content_margin_left = 10
+	style.content_margin_right = 10
+	style.content_margin_top = 10
+	style.content_margin_bottom = 10
 	_quest_button.add_theme_stylebox_override("normal", style)
 	var hover := style.duplicate() as StyleBoxFlat
 	hover.bg_color = Color(0.62, 0.40, 0.10, 0.97)
@@ -26418,12 +26487,15 @@ func _quest_popup_answer(action: String) -> void:
 
 func _layout_quest_ui(area: Rect2) -> void:
 	if _quest_button != null:
-		var w := clampf(float(_ui_size() * 9), 170.0, 230.0)
-		var h := clampf(float(_ui_size() * 3 + 16), 54.0, 76.0)
+		# Same diameter as the TALK round button.
+		var d := clampf(float(_ui_size() * 2 + 40), 68.0, 100.0) * 1.5
+		if _palette_icon_size > 0:
+			d *= float(_palette_icon_size + 4) \
+					/ float(maxi(_ui_size() + 20, 1))
+		var w := d
+		var h := d
 		_quest_button.custom_minimum_size = Vector2(w, h)
 		_quest_button.size = Vector2(w, h)
-		_quest_button.add_theme_font_size_override("font_size",
-				clampi(_ui_size() + 2, 16, 24))
 		if _quest_pos_cfg.x >= 0.0 and not _quest_moved:
 			_quest_button.position = _quest_pos_cfg
 		elif not _quest_moved:
@@ -26492,6 +26564,18 @@ func _refresh_quest_ui() -> void:
 			_quest_objective_panel.move_to_front()
 	# Confirmation popup: one candidate at a time.
 	if _quest_popup_panel != null:
+		if not _quest_popup_current.is_empty():
+			# Follow-up context may have been appended to the
+			# showing candidate; keep the popup body current.
+			var current_entry := _quest_store.find_entry(
+					_quest_popup_current)
+			if current_entry.is_empty() or String(
+					current_entry.get("status", "")) \
+					!= PhiQuestMemo.STATUS_CANDIDATE:
+				_quest_popup_current = ""
+			else:
+				_quest_popup_body.text = String(
+						current_entry.get("body", ""))
 		if _quest_popup_current.is_empty():
 			while not _quest_popup_queue.is_empty():
 				var next_id := String(_quest_popup_queue.pop_front())
@@ -29608,7 +29692,7 @@ func _run_test_v012() -> void:
 		print("PHIA v012 test: ", name, " ", "OK" if ok else "FAIL")
 		if not ok:
 			failures.append(name)
-	check.call("version", VERSION == "0.3.0")
+	check.call("version", VERSION == "0.3.1")
 	check.call("startup complete and title built first",
 		_startup_complete and _title_overlay != null
 		and _title_logo != null and _title_logo.texture != null)
@@ -33249,11 +33333,16 @@ func _run_test_v012() -> void:
 			"DM > 銀の鍵 が現れました", "Test", q_opts, 100100)
 	var q_req := qs.ingest_line("log", "老人 > 娘を探してほしい",
 			"老人 > 娘を探してほしい", "Test", q_opts, 100200)
+	# Item line right after a candidate merges into it as
+	# context (no separate candidate); the NPC request is new.
 	check.call("quest detect red item request",
 			String(q_red.get("kind", "")) == "red"
 			and String(q_item.get("kind", "")) == "item"
+			and String(q_item.get("result", "")) == "merged"
 			and String(q_req.get("kind", "")) == "request"
-			and qs.candidate_count() == 3)
+			and qs.candidate_count() == 2
+			and String((q_item.get("entry", {}) as Dictionary)
+					.get("body", "")).contains("銀の鍵"))
 	check.call("quest detect excludes self priv system talk",
 			String(qs.ingest_line("talk", "Test > 頼みたい",
 					"Test > 頼みたい", "Test", q_opts, 100300)
@@ -33271,9 +33360,7 @@ func _run_test_v012() -> void:
 			"DM > 銀の鍵 が現れました", "Test", q_opts, 100700)
 	check.call("quest candidate dedup merges count",
 			String(q_merge.get("result", "")) == "merged"
-			and int((q_merge.get("entry", {}) as Dictionary)
-					.get("count", 0)) == 2
-			and qs.candidate_count() == 3)
+			and qs.candidate_count() == 2)
 	qs.begin_burst(200000)
 	check.call("quest login burst suppressed",
 			String(qs.ingest_line("log", "頼みたいことがある",
@@ -33351,14 +33438,42 @@ func _run_test_v012() -> void:
 	_refresh_quest_ui()
 	_layout_neophi_chrome()
 	var quest_area := _map_area_rect()
-	check.call("quest button prominent beside talk with badge",
+	var quest_menu_icon: Variant = _fallback_action_icon("QuestMemo")
+	check.call("quest menu and large icons resolve",
+			quest_menu_icon != null
+			and (quest_menu_icon as Texture2D).get_width() == 64
+			and _button_icon_sized("QuestMemo", 24) != null
+			and _quest_button.icon != null
+			and _quest_button.icon.get_width() == 128
+			and ResourceLoader.exists("res://assets/quest.png")
+			and ResourceLoader.exists(
+					"res://assets/icons/QuestMemo.png"))
+	check.call("quest button icon beside talk with badge",
 			_quest_button != null and _quest_button.visible
-			and _quest_button.text == "クエストメモ"
+			and _quest_button.text == ""
+			and _quest_button.icon != null
+			and _quest_button.tooltip_text.contains("クエストメモ [Alt+Q]")
+			and _quest_button.tooltip_text.contains("ドラッグで移動できます")
+			and absf(_quest_button.size.x - _quest_button.size.y) < 1.0
+			and _talk_button != null
+			and absf(_quest_button.size.x - _talk_button.size.x) < 1.0
 			and _quest_badge.visible
 			and _quest_button.position.y + _quest_button.size.y
 					> quest_area.position.y + quest_area.size.y * 0.7)
-	_feed_quest_line("log", "巫女 > 神殿の鐘を鳴らしてほしい",
-			"巫女 > 神殿の鐘を鳴らしてほしい")
+	# Player chat with request wording must not candidate:
+	# known player, unknown bare "名前 >" speaker, priv form.
+	var quest_candidates_before := _quest_store.candidate_count()
+	_feed_quest_line("log", "Ringu > 薬草を持ってきてほしい",
+			"Ringu > 薬草を持ってきてほしい")
+	_feed_quest_line("log", "[Ringu] > 募集しています",
+			"[Ringu] > 募集しています")
+	_feed_quest_line("talk", "Ringu > お願いします",
+			"Ringu > お願いします")
+	check.call("quest player chat excluded",
+			_quest_store.candidate_count() == quest_candidates_before
+			and not _quest_popup_panel.visible)
+	_feed_quest_line("log", "巫女「神殿の鐘を鳴らしてほしい」",
+			"巫女「神殿の鐘を鳴らしてほしい」")
 	_layout_neophi_chrome()
 	print("PHIA quest popup rect: ", _quest_popup_panel.position,
 			" ", _quest_popup_panel.size, " area=", quest_area,
@@ -33372,12 +33487,33 @@ func _run_test_v012() -> void:
 					+ _quest_popup_panel.size.x / 2.0
 					- (quest_area.position.x + quest_area.size.x / 2.0))
 					< 2.0)
+	# Same-speaker follow-up while the popup is showing:
+	# appended to the same candidate, popup body updates,
+	# no second popup is queued.
+	_feed_quest_line("log", "巫女「鐘は満月の夜にだけ鳴る」",
+			"巫女「鐘は満月の夜にだけ鳴る」")
+	check.call("quest popup body updates with follow-up",
+			_quest_popup_panel.visible
+			and _quest_popup_body.text.contains("神殿の鐘を鳴らしてほしい")
+			and _quest_popup_body.text.contains("満月の夜")
+			and _quest_popup_queue.is_empty())
 	_quest_popup_answer("adopt")
 	check.call("quest popup adopt",
 			not _quest_popup_panel.visible
 			and int(_quest_store.counts().get("active", 0)) >= 1)
-	_feed_quest_line("log", "巫女 > 供物を届けてほしい",
-			"巫女 > 供物を届けてほしい")
+	# Same-speaker follow-up merges into the adopted active
+	# memo instead of raising a new popup.
+	_feed_quest_line("log", "巫女「鐘は神殿の奥にある」",
+			"巫女「鐘は神殿の奥にある」")
+	var quest_follow_merged := false
+	for qe2_v in _quest_store.entries(false, "active"):
+		if String((qe2_v as Dictionary).get("body", "")).contains(
+				"鐘は神殿の奥"):
+			quest_follow_merged = true
+	check.call("quest follow-up merges into active no popup",
+			quest_follow_merged and not _quest_popup_panel.visible)
+	_feed_quest_line("log", "神官「供物を届けてほしい」",
+			"神官「供物を届けてほしい」")
 	_quest_popup_answer("later")
 	check.call("quest popup later keeps candidate",
 			not _quest_popup_panel.visible

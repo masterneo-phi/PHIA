@@ -7,14 +7,14 @@ readme=(base/'phi3d-client/README_public.md').read_bytes()
 # Flash/NotFlash samples: shipped as .sample so extracting over an
 # existing install never overwrites the user's own .ini files.
 samples={n: (base/'phi3d-client/Config'/n).read_bytes()
-         for n in ('FlashRegexp.ini.sample','NotFlashRegexp.ini.sample')}
+         for n in ('FlashRegexp.ini.sample','NotFlashRegexp.ini.sample','QuestMemoRegexp.ini.sample')}
 # Pre-recorded BGM: substitute Ogg for every bundled .mid and
 # drop the MIDI files themselves (no realtime MIDI in PHIA).
 bgm_ogg={p.stem.lower(): p for p in (dist/'bgm_ogg').glob('*.ogg')}
 bgm_manifest=dist/'bgm_ogg/manifest.json'
 def hajime(old, enc):
     text=old.decode(enc)
-    text=re.sub(r'v0\.\d+\.\d+','v0.2.15',text)
+    text=re.sub(r'v0\.\d+\.\d+','v0.3.1',text)
     text=text.replace('俯角40度','俯角45度')
     # Quality stages removed 2026-12-29 (on-demand redraw).
     text=text.replace('（画質「低」では従来の2コマ切替。初回は裏で生成するので、しばらくすると滑らかになります）','（初回は裏で生成するので、しばらくすると滑らかになります）')
@@ -36,11 +36,12 @@ def hajime(old, enc):
         text+='ログの色を見やすくしました (地 #171b23、青・赤など暗い色だけ明るく)。ログ・チャット窓の不透明度は「表示」→「フォント・アイコンのサイズ...」で 30〜100% (既定 85%) に変更できます。\n'
     # Drop the previous version note (the version regex above rewrites
     # its prefix too) and append this version's note.
-    # Drop prior-version notes (regex above rewrites v0.2.14 -> v0.2.15)
-    # and any existing v0.2.15 note, so re-packaging never duplicates.
-    text='\n'.join(l for l in text.split('\n') if not (l.startswith('v0.2.15: Philly差分対応') or l.startswith('v0.2.15: 発言後') or l.startswith('v0.2.15: FlashRegexp') or l.startswith('v0.2.15: Enter') or l.startswith('v0.2.15: 窓が前面') or l.startswith('v0.2.15: 音声URL') or l.startswith('v0.2.15: ログファイル名') or l.startswith('v0.2.14:') or l.startswith('v0.2.13:') or l.startswith('v0.2.12:')))
+    # Drop prior-version notes (regex above rewrites e.g. the
+    # v0.2.15 log-filename note -> v0.3.1: ログファイル名...)
+    # and any existing v0.3.1/v0.3.0 note, so re-packaging never duplicates.
+    text='\n'.join(l for l in text.split('\n') if not (l.startswith('v0.3.1: クエストメモ') or l.startswith('v0.3.0: クエストメモ') or l.startswith('v0.3.1: Philly差分対応') or l.startswith('v0.3.0: Philly差分対応') or l.startswith('v0.3.1: 発言後') or l.startswith('v0.3.0: 発言後') or l.startswith('v0.3.1: FlashRegexp') or l.startswith('v0.3.0: FlashRegexp') or l.startswith('v0.3.1: Enter') or l.startswith('v0.3.0: Enter') or l.startswith('v0.3.1: 窓が前面') or l.startswith('v0.3.0: 窓が前面') or l.startswith('v0.3.1: 音声URL') or l.startswith('v0.3.0: 音声URL') or l.startswith('v0.3.1: ログファイル名') or l.startswith('v0.3.0: ログファイル名') or l.startswith('v0.2.16:') or l.startswith('v0.2.15:') or l.startswith('v0.2.14:') or l.startswith('v0.2.13:') or l.startswith('v0.2.12:')))
     if not text.endswith('\n'): text+='\n'
-    text+='v0.2.15: ログファイル名をキャラ名_日付からキャラフォルダ名_日付にしました（01_Test.chara なら 01_Test_20270102.log）。同名キャラを複数フォルダで使ってもログが混ざりません。自動・手動保存とも同じ規則で、保存先がログフォルダでもキャラフォルダでも効きます。キャラフォルダが分からない場合は従来どおりキャラ名です。拡張子は従来どおり .log/.html です。アップグレードした日は旧名と新名でファイルが分かれ、翌日から新名だけになります（旧ファイルは消えません）。\n'
+    text+='v0.3.1: クエストメモを追加しました。TALK の隣の専用丸アイコンボタン「クエストメモ」（巻物＋!、ドラッグで移動可・位置保存、Alt+Q、ツールメニューにもあり、候補件数バッジ付き）で開く手帳で、ログを右クリックして「クエストメモに追加」したり、手書きで記録したりできます。キャラの実質的な会話行は候補として認識し、DM文はアイテム出現・募集／受付等の案内・目的提示・強い依頼＋手がかり等の内容ゲートを通った時だけ候補にします（看板・プレイヤー発言・ダメージ／戦闘／システム文・ただのDM文は対象外で、短時間に流れた同話者の続き行やアイテム出現行は同じ候補にまとまります）。画面下で「クエストメモに入れますか？」と確認します（入れる／入れない／後で）。ピン留めした1件は「今の目的」として画面上部に1行表示されます。窓では自分の発言文面を追加登録したり、語句をユーザー辞書へ追加したりでき、候補の採用・却下から話し手と言い回しを学習します。Config/QuestMemoRegexp.ini（見本 QuestMemoRegexp.ini.sample を .ini へコピーして編集）に書いた正規表現は、既定の依頼辞書に加算されます（上書きではありません）。保存はキャラ×世界で QuestMemo/ フォルダに入ります。あわせて、ログファイル名はキャラフォルダ名_日付です（01_Test.chara なら 01_Test_20270102.log。同名キャラを複数フォルダで使ってもログが混ざりません）。\n'
     if enc=='cp932':
         return text.replace('\r\n','\n').replace('\n','\r\n').encode('cp932')
     return text.encode('utf-8')

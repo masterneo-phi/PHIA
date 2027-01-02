@@ -151,7 +151,7 @@ func refresh() -> void:
 
 
 func _matches(e: Dictionary, query: String) -> bool:
-	for key in ["title", "body", "note", "world", "area"]:
+	for key in ["title", "body", "note", "world", "area", "speaker"]:
 		if String(e.get(key, "")).to_lower().contains(query):
 			return true
 	return false
@@ -357,7 +357,7 @@ func _build() -> void:
 		_filter_buttons[status] = b
 	_search_edit = LineEdit.new()
 	_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_search_edit.placeholder_text = "検索 (見出し・本文・場所)"
+	_search_edit.placeholder_text = "検索 (見出し・本文・話し手・場所)"
 	_search_edit.text_changed.connect(func(_t: String) -> void: refresh())
 	filter_row.add_child(_search_edit)
 	_all_worlds_check = CheckBox.new()

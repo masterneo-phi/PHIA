@@ -43,12 +43,31 @@ const FLOOD_SUPPRESS_MSEC := 3000
 ## 止めたい場合は種別 ON/OFF で切る)。
 const REQUEST_PHRASES: Array[String] = [
 	"頼みたい", "お願いしたい", "お願いします", "お願いだ",
+	"頼みを聞いて", "頼みがある", "お願いがある",
+	"聞いてくれるかな", "聞いてくれないか",
 	"持ってきて", "持って来て", "届けてほしい", "届けて欲しい",
 	"探してほしい", "探して欲しい", "見つけてほしい",
 	"倒してほしい", "倒して欲しい", "退治して",
-	"話を聞いて", "聞いてほしい", "てほしい", "て欲しい", "助けてほしい", "助けて欲しい",
+	"話を聞いて", "聞いてほしい", "てほしい", "て欲しい",
+	"てくれないか", "てもらえないか", "てくれるかな",
+	"てもらえるかな", "助けてほしい", "助けて欲しい",
 	"手伝ってほしい", "手伝って欲しい", "力を貸して",
+	# 案内 (募集・受付・行き先の提示)。
+	"募集しています", "募集しております", "募集中",
+	"詳しくは", "受付中", "受付しています", "受付しております",
+	"申し込みは", "応募は",
+	# 目的提示 (待っている・求めている・神託など)。
+	"心待ちにしております", "心待ちにしています",
+	"神託を受け", "求めております", "求めています",
+	"助けを求め", "救いを求め", "力を求め",
 	"クエスト", "依頼", "仕事を頼", "用事を頼",
+	# 実文面 (Murder / CUBE / NEO / エルディウス) の言い回し。
+	# ください・声をかける等は単独では弱く、判定側で話者と
+	# 手がかりの組み合わせを見る (辞書は学習特徴も兼ねる)。
+	"ください", "下さい", "声をかけ", "話しかける", "尋ねる",
+	"言ってくれたら", "教えてあげる", "目的です", "使命",
+	"供えを求められる", "求められる", "忘れないように",
+	"手に入れましょう", "受け取るがいい", "話を聞いてみ",
 	"please help", "bring me", "find me", "quest",
 ]
 ## アイテム出現・入手らしい行。
@@ -63,11 +82,175 @@ const ITEM_PATTERNS: Array[String] = [
 const LEARN_PHRASES: Array[String] = [
 	"合言葉", "取り返して", "取り戻して", "守ってほしい",
 	"集めてほしい", "調べてほしい", "直してほしい",
+	"頼みを聞いて", "聞いてくれるかな", "渡してほしい",
+	"募集しています", "募集中", "詳しくは", "受付中",
+	"心待ちにしております", "神託を受け", "求めております",
+	"助けを求め", "声をかけ", "言ってくれたら",
+	"教えてあげる", "目的です", "供えを求められる",
+	"忘れないように", "手に入れましょう", "受け取るがいい",
 ]
-const RED_TAGS: Array[String] = [
-	"/*red*/", "/*color=red*/", "/*color=#ff0000*/",
-	"/*color=darkred*/", "/*color=maroon*/", "/*color=#800000*/",
-	"/*color=#f00*/",
+## 赤文字タグの色名 (color / cl / c = ... の値)。16進は
+## has_red_tag() が赤優勢かどうかで判定する。
+const RED_COLOR_NAMES: Array[String] = [
+	"red", "darkred", "maroon", "crimson", "firebrick",
+	"indianred", "lightcoral", "tomato", "orangered", "salmon",
+]
+## 戦闘・システム系ノイズ。赤文字でも候補にせず、続き行
+## 統合・文脈prefix・遡及統合にも入れない (硬い除外)。
+## 実文面の赤DMシステム文 (精霊の加護で無敵・死亡しても・
+## PK行為はログに記録されます等) もここで落とす。
+const NOISE_PHRASES: Array[String] = [
+	"ダメージ", "の攻撃！", "の攻撃!", "攻撃した", "攻撃を受けた",
+	"攻撃をかわした", "攻撃が当たらなかった", "命中した",
+	"クリティカル", "を倒した！", "を倒した。", "に倒された",
+	"息絶えた", "レベルが上がった", "経験値を得た",
+	"hpが回復", "mpが回復", "体力が回復", "回復した",
+	"ゴールドを手に入れた", "接続しました", "切断しました",
+	"ログインしました", "ログアウトしました", "再接続",
+	"セーブしました", "保存しました", "パスワードが違",
+	"コマンドが違", "そんなコマンド", "移動できません",
+	"そこへは行け", "持ちきれません", "所持金が足り",
+	"お金が足り", "無敵となる", "死亡しても",
+	"記録されます", "ログに記録", "pk行為", "持ち出せません",
+	"持ち込めません", "牢獄へ送致", "処分を行う",
+	"持ち出し願います", "damage",
+]
+## 操作説明 (チュートリアルのキー操作等)。DM の指示文でも
+## クエスト候補にしない。目的提示の行は別行で拾う。
+const OPERATION_PHRASES: Array[String] = [
+	"カーソル", "numlock", "テンキー", "日本語入力", "フルキー",
+	"キーを押して", "キーを押す", "alt+", "クリックして",
+	"ログウィンドウ", "インストール先", "入力モード",
+]
+## 看板オブジェクトの発言者名。候補検出は基本 DM メッセージ
+## とキャラ (NPC) の会話だけで、看板は対象外 (2027-01-02
+## ユーザー指示)。ただし「DM > 張り紙を読んだ。『...』」は
+## 看板オブジェクトの発言ではなく DM メッセージなので対象。
+const SIGNBOARD_SPEAKERS: Array[String] = [
+	"看板", "掲示板", "案内板", "掲示", "石碑", "道標",
+	"張り紙", "貼り紙", "signboard", "notice board",
+	"noticeboard", "board",
+]
+## 直近ログ文脈: トリガー前の同話者行を候補本文へ含め、
+## トリガー後の同話者行・アイテム出現行・続き行はこの時間内
+## なら既存候補 (採用済み active 含む、却下 / done 除く) へ
+## 追記統合して新規ポップアップを増やさない。
+## 統合の時間窓: 短時間 (20秒) に流れた同話者 / DM の続き行を
+## 1つの文章として改行で連ねる。窓を過ぎた行は別件になる。
+## ただし (y or n) 等の確認プロンプトで応答待ちの間は、
+## プレイヤーが考える時間を考慮して窓を120秒へ延ばす。
+const CONTEXT_WINDOW_MSEC := 20000
+const CONFIRM_WINDOW_MSEC := 120000
+const CONTEXT_MAX_LINES := 20
+const CONTEXT_MAX_PRIOR := 5
+## 弱い信号 (単独では候補にしない。DM では手がかり・
+## キーワード文脈と組み合わさって初めて候補になる)。
+const WEAK_PHRASES: Array[String] = [
+	"クエスト", "依頼", "詳しくは", "応募は", "申し込みは",
+	"お申し込みは", "受付は", "問い合わせは",
+]
+## 推理・ヒントの弱信号 (Murder のはず／なければ、CUBE の
+## 調べる／よく見ると)。単独 DM では候補にせず、キーワード
+## 『…』＋声をかける等の組み合わせで拾う。NPC 会話では
+## 実質的な台詞として dialogue 候補になる。
+const WEAK_SIGNAL_PHRASES: Array[String] = [
+	"はずです", "はずだ", "はずがない", "なければ",
+	"必要です", "必要だ", "調べる", "よく見ると", "見てみると",
+]
+const CONFIRM_PHRASES: Array[String] = [
+	"y or n", "y/n", "はい/いいえ", "はい／いいえ",
+	"受けますか", "引き受けますか", "番号でお答え",
+	"数字を発言してください",
+]
+## 強い依頼表現 (対象の行為が具体的)。DM では行き先・
+## 相手・対象の手がかりと組み合わさった時だけ候補にする
+## (頼みがある等の切り出しだけは単独でも目的提示)。
+const STRONG_REQUEST_PHRASES: Array[String] = [
+	"頼みたい", "お願いしたい", "お願いします", "お願いいたします",
+	"お願いだ", "頼みを聞いて", "頼みがある", "お願いがある",
+	"聞いてくれるかな", "聞いてくれないか", "話を聞いて",
+	"持ってきて", "持って来て", "届けてほしい", "届けて欲しい",
+	"探してほしい", "探して欲しい", "見つけてほしい",
+	"見つけて欲しい", "倒してほしい", "倒して欲しい", "退治して",
+	"助けてほしい", "助けて欲しい", "手伝ってほしい",
+	"手伝って欲しい", "力を貸して", "取り返して", "取り戻して",
+	"守ってほしい", "集めてほしい", "調べてほしい",
+	"直してほしい", "渡してほしい", "渡して欲しい",
+	"鳴らしてほしい", "仕事を頼", "用事を頼",
+	"please help", "bring me", "find me",
+]
+const REQUEST_OPENER_PHRASES: Array[String] = [
+	"頼みがある", "お願いがある", "頼みたい", "お願いしたい",
+	"頼みを聞いて", "聞いてくれるかな", "聞いてくれないか",
+]
+## 汎用依頼 (てほしい・ください等)。手がかり無しの単独
+## DM では候補にしない。NPC 会話では実質行として拾う。
+const GENERIC_REQUEST_PHRASES: Array[String] = [
+	"てほしい", "て欲しい", "てください", "て下さい",
+	"てくれないか", "てもらえないか", "てくれるかな",
+	"てもらえるかな", "聞いてほしい", "聞いて欲しい",
+]
+## 案内 (募集・受付)。詳しくは／申し込みは等は行き先の
+## 手がかり (〜まで等) と組み合わさった時だけ案内になる。
+const GUIDE_PHRASES: Array[String] = [
+	"募集しています", "募集しております", "募集中",
+	"参加者募集", "冒険者募集", "受付中", "受付しています",
+	"受付しております", "ご案内します", "ご案内いたします",
+	"一覧をご案内", "案内します",
+]
+## 目的提示・キーワード発言指示 (心待ち・神託・求める・
+## 合言葉を言え・『…』と声をかける等)。DM でも候補になる。
+const PURPOSE_PHRASES: Array[String] = [
+	"心待ちに", "神託を受け", "求めております", "求めています",
+	"助けを求め", "救いを求め", "力を求め", "供えを求められる",
+	"求められる", "精霊を求める", "目的です", "使命です",
+	"使命だ", "忘れないように", "手に入れましょう",
+	"受け取るがいい", "合言葉を言え", "名を唱えよ", "名を呼べ",
+	"名を告げよ", "言ってくれたら", "教えてあげる",
+	"話を聞いてみましょう", "話を聞いてみてください",
+	"尋ねてみましょう", "話しかけてみましょう",
+]
+## 行き先・相手・対象の手がかり。
+const CLUE_PHRASES: Array[String] = [
+	"まで", "へ行", "へ向か", "に渡", "を届", "を渡", "を持って",
+	"を探", "を見つけ", "を倒", "を集め", "を調べ", "を鳴ら",
+	"を置", "に聞", "へお参り", "ギルド", "村長", "城", "神殿",
+	"洞窟", "村", "港", "塔", "森", "館", "屋敷", "フロント",
+	"受付", "鍵", "手紙", "合言葉", "『", "調査隊", "冒険者",
+	"王宮", "教会", "祭壇", "橋", "島", "湖",
+]
+## 否定パターン: 挨拶だけ・店案内だけの台詞は新規候補に
+## しない (実質的な会話が続く行は dialogue として拾う)。
+const GREETING_PHRASES: Array[String] = [
+	"いらっしゃい", "ようこそ", "こんにちは", "こんばんは",
+	"おはよう", "やあ", "どうも",
+]
+const SHOP_PHRASES: Array[String] = [
+	"料金", "値段", "営業時間", "開店", "閉店", "お買い上げ",
+	"またのお越し", "買いますか", "売りますか", "ゴールドです",
+	"goldです", "gpだよ", "gpです", "gpになります", "一杯は",
+	"ご注文", "メニュー",
+]
+const NEGATIVE_PHRASES: Array[String] = [
+	"いらっしゃい", "ようこそ", "こんにちは", "こんばんは",
+	"おはよう", "料金", "値段", "営業時間", "開店", "閉店",
+	"お買い上げ", "またのお越し", "買いますか", "売りますか",
+	"ゴールドです", "goldです",
+]
+## 完了らしい文面: 完了だけの行は新規候補ではなく既存
+## メモへの手がかり (統合可)。
+const COMPLETION_PHRASES: Array[String] = [
+	"ありがとう", "助かった", "助かりました", "お礼に",
+	"感謝します", "感謝しております", "お見事でした",
+	"解決しました", "お疲れ様でした",
+]
+## DM 風景説明の文頭 (調べる説明・遺体説明等)。内容ゲートを
+## 通らない DM 行は元々候補にならないが、文脈prefix・
+## 続き行統合にも入れないための判定に使う。
+const SCENERY_HEADS: Array[String] = [
+	"扉", "窓", "壁", "床", "机", "階段", "廊下", "案内板",
+	"石碑", "標識", "立て札", "遺体", "死体", "引き出し",
+	"部屋", "天井", "柱", "棚", "椅子", "ベッド",
 ]
 
 var _base_dir := ""
@@ -84,6 +267,13 @@ var custom_bad_count := 0
 var _burst_until_msec := 0
 var _recent_line_msecs: Array = []
 var _flood_until_msec := 0
+## 直近ログ文脈バッファ [{text, speaker, msec}] と、直近に
+## 作った / 追記した候補 (追記統合先)。
+var _context: Array = []
+var _last_entry_id := ""
+var _last_entry_msec := -1
+var _last_entry_speaker := ""
+var _last_awaiting_confirm := false
 
 
 func _init(base_dir: String = "") -> void:
@@ -179,11 +369,26 @@ func bind(char_key: String) -> void:
 	if key == _char_key and not _char_key.is_empty():
 		return
 	_char_key = key
+	_clear_context()
 	_load()
 
 
 func char_key() -> String:
 	return _char_key
+
+
+func reload_from_disk() -> void:
+	## 同じキャラの別ストア (アクティブタブ等) が保存した内容を
+	## 読み直す。文脈バッファ・追記先・カスタムパターンは保つ。
+	var context := _context
+	var last_id := _last_entry_id
+	var last_msec := _last_entry_msec
+	var last_speaker := _last_entry_speaker
+	_load()
+	_context = context
+	_last_entry_id = last_id
+	_last_entry_msec = last_msec
+	_last_entry_speaker = last_speaker
 
 
 func file_path() -> String:
@@ -193,9 +398,23 @@ func file_path() -> String:
 
 
 func set_context(hostport: String, world: String, area: String) -> void:
+	var before := world_key()
+	var before_area := _area
 	_hostport = hostport.strip_edges()
 	_world = world.strip_edges()
 	_area = area.strip_edges()
+	if world_key() != before or (not before_area.is_empty()
+			and not _area.is_empty() and _area != before_area):
+		# 世界・エリアが変わったら文脈・統合窓は切る。
+		_clear_context()
+
+
+func _clear_context() -> void:
+	_context.clear()
+	_last_entry_id = ""
+	_last_entry_msec = -1
+	_last_entry_speaker = ""
+	_last_awaiting_confirm = false
 
 
 func world_key() -> String:
@@ -618,20 +837,132 @@ func reset_learning() -> bool:
 
 
 static func speaker_of(text: String) -> String:
+	## 「名前「...」」「名前 > ...」「DM > 名前「...」」
+	## 「DM > 名前 > ...」の話者。DM 自体の文は ""。
 	var t := text.strip_edges()
+	if t.begins_with("/**/"):
+		t = t.substr(4).strip_edges()
 	if t.begins_with("["):
 		var close := t.find("]")
 		if close > 0 and close < 12:
 			t = t.substr(close + 1).strip_edges()
+	if t.begins_with("DM > "):
+		t = t.substr(5).strip_edges()
+	elif t.begins_with("DM>"):
+		t = t.substr(3).strip_edges()
 	var quote := t.find("「")
 	if quote > 0 and quote <= 24:
-		var name := t.left(quote).strip_edges()
+		var name := t.left(quote).strip_edges().trim_suffix(">").strip_edges()
+		# 「張り紙を読んだ。『...』」のような DM の地の文は
+		# 話者ではない (句読点を含む前置きは名前とみなさない)。
+		if name.contains("。") or name.contains("、") \
+				or name.contains("『"):
+			return ""
 		return name if name != "DM" else ""
 	var gt := t.find(" > ")
 	if gt > 0 and gt <= 24:
 		var name2 := t.left(gt).strip_edges()
 		return name2 if name2 != "DM" else ""
 	return ""
+
+
+static func is_dm_line(text: String) -> bool:
+	var t := text.strip_edges()
+	if t.begins_with("/**/"):
+		t = t.substr(4).strip_edges()
+	return t.begins_with("DM > ") or t.begins_with("DM>")
+
+
+static func is_signboard_line(text: String) -> bool:
+	## 看板由来行か。区別は発言形式で行う:
+	## - 話者が看板系 (「看板 > ...」「掲示板「...」」
+	##   「DM > 看板 > ...」等) は看板オブジェクトの発言。
+	## - 【看板】[Board] 看板： 等のヘッダ行も看板由来。
+	## - 「DM > 張り紙を読んだ。『...』」は話者がおらず
+	##   DM メッセージの地の文なので看板扱いしない。
+	## - 「看板を読んだ / 掲示板を読んだ」は看板の内容その
+	##   ものなので対象外 (張り紙だけ DM として拾う)。
+	var t := text.strip_edges()
+	if t.begins_with("/**/"):
+		t = t.substr(4).strip_edges()
+	var speaker := speaker_of(t).to_lower()
+	if speaker in SIGNBOARD_SPEAKERS:
+		return true
+	var body := t
+	if is_dm_line(body):
+		body = body.substr(body.find(">") + 1).strip_edges()
+	var lower := body.to_lower()
+	for head in ["【看板】", "[看板]", "看板：", "看板:", "看板。",
+			"【掲示板】", "[掲示板]", "掲示板：", "掲示板:", "掲示板。",
+			"【掲示】", "[掲示]", "掲示：", "掲示:",
+			"【案内板】", "[案内板]", "案内板：", "案内板:", "案内板。",
+			"石碑：", "石碑:", "石碑。", "標識：", "標識:", "標識。",
+			"立て札：", "立て札:", "立て札。",
+			"【board】", "[board]", "board：", "board:",
+			"看板を読んだ", "掲示板を読んだ", "案内板を読んだ"]:
+		if lower.begins_with(head):
+			return true
+	# 看板・石碑等の刻文を地の文で写した行も看板系として
+	# 除外する (石碑刻文内の赤文字含む)。話者がいる会話で
+	# 看板に言及する台詞 (村長「この看板を渡してほしい」)
+	# は対象外にしない。張り紙を読んだ DM は対象のまま。
+	if speaker.is_empty():
+		for source in ["看板", "掲示板", "案内板", "石碑", "標識",
+				"立て札"]:
+			if body.contains(source) and (body.contains("書かれている")
+					or body.contains("刻まれている")
+					or body.contains("刻まれていた")):
+				return true
+	return false
+
+
+static func _is_noise_line(body: String) -> bool:
+	var lower := body.to_lower()
+	for phrase_v in NOISE_PHRASES:
+		if lower.contains(String(phrase_v).to_lower()):
+			return true
+	return false
+
+
+static func has_red_tag(raw: String) -> bool:
+	## /*red*/、/*color=red*/、/*cl=darkred*/、/*c=#ff0000*/
+	## 等の赤文字タグ。16進は赤優勢 (r が g/b より十分大きい)
+	## ものも赤系とみなす。
+	var lower := raw.to_lower()
+	if not lower.contains("/*"):
+		return false
+	var named := RegEx.new()
+	named.compile("/\\*\\s*(?:color|cl|c)\\s*=\\s*([a-z]+)\\s*\\*/")
+	for m in named.search_all(lower):
+		if m.get_string(1) in RED_COLOR_NAMES:
+			return true
+	var bare := RegEx.new()
+	bare.compile("/\\*\\s*(red|darkred|maroon|crimson)\\s*\\*/")
+	if bare.search(lower) != null:
+		return true
+	var hex_re := RegEx.new()
+	hex_re.compile(
+			"/\\*\\s*(?:color|cl|c)\\s*=\\s*#([0-9a-f]{3,8})\\s*\\*/")
+	for m in hex_re.search_all(lower):
+		var hex := m.get_string(1)
+		var r := 0
+		var g := 0
+		var b := 0
+		if hex.length() == 3:
+			r = (hex[0] + hex[0]).hex_to_int()
+			g = (hex[1] + hex[1]).hex_to_int()
+			b = (hex[2] + hex[2]).hex_to_int()
+		elif hex.length() >= 6:
+			# #rrggbb / #aarrggbb のどちらでも末尾6桁が色。
+			var rgb := hex.right(6)
+			r = rgb.substr(0, 2).hex_to_int()
+			g = rgb.substr(2, 2).hex_to_int()
+			b = rgb.substr(4, 2).hex_to_int()
+		else:
+			continue
+		if r >= 0x99 and r >= g + 0x33 and r >= b + 0x33:
+			return true
+	return false
 
 
 func extract_features(text: String, kind: String) -> Array:
@@ -740,13 +1071,284 @@ func begin_burst(now_msec: int = -1) -> void:
 	var now := now_msec if now_msec >= 0 else Time.get_ticks_msec()
 	_burst_until_msec = now + BURST_SUPPRESS_MSEC
 	_recent_line_msecs.clear()
+	_clear_context()
+
+
+static func _is_self_line(body: String, self_name: String) -> bool:
+	if self_name.is_empty():
+		return false
+	return body.begins_with(self_name + " >") \
+			or body.begins_with(self_name + ">") \
+			or speaker_of(body) == self_name
+
+
+static func _is_bare_speaker_gt(body: String) -> bool:
+	## 素の「名前 > 本文」形式。プレイヤーチャットと NPC
+	## オブジェ発言が同じ形で、形式だけでは区別できない。
+	## 「名前「...」」「DM > 名前 > ...」は NPC 会話形式。
+	var t := body.strip_edges()
+	if t.begins_with("/**/"):
+		t = t.substr(4).strip_edges()
+	if is_dm_line(t):
+		return false
+	var gt := t.find(" > ")
+	if gt <= 0 or gt > 24:
+		return false
+	var quote := t.find("「")
+	return quote < 0 or gt < quote
+
+
+static func _is_player_chat(body: String, speaker: String,
+		self_name: String, opts: Dictionary) -> bool:
+	## プレイヤーチャット判定。区別の根拠:
+	## - priv 形式 [名前] > ... は常にチャット。
+	## - 話者が既知プレイヤー (opts.players) / 自分ならチャット。
+	## - 素の「名前 > 本文」は、話者が既知 NPC (opts.npcs)
+	##   か直前に hi を送った (opts.hi_recent) 場合だけ NPC
+	##   会話とみなし、それ以外はチャットとして除外する
+	##   (opts.chat_guard 有効時。未知プレイヤーの発言が
+	##   log チャンネルに混ざる経路への対策)。
+	var t := body.strip_edges()
+	if t.begins_with("/**/"):
+		t = t.substr(4).strip_edges()
+	if t.begins_with("[") and t.contains("] >"):
+		return true
+	if speaker.is_empty():
+		return false
+	if speaker == self_name:
+		return true
+	var players: Array = opts.get("players", []) \
+			if opts.get("players") is Array else []
+	if speaker in players:
+		return true
+	if bool(opts.get("chat_guard", false)) \
+			and _is_bare_speaker_gt(body):
+		var npcs: Array = opts.get("npcs", []) \
+				if opts.get("npcs") is Array else []
+		if speaker in npcs or bool(opts.get("hi_recent", false)):
+			return false
+		return true
+	return false
+
+
+static func _contains_any(body: String, phrases: Array) -> bool:
+	var lower := body.to_lower()
+	for phrase_v in phrases:
+		if lower.contains(String(phrase_v).to_lower()):
+			return true
+	return false
+
+
+static func has_confirm_prompt(body: String) -> bool:
+	## (y or n) 等の確認プロンプトは依頼開始の強い信号。
+	return _contains_any(body, CONFIRM_PHRASES)
+
+
+static func _content_of(body: String) -> String:
+	## 話者・DM 前置きを落とした台詞／本文だけを返す。
+	var t := body.strip_edges()
+	if t.begins_with("/**/"):
+		t = t.substr(4).strip_edges()
+	if is_dm_line(t):
+		t = t.substr(t.find(">") + 1).strip_edges()
+	if not speaker_of(body).is_empty():
+		var quote := t.find("「")
+		var close := t.rfind("」")
+		if quote >= 0 and close > quote:
+			return t.substr(quote + 1, close - quote - 1).strip_edges()
+		var gt := t.find(" > ")
+		if gt > 0:
+			return t.substr(gt + 3).strip_edges()
+	return t.strip_edges().trim_prefix("『").trim_suffix("』") \
+			.trim_prefix("「").trim_suffix("」").strip_edges()
+
+
+static func _remaining_len(content: String, phrases: Array) -> int:
+	## 定型句と句読点を落とした残りの長さ (「だけ」判定用)。
+	var rest := content
+	for phrase_v in phrases:
+		rest = rest.replace(String(phrase_v), "")
+	for mark in ["。", "、", "！", "？", "!", "?", "…", "・",
+			" ", "　", "～", "~"]:
+		rest = rest.replace(mark, "")
+	return rest.length()
+
+
+static func _has_clue(body: String) -> bool:
+	return _contains_any(body, CLUE_PHRASES)
+
+
+static func _has_guide(body: String) -> bool:
+	## 募集・受付の案内。詳しくは／申し込みは／受付は等は
+	## 行き先の手がかりと組み合わさった時だけ案内になる。
+	if _contains_any(body, GUIDE_PHRASES):
+		return true
+	return _contains_any(body, ["詳しくは", "申し込みは",
+			"お申し込みは", "応募は", "受付は",
+			"問い合わせは"]) and _has_clue(body)
+
+
+static func _has_keyword_instruction(body: String) -> bool:
+	## 『開け』と声をかける／合言葉を言え等の発言指示。
+	if body.contains("声をかけ") and (body.contains("『")
+			or body.contains("「") or body.contains("ください")
+			or body.contains("てみ")):
+		return true
+	if body.contains("合言葉") and _contains_any(body,
+			["言え", "必要", "教えて", "覚え", "唱え"]):
+		return true
+	return false
+
+
+static func _has_purpose(body: String) -> bool:
+	return _contains_any(body, PURPOSE_PHRASES) \
+			or _has_keyword_instruction(body)
+
+
+static func _has_strong_request(body: String) -> bool:
+	return _contains_any(body, STRONG_REQUEST_PHRASES) \
+			or has_confirm_prompt(body)
+
+
+static func _request_gate(body: String) -> bool:
+	## DM／地の文の依頼ゲート: 強い依頼・汎用依頼とも
+	## 行き先・相手・対象の手がかりが要る。切り出し表現
+	## (頼みがある等) と確認プロンプトだけは単独で通す。
+	if has_confirm_prompt(body):
+		return true
+	if _contains_any(body, REQUEST_OPENER_PHRASES):
+		return true
+	if (_contains_any(body, STRONG_REQUEST_PHRASES)
+			or _contains_any(body, GENERIC_REQUEST_PHRASES)) \
+			and _has_clue(body):
+		return true
+	# しましょう は目的・対象の手がかりと組み合わさる時だけ
+	# (手に入れましょう・話を聞いてみましょうは PURPOSE 側)。
+	if body.contains("ましょう") and (_has_clue(body)
+			or _contains_any(body, ["探し", "集め", "倒し",
+					"聞い", "話し", "尋ね", "受け取り"])):
+		return true
+	return false
+
+
+static func _has_red_keyword_context(body: String) -> bool:
+	## 赤文字が合言葉等のキーワード文脈かどうか。赤文字
+	## 単独の通常 DM は候補にしない。
+	return _contains_any(body, ["合言葉", "キーワード", "言葉は",
+			"声をかけ", "言え", "唱え", "刻みが読めた",
+			"「調べる」", "『調べる』"]) \
+			or (body.contains("『") and _contains_any(body,
+					["読めた", "刻み", "声をかけ", "言え",
+							"唱え", "はず", "なければ"]))
+
+
+static func _is_greeting_or_shop_only(body: String) -> bool:
+	## 挨拶だけ・店案内だけ。実質的な会話が続く行や依頼・
+	## 案内・目的提示のある行は対象にしない。
+	if has_confirm_prompt(body) or _has_guide(body) \
+			or _has_purpose(body) or _request_gate(body):
+		return false
+	var content := _content_of(body)
+	if _contains_any(content, SHOP_PHRASES):
+		return true
+	if _contains_any(content, GREETING_PHRASES):
+		return _remaining_len(content, GREETING_PHRASES) < 12
+	return false
+
+
+static func _is_negative_line(body: String) -> bool:
+	return _is_greeting_or_shop_only(body)
+
+
+static func _is_completion_line(body: String) -> bool:
+	## 完了だけの行 (新規候補にせず既存へ統合可)。
+	if has_confirm_prompt(body) or _has_guide(body) \
+			or _has_purpose(body) or _request_gate(body):
+		return false
+	var content := _content_of(body)
+	return _contains_any(content, COMPLETION_PHRASES) \
+			and _remaining_len(content, COMPLETION_PHRASES) < 20
+
+
+static func _is_operation_line(body: String) -> bool:
+	return _contains_any(body, OPERATION_PHRASES)
+
+
+static func _is_scenery_dm(body: String) -> bool:
+	## DM 風景・遺体説明。話者のいる会話には適用しない。
+	if not speaker_of(body).is_empty():
+		return false
+	var content := _content_of(body)
+	if _contains_any(content, ["倒れている", "遺体", "死体",
+			"書かれている", "刻まれている"]):
+		return true
+	for head_v in SCENERY_HEADS:
+		var head := String(head_v)
+		if content.begins_with(head) and _contains_any(content,
+				["だ。", "である", "がある", "が見える",
+						"が並んでいる", "は固く", "は閉ざ"]):
+			return true
+	return false
+
+
+static func _is_dm_context_line(body: String) -> bool:
+	## DM 文脈prefix・続き行として残してよい行か。DM 通常行・
+	## 風景説明は直近候補へ混ぜない。
+	if _is_noise_line(body) or _is_operation_line(body) \
+			or _is_scenery_dm(body):
+		return false
+	return _contains_any(body, ["張り紙を読んだ", "手紙を読んだ",
+			"お知らせ", "告知", "案内", "『", "合言葉", "目的",
+			"募集", "受付", "詳しくは"]) \
+			or _has_guide(body) or _has_purpose(body) \
+			or _request_gate(body) or has_confirm_prompt(body) \
+			or _contains_any(body, ITEM_PATTERNS)
+
+
+func detect_score(channel: String, plain: String, raw: String,
+		self_name: String, opts: Dictionary) -> int:
+	## 判定の強さの目安。候補になる行は3以上、弱い語・
+	## 赤文字単独・行動直後だけの DM は3未満に留める。
+	var kind := detect_kind(channel, plain, raw, self_name, opts)
+	if not kind.is_empty():
+		return 4
+	var body := plain.strip_edges()
+	if channel != "log" or body.is_empty() \
+			or _is_self_line(body, self_name) \
+			or _is_player_chat(body, speaker_of(body), self_name, opts) \
+			or is_signboard_line(body) or _is_noise_line(body):
+		return 0
+	var score := 0
+	if _contains_any(body, WEAK_PHRASES) \
+			or _contains_any(body, WEAK_SIGNAL_PHRASES):
+		score += 1
+	if bool(opts.get("red", true)) and has_red_tag(raw):
+		score += 1
+	if bool(opts.get("action_recent", false)) \
+			and not speaker_of(body).is_empty():
+		score += 1
+	return mini(score, 2)
 
 
 func detect_kind(channel: String, plain: String, raw: String,
 		self_name: String, opts: Dictionary) -> String:
-	## 候補らしい行なら種別 ("red" / "item" / "request" /
-	## "regexp")、そうでなければ ""。自分の発言・priv・
-	## system・talk (プレイヤー発言) は候補にしない。
+	## 候補らしい行なら種別 ("dialogue" / "request" / "red" /
+	## "item" / "dictionary" / "regexp" / "learned")、そうで
+	## なければ ""。方針 (両クライアント共通):
+	## - キャラ (NPC) 会話はダイアログ対象。依頼表現が無くても
+	##   実質的な会話行は dialogue 候補 (action_recent 不要。
+	##   素の名前 > 形式の chat_guard は維持)。挨拶だけ・
+	##   店案内だけ・完了だけ・短い相槌は新規候補にしない。
+	## - DM メッセージとヘッダ無し地の文は内容ゲートを通った
+	##   時だけ候補: アイテム出現、募集・受付・詳しくは〜まで
+	##   等の案内、心待ち・神託・求める等の目的提示、確認
+	##   プロンプト、強い依頼＋手がかり、ユーザー辞書・
+	##   カスタム正規表現、十分強い学習。弱い依頼語単独・
+	##   汎用てほしい単独・赤文字単独・action_recent だけの
+	##   通常 DM 地の文は候補にしない。
+	## - ダメージ・戦闘・システム定型・看板・プレイヤー発言は
+	##   硬く除外する。「DM > 張り紙を読んだ。『...』」は
+	##   DM メッセージなので対象。
 	if not bool(opts.get("detect", true)):
 		return ""
 	if channel != "log":
@@ -754,46 +1356,255 @@ func detect_kind(channel: String, plain: String, raw: String,
 	var body := plain.strip_edges()
 	if body.is_empty() or body.length() < 4:
 		return ""
-	if not self_name.is_empty() \
-			and (body.begins_with(self_name + " >")
-			or body.begins_with(self_name + ">")):
+	if _is_self_line(body, self_name):
 		return ""
-	# 接続・システム系の定型行は候補にしない。
-	for prefix in ["DM > 接続", "DM > 切断", "DM > ログイン"]:
+	var speaker := speaker_of(body)
+	if _is_player_chat(body, speaker, self_name, opts):
+		return ""
+	if is_signboard_line(body):
+		return ""
+	for prefix in ["DM > 接続", "DM > 切断", "DM > ログイン",
+			"DM > ログアウト"]:
 		if body.begins_with(prefix):
 			return ""
-	if bool(opts.get("item", true)):
-		for pat_v in ITEM_PATTERNS:
-			if body.contains(String(pat_v)):
-				return "item"
+	if _is_noise_line(body):
+		return ""
 	if bool(opts.get("request", true)):
 		var lower := body.to_lower()
 		for phrase_v in dictionary_phrases():
 			if lower.contains(String(phrase_v).to_lower()):
 				return "dictionary"
-		for phrase_v in REQUEST_PHRASES:
-			if lower.contains(String(phrase_v).to_lower()):
-				return "request"
 		for re in _custom_res:
 			if re.search(body) != null:
 				return "regexp"
+	if bool(opts.get("item", true)) \
+			and _contains_any(body, ITEM_PATTERNS):
+		return "item"
+	if _is_greeting_or_shop_only(body) or _is_completion_line(body):
+		return ""
+	if not speaker.is_empty():
+		# NPC 会話: 種別は学習・依頼・案内・目的・赤
+		# キーワードを優先し、残りの実質行を dialogue にする。
+		if bool(opts.get("request", true)) \
+				and learning_score_for(body, "") \
+						>= LEARN_DETECT_SCORE:
+			return "learned"
+		if bool(opts.get("request", true)) and (has_confirm_prompt(body)
+				or _has_guide(body) or _has_purpose(body)
+				or _request_gate(body)
+				or _contains_any(body, WEAK_PHRASES)):
+			return "request"
+		if bool(opts.get("red", true)) and has_red_tag(raw) \
+				and (_has_red_keyword_context(body)
+						or _content_of(body).length() >= 10):
+			return "red"
+		if bool(opts.get("request", true)) \
+				and _content_of(body).length() >= 10:
+			return "dialogue"
+		return ""
+	# DM／ヘッダ無し地の文: 内容ゲート必須。風景説明・
+	# 操作説明はゲートを通っても候補にしない (辞書・
+	# 正規表現・アイテムは上で処理済み)。
+	if _is_operation_line(body):
+		return ""
+	if bool(opts.get("request", true)):
+		if has_confirm_prompt(body) or _has_guide(body) \
+				or _has_purpose(body) or _request_gate(body):
+			return "request"
+		# 弱信号 (はず・なければ・調べる等) はキーワード
+		# 文脈と組み合わさった時だけ拾う。
+		if _contains_any(body, WEAK_SIGNAL_PHRASES) \
+				and _has_keyword_instruction(body):
+			return "request"
 		if learning_score_for(body, "") >= LEARN_DETECT_SCORE:
 			return "learned"
-	if bool(opts.get("red", true)):
-		var raw_lower := raw.to_lower()
-		for tag_v in RED_TAGS:
-			if raw_lower.contains(String(tag_v)):
-				return "red"
+	if bool(opts.get("red", true)) and has_red_tag(raw) \
+			and _has_red_keyword_context(body) \
+			and not _is_scenery_dm(body):
+		return "red"
 	return ""
+
+
+func _push_context(body: String, speaker: String, now: int) -> void:
+	_context.append({"text": body, "speaker": speaker, "msec": now})
+	while _context.size() > CONTEXT_MAX_LINES:
+		_context.pop_front()
+	while not _context.is_empty() \
+			and now - int((_context[0] as Dictionary)["msec"]) \
+					> CONFIRM_WINDOW_MSEC:
+		_context.pop_front()
+
+
+func _prior_context(speaker: String, now: int) -> Array:
+	## トリガー直前の同話者行 (DM トリガーなら DM / 地の文の
+	## ヘッダ行) を古い順に返す。別の話者・看板・自分の発言で
+	## 止まる (自分の y / n 応答は本文に入れないが、同話者の
+	## 前後関係は切らない)。
+	var out: Array = []
+	var i := _context.size() - 1
+	while i >= 0 and out.size() < CONTEXT_MAX_PRIOR:
+		var item: Dictionary = _context[i]
+		i -= 1
+		if now - int(item["msec"]) > CONTEXT_WINDOW_MSEC:
+			break
+		var sp := String(item["speaker"])
+		if sp in ["__self__", "__chat__"]:
+			continue
+		if not speaker.is_empty() and sp in ["", "__dm__",
+				"__dm_normal__"]:
+			# DM の地の文は同話者の前後関係を切らないが、
+			# 本文prefixには入れない。
+			continue
+		if sp in ["__break__", "__dm_normal__"]:
+			# ダメージ・システム・看板・DM通常行で文脈を切る。
+			break
+		if not speaker.is_empty():
+			if sp != speaker:
+				break
+		else:
+			# DM トリガー: 案内・目的等の DM 文脈行だけ前置き
+			# (張り紙ヘッダ等)。DM通常行は混ぜない。
+			if sp != "__dm__":
+				break
+		out.push_front(String(item["text"]))
+	return out
+
+
+func _prior_context_any(now: int) -> Array:
+	## アイテム出現の遡及用: 直前の会話 (最後の話者の一連) を
+	## 古い順に返す。トリガー表現が無かった会話でも、アイテム
+	## 出現を信号に候補化できるようにする。
+	var out: Array = []
+	var group_speaker := ""
+	var i := _context.size() - 1
+	while i >= 0 and out.size() < CONTEXT_MAX_PRIOR:
+		var item: Dictionary = _context[i]
+		i -= 1
+		if now - int(item["msec"]) > CONTEXT_WINDOW_MSEC:
+			break
+		var sp := String(item["speaker"])
+		if sp in ["__self__", "__chat__"]:
+			continue
+		if sp in ["__break__", "__dm_normal__"]:
+			# ダメージ・システム・DM通常行を遡及に混ぜない。
+			break
+		if sp != "__dm__":
+			if group_speaker.is_empty():
+				group_speaker = sp
+			elif sp != group_speaker:
+				break
+		out.push_front(String(item["text"]))
+	return out
+
+
+static func _context_tag(body: String, speaker: String) -> String:
+	if not speaker.is_empty():
+		return speaker
+	return "__dm__" if _is_dm_context_line(body) else "__dm_normal__"
+
+
+static func _is_dm_continuation(body: String, recent: Dictionary) -> bool:
+	## DM 続き行として直近 DM 候補へ統合してよい行か。
+	## 張り紙案内の続き (詳しくは〜まで・引用の続き) は統合し、
+	## DM通常行・風景説明は混ぜない。
+	if _is_noise_line(body) or _is_operation_line(body) \
+			or _is_scenery_dm(body):
+		return false
+	var content := _content_of(body)
+	if content.begins_with("『") or content.begins_with("「") \
+			or _contains_any(content, ["詳しくは", "受付は",
+					"申し込みは", "お申し込みは", "応募は",
+					"問い合わせは", "場所は", "時間は", "連絡は"]):
+		return true
+	var recent_body := String(recent.get("body", ""))
+	# 引用が閉じていない候補への続き行は、引用の終わりや
+	# 字下げで続きと分かる行だけ同じ文章として扱う
+	# (間に挟まった DM通常行・ダメージは混ぜない)。
+	if recent_body.count("『") > recent_body.count("』") \
+			or recent_body.count("「") > recent_body.count("」"):
+		return content.ends_with("』") or content.ends_with("」") \
+				or body.strip_edges().begins_with("DM > 　") \
+				or body.begins_with("　")
+	return false
+
+
+func _recent_entry(now: int) -> Dictionary:
+	## 追記統合先の既存エントリ参照 (候補 / active のみ)。
+	## 却下 (削除済み)・done・時間切れは統合先にしない。
+	var window := CONFIRM_WINDOW_MSEC if _last_awaiting_confirm \
+			else CONTEXT_WINDOW_MSEC
+	if _last_entry_id.is_empty() or _last_entry_msec < 0 \
+			or now - _last_entry_msec > window:
+		return {}
+	var ref := _find_ref(_last_entry_id)
+	if ref.is_empty():
+		return {}
+	var e: Dictionary = (ref[0]["entries"] as Array)[int(ref[1])]
+	if String(e.get("status", "")) not in \
+			[STATUS_CANDIDATE, STATUS_ACTIVE]:
+		return {}
+	return e
+
+
+func _append_line_to_entry(entry: Dictionary, body: String,
+		kind: String, speaker: String, now: int) -> Dictionary:
+	## 既存候補 / active へ文脈行を追記統合する。同じ行が
+	## 既にあれば重複させず回数だけ増やす。
+	var lines: Array = []
+	for line_v in String(entry.get("body", "")).split("\n"):
+		lines.append(String(line_v).strip_edges())
+	if body in lines:
+		entry["count"] = int(entry.get("count", 1)) + 1
+	else:
+		entry["body"] = normalize_body(
+				String(entry.get("body", "")) + "\n" + body)
+		entry["hash"] = body_hash(String(entry["body"]))
+		var features: Array = entry.get("features", []) \
+				if entry.get("features") is Array else []
+		for f in extract_features(body, kind):
+			if f not in features:
+				features.append(f)
+		entry["features"] = features
+	entry["updated"] = now_stamp()
+	entry["area"] = _area
+	_last_entry_id = String(entry.get("id", ""))
+	_last_entry_msec = now
+	_last_awaiting_confirm = has_confirm_prompt(body)
+	if not speaker.is_empty():
+		_last_entry_speaker = speaker
+	save()
+	return {"result": "merged", "kind": kind,
+			"entry": entry.duplicate()}
+
+
+func _entry_containing_line(body: String) -> Dictionary:
+	## 本文の1行として既に含むエントリ参照 (候補 / active /
+	## done)。無ければ {}。
+	for e_v in _world_bundle().get("entries", []):
+		var e: Dictionary = e_v
+		for line_v in String(e.get("body", "")).split("\n"):
+			if String(line_v).strip_edges() == body:
+				return e
+	return {}
+
+
+func _is_rejected_line(body: String) -> bool:
+	for r_v in _world_bundle().get("rejected", []):
+		var rejected_body := String((r_v as Dictionary).get("body", ""))
+		for line_v in rejected_body.split("\n"):
+			if String(line_v).strip_edges() == body:
+				return true
+	return false
 
 
 func ingest_line(channel: String, plain: String, raw: String,
 		self_name: String, opts: Dictionary,
 		now_msec: int = -1) -> Dictionary:
 	## 受信行を候補として取り込む。戻り値:
-	## {result: added|merged|rejected|exists|none|suppressed,
-	##  kind, entry}。added の時だけ呼び出し側が確認
-	## ポップアップを出す (merged は回数更新のみ)。
+	## {result: added|merged|rejected|exists|none|suppressed|
+	##  learned_reject, kind, entry}。added の時だけ呼び出し側
+	## が確認ポップアップを出す。merged は既存候補への文脈
+	## 追記 (表示中ポップアップ本文の更新用に entry を返す)。
 	var now := now_msec if now_msec >= 0 else Time.get_ticks_msec()
 	_recent_line_msecs.append(now)
 	while not _recent_line_msecs.is_empty() \
@@ -803,16 +1614,110 @@ func ingest_line(channel: String, plain: String, raw: String,
 		_flood_until_msec = now + FLOOD_SUPPRESS_MSEC
 	if now < _burst_until_msec or now < _flood_until_msec:
 		return {"result": "suppressed", "kind": "", "entry": {}}
-	var kind := detect_kind(channel, plain, raw, self_name, opts)
-	if kind.is_empty():
+	var body := plain.strip_edges()
+	if body.is_empty():
 		return {"result": "none", "kind": "", "entry": {}}
-	if learning_score_for(plain.strip_edges(), kind) \
-			<= LEARN_SUPPRESS_SCORE:
+	# 自分の発言 (y 応答など) は本文に入れない。同話者の
+	# 前後関係だけ保つため目印としてバッファに残す。
+	if channel == "talk" or _is_self_line(body, self_name):
+		if _is_self_line(body, self_name):
+			_push_context(body, "__self__", now)
+		return {"result": "none", "kind": "", "entry": {}}
+	if channel != "log":
+		return {"result": "none", "kind": "", "entry": {}}
+	if _is_player_chat(body, speaker_of(body), self_name, opts):
+		# プレイヤーチャットは候補にも文脈本文にも入れない
+		# (同話者 NPC の前後関係は切らない)。
+		_push_context(body, "__chat__", now)
+		return {"result": "none", "kind": "", "entry": {}}
+	# 看板由来行は表現があっても候補にも文脈にもしない。
+	if is_signboard_line(body):
+		_push_context(body, "__break__", now)
+		return {"result": "none", "kind": "", "entry": {}}
+	if _is_noise_line(body):
+		# ダメージ・戦闘・システム定型は候補にも統合にも
+		# 文脈にも入れず、文脈の前後関係も切る。
+		_push_context(body, "__break__", now)
+		return {"result": "none", "kind": "", "entry": {}}
+	var speaker := speaker_of(body)
+	var ctx_speaker := _context_tag(body, speaker)
+	var kind := detect_kind(channel, plain, raw, self_name, opts)
+	if kind.is_empty() and _is_completion_line(body):
+		# 完了だけの文面は新規候補にせず、同じ話者 (DM なら
+		# 直近 DM 候補) の既存メモへ手がかりとして付ける。
+		var target := _recent_entry(now)
+		if target.is_empty() or _last_entry_speaker != speaker:
+			target = {}
+			if not speaker.is_empty():
+				for e_v in _world_bundle().get("entries", []):
+					var e: Dictionary = e_v
+					if String(e.get("status", "")) == STATUS_ACTIVE \
+							and String(e.get("speaker", "")) == speaker:
+						target = e
+		_push_context(body, ctx_speaker, now)
+		if not target.is_empty():
+			return _append_line_to_entry(target, body,
+					"completion", speaker, now)
+		return {"result": "none", "kind": "", "entry": {}}
+	var recent := _recent_entry(now)
+	var same_speaker := not speaker.is_empty() \
+			and speaker == _last_entry_speaker
+	var dm_merge := speaker.is_empty() \
+			and _last_entry_speaker.is_empty() \
+			and not recent.is_empty() \
+			and (kind != "" or _is_dm_continuation(body, recent))
+	if not recent.is_empty() and (same_speaker or kind == "item"
+			or dm_merge):
+		# 同じ NPC 会話の続き・アイテム出現・張り紙案内の
+		# DM 続き行は別候補にせず同じ候補へ統合する。
+		# DM通常行は直近候補へ混ぜない。
+		_push_context(body, ctx_speaker, now)
+		return _append_line_to_entry(recent, body,
+				kind if not kind.is_empty() else "context",
+				speaker, now)
+	if kind.is_empty():
+		# トリガーでない行は次のトリガーの文脈として残す。
+		# 同話者の続き行は上の統合で処理済み。
+		_push_context(body, ctx_speaker, now)
+		return {"result": "none", "kind": "", "entry": {}}
+	if learning_score_for(body, kind) <= LEARN_SUPPRESS_SCORE:
+		_push_context(body, ctx_speaker, now)
 		return {"result": "learned_reject", "kind": kind, "entry": {}}
-	return add_candidate(plain, kind)
+	if _is_rejected_line(body):
+		_push_context(body, ctx_speaker, now)
+		return {"result": "rejected", "kind": kind, "entry": {}}
+	var containing := _entry_containing_line(body)
+	if not containing.is_empty():
+		_push_context(body, ctx_speaker, now)
+		if String(containing.get("status", "")) == STATUS_DONE:
+			return {"result": "exists", "kind": kind,
+					"entry": containing.duplicate()}
+		# 既にメモにある文面の再来 (周回) は、その active /
+		# 候補を追記先にして続き行を統合できるようにする。
+		return _append_line_to_entry(containing, body, kind,
+				speaker, now)
+	# 新規候補: 直前の同話者行・DM ヘッダ等を文脈として含める。
+	# アイテム出現は遡及信号として直前の会話ごと候補化する。
+	var prior := _prior_context_any(now) if kind == "item" \
+			else _prior_context(speaker, now)
+	_push_context(body, ctx_speaker, now)
+	var full_body := body
+	if not prior.is_empty():
+		prior.append(body)
+		full_body = "\n".join(PackedStringArray(prior))
+	var result := add_candidate(full_body, kind, make_title(body),
+			speaker)
+	if String(result.get("result", "")) in ["added", "merged"]:
+		var entry: Dictionary = result.get("entry", {})
+		_last_entry_id = String(entry.get("id", ""))
+		_last_entry_msec = now
+		_last_entry_speaker = speaker
+		_last_awaiting_confirm = has_confirm_prompt(body)
+	return result
 
 
-func add_candidate(body: String, kind: String) -> Dictionary:
+func add_candidate(body: String, kind: String, title: String = "",
+		speaker: String = "") -> Dictionary:
 	var clean := normalize_body(body)
 	if clean.is_empty():
 		return {"result": "none", "kind": kind, "entry": {}}
@@ -834,8 +1739,10 @@ func add_candidate(body: String, kind: String) -> Dictionary:
 					"entry": e.duplicate()}
 		# 既にメモ (active / done) にある文面は候補にしない。
 		return {"result": "exists", "kind": kind, "entry": e.duplicate()}
-	var entry := _make_entry(clean, "", STATUS_CANDIDATE, kind)
+	var entry := _make_entry(clean, title, STATUS_CANDIDATE, kind)
 	entry["features"] = extract_features(clean, kind)
+	entry["speaker"] = speaker
+	entry["detect_kind"] = kind
 	(bundle["entries"] as Array).append(entry)
 	_prune_candidates(bundle)
 	save()
